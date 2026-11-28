@@ -316,3 +316,44 @@ def test_worst_case_without_steering_after_letting_go_in_a_curve(v, angle0, unwi
     angle += rate * DT_CTRL
     t += DT_CTRL
   assert t <= M.ANGLE_V3_CURVE_RELEASE_HOLD_S + DT_CTRL     # was up to 0.74 s
+
+
+def test_highway_exit_loop():
+  # a 60 m cloverleaf loop at 30 mph (13.4 m/s): 3.0 m/s^2, ~47 deg of wheel -- openpilot's planning limit; faster needs
+  # the driver (stock ACC does not slow for it). None of the override smoothing may take effort away in here.
+  v, wheel, lat = 13.4, 47.0, 3.0
+  thr = M.angle_mode_threshold(2000.0, wheel)
+  assert thr == 2000.0                                              # full press threshold from 45 deg
+  assert 1601.0 < thr                                               # hands-off column torque at 45-90 deg peaked 1601
+  for f in (0.6, 0.8, 0.99):
+    assert C.pre_yield_effort(f * thr, thr, wheel, lat) == 1.0      # no pre-yield ease
+  assert C.curve_hold(lat)                                          # handback at full effort at once
+  assert C.handback_fade_s(1.25, 10.0, lat) == pytest.approx(C.CURVE_FADE_UP_S)
+  assert C.handback_extra_s(10.0, lat) == 0.0                       # no straight-road stretch
+  # let go mid-loop: back within the curve hold whether the wheel stays or self-centers fast
+  for unwind in (0.0, 40.0):
+    h = safe_b()
+    h.update(2500.0, thr)
+    angle, t = wheel, 0.0
+    while h.pressed and t < 3.0:
+      rate = -unwind
+      h.update(40.0, thr, rate_allowed=abs(rate) < rate_gate(v, angle), unwinding=M.angle_v3_unwinding(angle, rate),
+               release_hold_s=M.ANGLE_V3_CURVE_RELEASE_HOLD_S)
+      angle += rate * DT_CTRL
+      t += DT_CTRL
+    assert t <= M.ANGLE_V3_CURVE_RELEASE_HOLD_S + DT_CTRL
+  # the city-straight accel damping only acts under 10 deg: a loop entry tracks at full accel
+  damped, plain = C.AngleModeSender(), C.AngleModeSender()
+  for s in (damped, plain):
+    s.linear = True
+  scale = C.CITY_STRAIGHT_ACCEL_SCALE
+  try:
+    for i in range(150):
+      target = min(wheel, 40.0 * i * DT_CTRL)
+      damped.update(True, target, damped.apply_angle, v, True, 0.0, 0.0)
+      C.CITY_STRAIGHT_ACCEL_SCALE = [1.0, 1.0]
+      plain.update(True, target, plain.apply_angle, v, True, 0.0, 0.0)
+      C.CITY_STRAIGHT_ACCEL_SCALE = scale
+  finally:
+    C.CITY_STRAIGHT_ACCEL_SCALE = scale
+  assert abs(damped.apply_angle - plain.apply_angle) < 0.2

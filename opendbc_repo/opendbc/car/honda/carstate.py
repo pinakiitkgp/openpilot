@@ -13,7 +13,7 @@ from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalSt
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.modified_eps import (
-  ANGLE_V3_RELEASE_FRACTION, ANGLE_V3_RELEASE_HOLD_S, ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG,
+  ANGLE_V3_CURVE_LAT_ACCEL, ANGLE_V3_CURVE_RELEASE_HOLD_S, ANGLE_V3_RELEASE_FRACTION, ANGLE_V3_RELEASE_HOLD_S, ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG,
   ANGLE_V3_RELEASE_HW_MAX_RACK_RATE_DEG_S, ANGLE_V3_RELEASE_HW_SPEED_MS, ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S,
   ANGLE_V3_RELEASE_MAX_RACK_RATE_DEG_S, SteeringPressedHysteresis, angle_mode_threshold, angle_v3_unwinding,
   current_settings, modified_eps, steering_pressed_threshold,
@@ -67,6 +67,7 @@ class CarState(CarStateBase):
     )
     self.angle_override_pressed = False
     self.angle_override_threshold = 0.0   # v3: this frame's press threshold, for the controller's pre-yield ease (0 = off)
+    self.curve_lat_accel = 0.0            # |yaw rate x speed| from the last frame (VSA yaw cars), for the v3 curve hold
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
     self.brake_switch_prev = False
@@ -268,8 +269,12 @@ class CarState(CarStateBase):
         rate_allowed = rack_rate is not None and abs(rack_rate) < max_rack_rate
         # curve safety: a self-centering wheel with quiet torque ends the yield (modified_eps.ANGLE_V3_UNWIND_LOW_TORQUE_S)
         unwinding = angle_v3_unwinding(self.linear_angle.angle_deg if rack_rate is not None else None, rack_rate)
+        # in a curve the short pre-Safe-B hold (last frame's yaw rate x speed; the wheel angle without a yaw sensor)
+        in_curve = (self.curve_lat_accel >= ANGLE_V3_CURVE_LAT_ACCEL if self.yaw_rate is not None
+                    else abs(self.published_angle_deg) >= ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG)
         self.angle_override_pressed = self.angle_override_hysteresis.update(
-          ret.steeringTorque, steer_threshold, release_allowed=torque_fresh, rate_allowed=rate_allowed, unwinding=unwinding
+          ret.steeringTorque, steer_threshold, release_allowed=torque_fresh, rate_allowed=rate_allowed, unwinding=unwinding,
+          release_hold_s=ANGLE_V3_CURVE_RELEASE_HOLD_S if in_curve else None
         )
         self.angle_override_threshold = steer_threshold
     else:
@@ -278,6 +283,7 @@ class CarState(CarStateBase):
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:
       ret.yawRate = -self.yaw_rate.update(cp.vl["KINEMATICS"]["YAW_RATE"], ret.standstill) * CV.DEG_TO_RAD
+      self.curve_lat_accel = abs(float(ret.yawRate) * float(ret.vEgo))   # measured, m/s^2 (v3 release hold in curves)
 
     if self.CP.flags & HondaFlags.BOSCH:
       # The PCM always manages its own cruise control state, but doesn't publish it

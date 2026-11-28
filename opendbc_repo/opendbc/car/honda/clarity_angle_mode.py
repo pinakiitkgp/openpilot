@@ -110,12 +110,28 @@ HANDBACK_EXTRA_S = [0.0, 0.75]
 HANDBACK_LAT_ACCEL_BP = [0.8, 1.5]  # |planned curvature| x v^2, m/s^2: full stretch below the first, none from the second
 
 
-def pre_yield_effort(driver_torque: float, threshold: float, angle_deg: float) -> float:
-  """Effort scale (PRE_YIELD_MIN_EFFORT..1) for the angle loop as the driver's torque nears the press threshold."""
+# Curves never lose effort to comfort shaping (owner, 11-28). Highway curves sit at small wheel angles (4 deg = 0.9 m/s^2
+# at 35 m/s), so the angle limit alone does not find them; the plan's lateral acceleration does.
+# - pre-yield ease: none once the plan reaches PRE_YIELD_LAT_ACCEL_BP[1]
+# - handback: Override Fade Up ramps the effort from 0 after every release and engage, and a wheel let go in a curve
+#   unwinds during it. From CURVE_LAT_ACCEL_BP the ramp shortens to CURVE_FADE_UP_S (never longer than the setting), and
+#   from CURVE_LAT_ACCEL_BP[1] there is no effort ramp at all (curve_hold): the trajectory starts at the wheel, so full
+#   effort at once holds the wheel where the driver left it, then walks it to the plan inside the (still faded) rate and
+#   accel limits; the EPS's own authority slew softens the catch. Model (30 deg city curve, let go 4 deg short): the
+#   wheel unwound 6.6 deg with the 1.25 s ramp, 4.0 with 0.5 s, 1.2 with the hold.
+PRE_YIELD_LAT_ACCEL_BP = [0.5, 1.0]   # m/s^2: full ease below the first, none from the second
+CURVE_LAT_ACCEL_BP = [1.0, 2.0]       # m/s^2: the setting (plus any straight-road stretch) below, CURVE_FADE_UP_S from
+CURVE_FADE_UP_S = 0.5
+
+
+def pre_yield_effort(driver_torque: float, threshold: float, angle_deg: float, plan_lat_accel: float) -> float:
+  """Effort scale (PRE_YIELD_MIN_EFFORT..1) for the angle loop as the driver's torque nears the press threshold; 1 in a
+  curve (by wheel angle or by the plan's lateral acceleration)."""
   if threshold <= 0.0:
     return 1.0
   ease = float(np.interp(abs(driver_torque) / threshold, [PRE_YIELD_START_FRACTION, 1.0], [0.0, 1.0 - PRE_YIELD_MIN_EFFORT]))
   ease *= float(np.interp(abs(angle_deg), PRE_YIELD_ANGLE_BP, [1.0, 0.0]))
+  ease *= float(np.interp(abs(plan_lat_accel), PRE_YIELD_LAT_ACCEL_BP, [1.0, 0.0]))
   return 1.0 - ease
 
 
@@ -123,6 +139,21 @@ def handback_extra_s(gap_deg: float, plan_lat_accel: float) -> float:
   """Extra Override Fade Up (s) for a release this far from the plan; 0 in a curve."""
   extra = float(np.interp(abs(gap_deg), HANDBACK_GAP_BP, HANDBACK_EXTRA_S))
   return extra * float(np.interp(abs(plan_lat_accel), HANDBACK_LAT_ACCEL_BP, [1.0, 0.0]))
+
+
+def curve_hold(plan_lat_accel: float) -> bool:
+  """A curve tight enough that the handback holds at full effort at once (no effort ramp)."""
+  return abs(plan_lat_accel) >= CURVE_LAT_ACCEL_BP[-1]
+
+
+def handback_fade_s(fade_up_s: float, gap_deg: float, plan_lat_accel: float) -> float:
+  """The effort ramp (s) after a release or engage: the setting, stretched on a straight road for a big gap, shortened
+  to CURVE_FADE_UP_S in a curve. Never increases with lateral acceleration. 0 (setting off) stays 0."""
+  if fade_up_s <= 0.0:
+    return 0.0
+  straight = fade_up_s + handback_extra_s(gap_deg, plan_lat_accel)
+  curve = min(fade_up_s, CURVE_FADE_UP_S)
+  return float(np.interp(abs(plan_lat_accel), CURVE_LAT_ACCEL_BP, [straight, curve]))
 RAW_MAX = 32767
 # authority ramp: while the driver overrides, the request stays up and the loop's authority drops
 # to AUTH_MIN at once (route 000000ed: HKG's 17-frame fade pulled the wheel toward center under the driver's hands); after

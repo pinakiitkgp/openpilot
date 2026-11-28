@@ -100,6 +100,11 @@ ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S = 0.45
 ANGLE_V3_UNWIND_LOW_TORQUE_S = 0.25
 ANGLE_V3_UNWIND_MIN_ANGLE_DEG = 2.0       # below this the wheel is at center, nothing to lose
 ANGLE_V3_UNWIND_MIN_RATE_DEG_S = 3.0      # slower than this is not a self-centering unwind
+# Safe B's 0.30 s hold is for highway counter-steer zero crossings on the straight. In a curve (the car's measured lateral
+# acceleration, yaw rate x speed, from ANGLE_V3_CURVE_LAT_ACCEL; or |wheel| >= 15 deg without a yaw sensor) the hold is
+# the pre-Safe-B 0.15 s, so a driver who lets go is never without steering longer than that.
+ANGLE_V3_CURVE_LAT_ACCEL = 1.0            # m/s^2
+ANGLE_V3_CURVE_RELEASE_HOLD_S = 0.15
 
 
 def angle_v3_unwinding(angle_deg: float | None, rate_deg_s: float | None) -> bool:
@@ -122,7 +127,8 @@ class SteeringPressedHysteresis:
     self.low_torque_s = 0.0
 
   def update(self, steering_torque: float, threshold: float, *, release_allowed: bool = True,
-             rate_allowed: bool = True, unwinding: bool = False) -> bool:
+             rate_allowed: bool = True, unwinding: bool = False, release_hold_s: float | None = None) -> bool:
+    hold_s = self.release_hold_s if release_hold_s is None else min(self.release_hold_s, release_hold_s)
     if not self.pressed:
       self.pressed = abs(steering_torque) > threshold
       self.below_s = 0.0
@@ -132,8 +138,8 @@ class SteeringPressedHysteresis:
       self.low_torque_s = self.low_torque_s + DT_CTRL if low_torque else 0.0
       timeout_ok = self.max_low_torque_wait_s is not None and self.low_torque_s >= self.max_low_torque_wait_s - 1e-6
       self.below_s = self.below_s + DT_CTRL if (low_torque and (rate_allowed or timeout_ok)) else 0.0
-      self.pressed = self.below_s < self.release_hold_s - 1e-6
-      if unwinding and self.low_torque_s >= ANGLE_V3_UNWIND_LOW_TORQUE_S - 1e-6:
+      self.pressed = self.below_s < hold_s - 1e-6
+      if unwinding and self.low_torque_s >= min(ANGLE_V3_UNWIND_LOW_TORQUE_S, hold_s) - 1e-6:
         self.pressed = False   # hands off and the wheel self-centering: hand steering back now (curve safety)
     return self.pressed
 

@@ -83,12 +83,15 @@ ROUTE_2F_SEG18 = [(-7.5, 460), (-8.1, 1849), (-4.0, 244), (1.5, 1671), (0.7, -43
                   (-4.1, -2171)]
 
 
-def test_counter_steer_zero_crossings_stay_bridged():
-  # the old 0.4 / 0.1 s release let op back in for 0.1 s here (logged); Safe B bridges it and the unwind rule must too
+@pytest.mark.parametrize("curve_hold", [None, M.ANGLE_V3_CURVE_RELEASE_HOLD_S])
+def test_counter_steer_zero_crossings_stay_bridged(curve_hold):
+  # the old 0.4 / 0.1 s release let op back in for 0.1 s here (logged); Safe B bridges it, and the unwind rule and the
+  # curve hold (a lane change can read as a curve on the yaw rate) must too
   h = safe_b()
   pressed = []
   for angle, rate, tq in upsample(ROUTE_2F_SEG18):
-    pressed.append(h.update(tq, THR, rate_allowed=abs(rate) < rate_gate(31.8, angle), unwinding=M.angle_v3_unwinding(angle, rate)))
+    pressed.append(h.update(tq, THR, rate_allowed=abs(rate) < rate_gate(31.8, angle), unwinding=M.angle_v3_unwinding(angle, rate),
+                            release_hold_s=curve_hold))
   first = pressed.index(True)
   assert all(pressed[first:])
 
@@ -104,24 +107,24 @@ def test_default_hysteresis_unchanged():
 # --- pre-yield ease ---
 
 def test_pre_yield_effort_shape():
-  assert C.pre_yield_effort(0.0, THR, 0.0) == 1.0
-  assert C.pre_yield_effort(0.59 * THR, THR, 0.0) == 1.0
-  assert C.pre_yield_effort(THR, THR, 0.0) == pytest.approx(C.PRE_YIELD_MIN_EFFORT)
-  assert C.pre_yield_effort(-THR, THR, -3.0) == pytest.approx(C.PRE_YIELD_MIN_EFFORT)   # either direction
-  eff = [C.pre_yield_effort(f * THR, THR, 2.0) for f in np.linspace(0.0, 1.2, 50)]
+  assert C.pre_yield_effort(0.0, THR, 0.0, 0.0) == 1.0
+  assert C.pre_yield_effort(0.59 * THR, THR, 0.0, 0.0) == 1.0
+  assert C.pre_yield_effort(THR, THR, 0.0, 0.0) == pytest.approx(C.PRE_YIELD_MIN_EFFORT)
+  assert C.pre_yield_effort(-THR, THR, -3.0, 0.0) == pytest.approx(C.PRE_YIELD_MIN_EFFORT)   # either direction
+  eff = [C.pre_yield_effort(f * THR, THR, 2.0, 0.0) for f in np.linspace(0.0, 1.2, 50)]
   assert all(b <= a + 1e-12 for a, b in zip(eff, eff[1:], strict=False)) and min(eff) >= C.PRE_YIELD_MIN_EFFORT
-  assert C.pre_yield_effort(THR, 0.0, 0.0) == 1.0    # no threshold (not protocol v3): off
+  assert C.pre_yield_effort(THR, 0.0, 0.0, 0.0) == 1.0    # no threshold (not protocol v3): off
 
 
 @pytest.mark.parametrize("angle", [15.0, 30.0, 90.0, -45.0])
 def test_pre_yield_effort_never_acts_in_a_curve(angle):
   for f in (0.6, 0.8, 1.0, 1.5):
-    assert C.pre_yield_effort(f * THR, THR, angle) == 1.0
+    assert C.pre_yield_effort(f * THR, THR, angle, 0.0) == 1.0
 
 
 def test_pre_yield_hands_off_torque_barely_eases():
   # route 000000ea hands-off p99.9 at 0-5 deg: 991
-  assert C.pre_yield_effort(991.0, THR, 3.0) > 0.94
+  assert C.pre_yield_effort(991.0, THR, 3.0, 0.0) > 0.94
 
 
 def run_sender(steps, v=20.0, **kw):
@@ -230,3 +233,86 @@ def test_cold_engage_keeps_the_wheel_rate():
   s.update(False, 0.0, 30.0, 10.0, True, 20.0, 1.25)     # idle: the trajectory seeds from the wheel and its rate
   s.update(True, 0.0, 30.0, 10.0, True, 20.0, 1.25)
   assert s.apply_rate > 0.0                                # turning away from the plan, eased down rather than stopped
+
+
+# --- curves never lose effort to comfort shaping (owner, 11-28) ---
+
+@pytest.mark.parametrize("lat", [1.0, 1.5, 3.0])
+def test_pre_yield_never_acts_in_a_highway_curve(lat):
+  # highway curves sit at small wheel angles: 4 deg = 0.9 m/s^2 at 35 m/s
+  for f in (0.6, 0.8, 1.0, 1.5):
+    assert C.pre_yield_effort(f * THR, THR, 4.0, lat) == 1.0
+
+
+def test_handback_fade_shape():
+  assert C.handback_fade_s(1.25, 0.0, 0.0) == pytest.approx(1.25)
+  assert C.handback_fade_s(1.25, 6.0, 0.0) == pytest.approx(1.25 + C.HANDBACK_EXTRA_S[-1])     # straight road, big gap
+  assert C.handback_fade_s(1.25, 6.0, 2.0) == pytest.approx(C.CURVE_FADE_UP_S)                # curve: short ramp
+  assert C.handback_fade_s(0.3, 6.0, 2.0) == pytest.approx(0.3)                               # never longer than the setting
+  assert C.handback_fade_s(0.0, 6.0, 0.0) == 0.0 and C.handback_fade_s(0.0, 6.0, 3.0) == 0.0   # setting off stays off
+  assert C.handback_fade_s(1.25, 6.0, float("inf")) == pytest.approx(C.CURVE_FADE_UP_S)       # no curvature, turned plan
+
+
+@pytest.mark.parametrize("gap", [0.0, 1.0, 3.0, 8.0])
+def test_handback_ramp_never_longer_as_the_curve_tightens(gap):
+  ramps = [C.handback_fade_s(1.25, gap, lat) for lat in np.linspace(0.0, 3.0, 61)]
+  assert all(b <= a + 1e-12 for a, b in zip(ramps, ramps[1:], strict=False))
+  assert all(r <= 1.25 + 1e-12 for r, lat in zip(ramps, np.linspace(0.0, 3.0, 61), strict=True) if lat >= 1.5)
+
+
+def test_curve_release_hold_is_short():
+  h = safe_b()
+  h.update(2500.0, THR)
+  frames = 0
+  while h.update(40.0, THR, release_hold_s=M.ANGLE_V3_CURVE_RELEASE_HOLD_S) and frames < 100:
+    frames += 1
+  assert (frames + 1) * DT_CTRL == pytest.approx(M.ANGLE_V3_CURVE_RELEASE_HOLD_S, abs=0.011)
+  h = M.SteeringPressedHysteresis(0.1)
+  h.update(2500.0, THR)
+  states = [h.update(40.0, THR, release_hold_s=1.0) for _ in range(12)]
+  assert states.index(False) == 9                       # an override can only shorten the hold, never lengthen it
+
+
+def curve_release_loss(fade_s, hold=False, v=10.0, curve=30.0, wheel0=26.0, align=1.5, stiff=25.0, t_s=1.5):
+  """Driver lets go 4 deg short of a 30 deg city curve; the wheel self-aligns toward center (align /s) and the angle loop
+  pulls it toward the sent angle (stiff /s). Returns the most it unwinds below where it was let go."""
+  s = C.AngleModeSender()
+  s.linear = True
+  s.update(True, curve, curve, v, True, 0.0, 1.25)
+  for _ in range(10):
+    C.sender_follow(s, wheel0, 0.0, v)
+  wheel, low = wheel0, wheel0
+  for _ in range(int(t_s / DT_CTRL)):
+    s.update(True, curve, wheel, v, True, 0.0, fade_s, effort_fade=not hold)
+    wheel += DT_CTRL * (stiff * (s.out_angle - wheel) - align * wheel)
+    low = min(low, wheel)
+  return wheel0 - low, wheel
+
+
+def test_curve_handback_holds_the_curve():
+  lat = 2.4                                             # m/s^2 planned: a city curve
+  before, _ = curve_release_loss(1.25)                  # the setting's ramp, as the branch had it: 6.6 deg unwound
+  assert C.curve_hold(lat) and C.handback_fade_s(1.25, 4.0, lat) == pytest.approx(C.CURVE_FADE_UP_S)
+  after, end = curve_release_loss(C.handback_fade_s(1.25, 4.0, lat), hold=True)
+  assert after < 0.25 * before                          # 1.2 deg
+  assert end > 26.0                                     # and it ends past where it was let go, toward the curve
+
+
+def test_curve_hold_threshold():
+  assert not C.curve_hold(1.9) and C.curve_hold(2.0) and C.curve_hold(float("inf"))
+
+
+@pytest.mark.parametrize("v,angle0,unwind", [(8.0, 90.0, 60.0), (10.0, 30.0, 30.0), (30.0, 6.0, 12.0), (30.0, 6.0, 0.0)])
+def test_worst_case_without_steering_after_letting_go_in_a_curve(v, angle0, unwind):
+  # in a curve (measured lateral accel over ANGLE_V3_CURVE_LAT_ACCEL) openpilot is back within the curve hold, whether
+  # the wheel self-centers fast (rate gate blocked), slowly, or not at all
+  h = safe_b()
+  h.update(2500.0, THR)
+  angle, t = angle0, 0.0
+  while h.pressed and t < 3.0:
+    rate = -np.sign(angle) * unwind if abs(angle) > 0.5 else 0.0
+    h.update(40.0, THR, rate_allowed=abs(rate) < rate_gate(v, angle), unwinding=M.angle_v3_unwinding(angle, rate),
+             release_hold_s=M.ANGLE_V3_CURVE_RELEASE_HOLD_S)
+    angle += rate * DT_CTRL
+    t += DT_CTRL
+  assert t <= M.ANGLE_V3_CURVE_RELEASE_HOLD_S + DT_CTRL     # was up to 0.74 s

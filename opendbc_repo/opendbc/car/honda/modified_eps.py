@@ -81,22 +81,39 @@ def lane_change_nudge_torque(CP) -> float | None:
 # torque sag below 60 % and op took back over mid-manoeuvre (stutter); the press now has to fall further before op resumes.
 RELEASE_FRACTION = 0.4
 RELEASE_HOLD_S = 0.1
-ANGLE_V3_RELEASE_HOLD_S = 0.15
+# Honda v3 angle-mode override release (Safe B): deeper release fraction + 0.30 s hold bridges highway counter-steer
+# zero crossings without lowering entry thresholds. Highway small-angle overrides use a tighter 10 deg/s rack-rate gate,
+# while curves (>= 15 deg) keep 25 deg/s, and a 0.45 s low-torque timeout ensures caster unwind never traps openpilot off.
+ANGLE_V3_RELEASE_FRACTION = 0.25
+ANGLE_V3_RELEASE_HOLD_S = 0.30
 ANGLE_V3_RELEASE_MAX_RACK_RATE_DEG_S = 25.0
+ANGLE_V3_RELEASE_HW_SPEED_MS = 15.0
+ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG = 15.0
+ANGLE_V3_RELEASE_HW_MAX_RACK_RATE_DEG_S = 10.0
+ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S = 0.45
 
 
 class SteeringPressedHysteresis:
-  def __init__(self, release_hold_s: float = RELEASE_HOLD_S):
+  def __init__(self, release_hold_s: float = RELEASE_HOLD_S, release_fraction: float = RELEASE_FRACTION,
+               max_low_torque_wait_s: float | None = None):
     self.release_hold_s = release_hold_s
+    self.release_fraction = release_fraction
+    self.max_low_torque_wait_s = max_low_torque_wait_s
     self.pressed = False
     self.below_s = 0.0
+    self.low_torque_s = 0.0
 
-  def update(self, steering_torque: float, threshold: float, *, release_allowed: bool = True) -> bool:
+  def update(self, steering_torque: float, threshold: float, *, release_allowed: bool = True,
+             rate_allowed: bool = True) -> bool:
     if not self.pressed:
       self.pressed = abs(steering_torque) > threshold
       self.below_s = 0.0
+      self.low_torque_s = 0.0
     else:
-      self.below_s = self.below_s + DT_CTRL if release_allowed and abs(steering_torque) < RELEASE_FRACTION * threshold else 0.0
+      low_torque = release_allowed and abs(steering_torque) < self.release_fraction * threshold
+      self.low_torque_s = self.low_torque_s + DT_CTRL if low_torque else 0.0
+      timeout_ok = self.max_low_torque_wait_s is not None and self.low_torque_s >= self.max_low_torque_wait_s - 1e-6
+      self.below_s = self.below_s + DT_CTRL if (low_torque and (rate_allowed or timeout_ok)) else 0.0
       self.pressed = self.below_s < self.release_hold_s - 1e-6
     return self.pressed
 

@@ -81,6 +81,12 @@ STEER_ANGLE_MAX_LINEAR = 578.4   # deg (panda HONDA_ANGLE_MAX_LINEAR)
 _VT = [0., 5., 10., 15., 20., 30.]
 TARGET_RATE_DEG_S = [150., 150., 100., 60., 40., 25.]
 TARGET_ACCEL_DEG_S2 = [450., 600., 450., 300., 225., 180.]    # 1.5 x torque-mode hands-off p99 (11-15 route)
+# City straight-line micro-twitch damping: eases accel only at low speed near center with small target error,
+# leaving curves (|angle| >= 10 deg or |err| >= 3 deg) and highway speeds (>= 15 m/s) at full authority.
+CITY_STRAIGHT_MAX_V = 15.0
+CITY_STRAIGHT_MAX_ANGLE_DEG = 10.0
+CITY_STRAIGHT_ERR_BP = [0.5, 3.0]
+CITY_STRAIGHT_ACCEL_SCALE = [0.25, 1.0]
 ENGAGE_S, ENGAGE_FLOOR = 1.5, 0.15    # limits ramp 15% -> 100% after the request rises; ENGAGE_S = default engage time
 RAW_MAX = 32767
 # authority ramp: while the driver overrides, the request stays up and the loop's authority drops
@@ -278,6 +284,9 @@ class AngleModeSender:
     rate_max = fade * rate_cap
     accel_max = fade * float(np.interp(v_ego, _VT, TARGET_ACCEL_DEG_S2))
     err = target - self.apply_angle
+    if (v_ego < CITY_STRAIGHT_MAX_V and abs(float(measured_deg)) < CITY_STRAIGHT_MAX_ANGLE_DEG
+        and abs(target) < CITY_STRAIGHT_MAX_ANGLE_DEG):
+      accel_max *= float(np.interp(abs(err), CITY_STRAIGHT_ERR_BP, CITY_STRAIGHT_ACCEL_SCALE))
     # exact discrete braking curve: the fastest rate from which the trajectory can still stop at the target with
     # accel_max per frame (the continuous sqrt(2*A*e) overshoots by a frame)
     ad = accel_max * DT_CTRL

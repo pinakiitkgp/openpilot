@@ -115,20 +115,20 @@ def test_v3_crv_waits_for_quiet_torque_and_rack_before_resuming(hold):
     cs, _ = step(held_marker)
     assert cs.steeringPressed == (i < 9)
 
-  # Wait for the trailing rack rate to settle. The first qualifying frame starts the 150 ms timer.
+  # Wait for the trailing rack rate to settle. The first qualifying frame starts the 300 ms timer.
   for _ in range(9):
     step(held_marker)
     if abs(ci.CS.linear_angle.rate_deg_s) < 25:
       break
   assert abs(ci.CS.linear_angle.rate_deg_s) < 25
-  for _ in range(13):
+  for _ in range(28):
     step(held_marker)
 
   # A renewed correction above the release threshold resets the dwell even below the original press threshold.
   car.driver_torque = 900
   assert not step(held_marker)[0].steeringPressed
   car.driver_torque = 100
-  for _ in range(14):
+  for _ in range(29):
     step(held_marker)
   _, resumed = step(P.v3_byte2(True))
   assert -target(resumed) / 10 == pytest.approx(car.wheel, abs=0.15)
@@ -157,7 +157,7 @@ def test_v3_crv_stale_release_inputs_restart_the_dwell():
 
   car.send_lin = True
   car.send_torque = True
-  for _ in range(22):
+  for _ in range(37):
     _, dat, accepted, _ = car.step(True, 0.)
     assert accepted and dat[2] == P.v3_byte2(False)
   _, dat, accepted, _ = car.step(True, 0.)
@@ -192,3 +192,19 @@ def test_v3_packer_byte2_on_bosch_and_nidec(dbc):
     _, dat, _ = hondacan.create_steering_control(pk, can, tg, True, False, eps_mode=0xF1, angle_payload=0x20, arm_bits=0x48,
                                                  v3_byte2=b2)
     assert dat[2] == b2 and dat[3] == 0 and int.from_bytes(dat[0:2], "big", signed=True) == tg
+
+
+def test_v3_low_torque_timeout_prevents_curve_unwind_latch():
+  from opendbc.car.honda.modified_eps import (
+    ANGLE_V3_RELEASE_FRACTION, ANGLE_V3_RELEASE_HOLD_S, ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S,
+    SteeringPressedHysteresis,
+  )
+  h = SteeringPressedHysteresis(ANGLE_V3_RELEASE_HOLD_S, ANGLE_V3_RELEASE_FRACTION, ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S)
+  assert h.update(2200.0, 2000.0, release_allowed=True, rate_allowed=False)
+  # Even while rack rate stays above threshold (e.g. caster unwind in a curve), sustained low torque releases after timeout + hold.
+  released = False
+  for _ in range(100):
+    if not h.update(0.0, 2000.0, release_allowed=True, rate_allowed=False):
+      released = True
+      break
+  assert released

@@ -7,7 +7,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.clarity_angle_mode import HOLD_LIMITS_FADE_S, AngleModeSender, AuthorityRamp, angle_mode, stock_arm_bits, \
-  stock_arm_bits_supported, sender_follow
+  stock_arm_bits_supported, sender_follow, handback_extra_s, pre_yield_effort
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -158,6 +158,8 @@ class CarController(CarControllerBase):
     self.angle_hold = False   # authority hold active this frame (target limits at HOLD_LIMITS_FADE_S)
     self.angle_arm_bits = 0   # 0xE4 byte 2 stock arm bits with the hold (clarity_angle_mode.stock_arm_bits)
     self.angle_yield = False  # protocol v3: the driver overrides this frame (YIELD, target follows the wheel)
+    self.handback_gap = 0.0   # protocol v3: |wheel - plan| on the last YIELD frame (clarity_angle_mode.handback_extra_s)
+    self.handback_extra = 0.0  # protocol v3: extra Override Fade Up for this handback; never grows after the release
     self.modified_eps_settings = None
     # Clarity with an interceptor: the PCM stays in ACC while openpilot is engaged (honda/pcm_acc.py)
     self.keep_pcm_acc = pcm_acc.qualified(CP)
@@ -322,13 +324,24 @@ class CarController(CarControllerBase):
       settings = current_settings(self.modified_eps_settings)
       self.eps_mode = 0
       self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
+      plan_lat_accel = abs(float(actuators.curvature)) * float(CS.out.vEgo) ** 2
+      if actuators.curvature == 0.0 and abs(float(actuators.steeringAngleDeg)) > 2.0:
+        plan_lat_accel = float("inf")   # no curvature to judge by: treat a turned plan as a curve (no handback stretch)
       if lkas_active and angle_ready and self.angle_yield and self.angle_sender.sent_active:
         self.apply_angle_raw, sent = sender_follow(self.angle_sender, CS.out.steeringAngleDeg, CS.out.steeringRateDeg,
                                                    CS.out.vEgo), True
+        self.handback_gap = abs(float(CS.out.steeringAngleDeg) - float(actuators.steeringAngleDeg))
+        self.handback_extra = handback_extra_s(self.handback_gap, plan_lat_accel)
       else:
+        if not (lkas_active and angle_ready) or not self.angle_sender.sent_active:
+          self.handback_gap, self.handback_extra = 0.0, 0.0   # a cold engage keeps plain Fade Up
+        # straight-road handback stretch; it only shrinks as a curve comes up, so the effort fade never steps back
+        self.handback_extra = min(self.handback_extra, handback_extra_s(self.handback_gap, plan_lat_accel))
+        engage_s = settings.fade_up_s + (self.handback_extra if settings.fade_up_s > 0.0 else 0.0)
+        effort = pre_yield_effort(CS.out.steeringTorque, CS.angle_override_threshold, CS.out.steeringAngleDeg)
         self.apply_angle_raw, sent, _ = self.angle_sender.update(
           lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
-          CS.out.steeringRateDeg, settings.fade_up_s, rate_limit_deg_s=settings.angle_rate_limit_deg_s)
+          CS.out.steeringRateDeg, engage_s, rate_limit_deg_s=settings.angle_rate_limit_deg_s, effort_scale=effort)
       v3_byte2 = meps_protocol.v3_byte2(not self.angle_yield) if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent

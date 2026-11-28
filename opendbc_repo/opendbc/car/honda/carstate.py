@@ -15,8 +15,8 @@ from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.modified_eps import (
   ANGLE_V3_RELEASE_FRACTION, ANGLE_V3_RELEASE_HOLD_S, ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG,
   ANGLE_V3_RELEASE_HW_MAX_RACK_RATE_DEG_S, ANGLE_V3_RELEASE_HW_SPEED_MS, ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S,
-  ANGLE_V3_RELEASE_MAX_RACK_RATE_DEG_S, SteeringPressedHysteresis, angle_mode_threshold, current_settings,
-  modified_eps, steering_pressed_threshold,
+  ANGLE_V3_RELEASE_MAX_RACK_RATE_DEG_S, SteeringPressedHysteresis, angle_mode_threshold, angle_v3_unwinding,
+  current_settings, modified_eps, steering_pressed_threshold,
 )
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
@@ -66,6 +66,7 @@ class CarState(CarStateBase):
       ANGLE_V3_RELEASE_HOLD_S, ANGLE_V3_RELEASE_FRACTION, ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S
     )
     self.angle_override_pressed = False
+    self.angle_override_threshold = 0.0   # v3: this frame's press threshold, for the controller's pre-yield ease (0 = off)
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
     self.brake_switch_prev = False
@@ -265,9 +266,12 @@ class CarState(CarStateBase):
                          if ret.vEgo >= ANGLE_V3_RELEASE_HW_SPEED_MS and abs(self.published_angle_deg) < ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG
                          else ANGLE_V3_RELEASE_MAX_RACK_RATE_DEG_S)
         rate_allowed = rack_rate is not None and abs(rack_rate) < max_rack_rate
+        # curve safety: a self-centering wheel with quiet torque ends the yield (modified_eps.ANGLE_V3_UNWIND_LOW_TORQUE_S)
+        unwinding = angle_v3_unwinding(self.linear_angle.angle_deg if rack_rate is not None else None, rack_rate)
         self.angle_override_pressed = self.angle_override_hysteresis.update(
-          ret.steeringTorque, steer_threshold, release_allowed=torque_fresh, rate_allowed=rate_allowed
+          ret.steeringTorque, steer_threshold, release_allowed=torque_fresh, rate_allowed=rate_allowed, unwinding=unwinding
         )
+        self.angle_override_threshold = steer_threshold
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold

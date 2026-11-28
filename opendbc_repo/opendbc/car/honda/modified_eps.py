@@ -91,6 +91,24 @@ ANGLE_V3_RELEASE_HW_SPEED_MS = 15.0
 ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG = 15.0
 ANGLE_V3_RELEASE_HW_MAX_RACK_RATE_DEG_S = 10.0
 ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S = 0.45
+# Curve safety (11-28 audit): a driver who lets go mid-curve leaves the wheel self-centering at 10-60 deg/s. The rack-rate
+# gate read that as "still moving" and held YIELD for the 0.45 s timeout plus the 0.30 s hold: 0.74 s with no steering, the
+# wheel unwinding 5.5 deg on a 6 deg highway curve and 22-44 deg in a city turn before openpilot took it back. A wheel
+# moving toward center with the driver's torque gone is the car losing the curve, not the driver steering, so after
+# ANGLE_V3_UNWIND_LOW_TORQUE_S of quiet torque the yield ends at once. The quiet time keeps Safe B's protection: a
+# counter-steer torque zero crossing lasts 0.05-0.15 s (route 0000002f seg 18: one 100 ms qlog frame) and never gets here.
+ANGLE_V3_UNWIND_LOW_TORQUE_S = 0.25
+ANGLE_V3_UNWIND_MIN_ANGLE_DEG = 2.0       # below this the wheel is at center, nothing to lose
+ANGLE_V3_UNWIND_MIN_RATE_DEG_S = 3.0      # slower than this is not a self-centering unwind
+
+
+def angle_v3_unwinding(angle_deg: float | None, rate_deg_s: float | None) -> bool:
+  """The wheel is returning toward center (self-aligning, or the driver feeding it back): moving, off center, and the
+  rate's sign opposite the angle's. None (no fresh rack-linear samples) is never an unwind."""
+  if angle_deg is None or rate_deg_s is None:
+    return False
+  return (abs(angle_deg) >= ANGLE_V3_UNWIND_MIN_ANGLE_DEG and abs(rate_deg_s) >= ANGLE_V3_UNWIND_MIN_RATE_DEG_S and
+          angle_deg * rate_deg_s < 0.0)
 
 
 class SteeringPressedHysteresis:
@@ -104,7 +122,7 @@ class SteeringPressedHysteresis:
     self.low_torque_s = 0.0
 
   def update(self, steering_torque: float, threshold: float, *, release_allowed: bool = True,
-             rate_allowed: bool = True) -> bool:
+             rate_allowed: bool = True, unwinding: bool = False) -> bool:
     if not self.pressed:
       self.pressed = abs(steering_torque) > threshold
       self.below_s = 0.0
@@ -115,6 +133,8 @@ class SteeringPressedHysteresis:
       timeout_ok = self.max_low_torque_wait_s is not None and self.low_torque_s >= self.max_low_torque_wait_s - 1e-6
       self.below_s = self.below_s + DT_CTRL if (low_torque and (rate_allowed or timeout_ok)) else 0.0
       self.pressed = self.below_s < self.release_hold_s - 1e-6
+      if unwinding and self.low_torque_s >= ANGLE_V3_UNWIND_LOW_TORQUE_S - 1e-6:
+        self.pressed = False   # hands off and the wheel self-centering: hand steering back now (curve safety)
     return self.pressed
 
 

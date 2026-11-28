@@ -88,6 +88,41 @@ CITY_STRAIGHT_MAX_ANGLE_DEG = 10.0
 CITY_STRAIGHT_ERR_BP = [0.5, 3.0]
 CITY_STRAIGHT_ACCEL_SCALE = [0.25, 1.0]
 ENGAGE_S, ENGAGE_FLOOR = 1.5, 0.15    # limits ramp 15% -> 100% after the request rises; ENGAGE_S = default engage time
+# Protocol v3 override smoothing (11-28, owner's CR-V A220 0x0E drives 00000022 / 26 / 2f, 37 steering overrides).
+# Pre-yield ease: YIELD drops the loop's authority to 0 in one step, after the loop held the wheel still against the
+# driver's torque rising to the threshold. The wheel then jumped 2-9.6 deg in 0.2 s (14 of 37 presses >= 2 deg), and the
+# driver's arm unloading under the jump started the press/release/pull-back cycle. Between PRE_YIELD_START_FRACTION of
+# the press threshold and the threshold the loop's effort eases down to PRE_YIELD_MIN_EFFORT: the loop gets softer as the
+# driver leans in, so the wheel gives progressively (up to ~1/PRE_YIELD_MIN_EFFORT times its usual deflection) before the
+# YIELD step instead of sitting still until it. It shrinks the step, it does not remove it (v3 authority is binary).
+# Curve safety: only near center. From PRE_YIELD_ANGLE_BP[1] up nothing changes, where hands-off column torque runs high
+# (route 000000ea: p99.9 1585 at 45-90 deg); below 15 deg hands-off torque stays near 0.6 of the threshold at most (p99.9
+# 991 vs 1560 at center: effort 0.95), and the full YIELD comes at the threshold anyway.
+PRE_YIELD_START_FRACTION = 0.6
+PRE_YIELD_MIN_EFFORT = 0.4
+PRE_YIELD_ANGLE_BP = [10., 15.]   # |wheel angle| deg: full ease below the first, none from the second
+# Handback stretch: after a release with the wheel far from the plan, openpilot walked it back in ~0.6 s (3.5 deg average
+# swing for gaps >= 1.5 deg vs 1.6 deg under 1 deg). On a straight road a bigger gap gets up to HANDBACK_EXTRA_S[-1] more
+# Override Fade Up. Curve safety: the stretch shrinks to 0 as the plan's lateral acceleration rises through
+# HANDBACK_LAT_ACCEL_BP, so in a curve the handback is exactly Fade Up, as before; once released it can only shrink.
+HANDBACK_GAP_BP = [1.0, 4.0]        # |wheel - plan| at the release, deg
+HANDBACK_EXTRA_S = [0.0, 0.75]
+HANDBACK_LAT_ACCEL_BP = [0.8, 1.5]  # |planned curvature| x v^2, m/s^2: full stretch below the first, none from the second
+
+
+def pre_yield_effort(driver_torque: float, threshold: float, angle_deg: float) -> float:
+  """Effort scale (PRE_YIELD_MIN_EFFORT..1) for the angle loop as the driver's torque nears the press threshold."""
+  if threshold <= 0.0:
+    return 1.0
+  ease = float(np.interp(abs(driver_torque) / threshold, [PRE_YIELD_START_FRACTION, 1.0], [0.0, 1.0 - PRE_YIELD_MIN_EFFORT]))
+  ease *= float(np.interp(abs(angle_deg), PRE_YIELD_ANGLE_BP, [1.0, 0.0]))
+  return 1.0 - ease
+
+
+def handback_extra_s(gap_deg: float, plan_lat_accel: float) -> float:
+  """Extra Override Fade Up (s) for a release this far from the plan; 0 in a curve."""
+  extra = float(np.interp(abs(gap_deg), HANDBACK_GAP_BP, HANDBACK_EXTRA_S))
+  return extra * float(np.interp(abs(plan_lat_accel), HANDBACK_LAT_ACCEL_BP, [1.0, 0.0]))
 RAW_MAX = 32767
 # authority ramp: while the driver overrides, the request stays up and the loop's authority drops
 # to AUTH_MIN at once (route 000000ed: HKG's 17-frame fade pulled the wheel toward center under the driver's hands); after
@@ -259,7 +294,7 @@ class AngleModeSender:
 
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
-             rate_limit_deg_s: float = 0.0, effort_fade: bool = True) -> tuple[int, bool, int]:
+             rate_limit_deg_s: float = 0.0, effort_fade: bool = True, effort_scale: float = 1.0) -> tuple[int, bool, int]:
     active = bool(lat_active and angle_ready)
     if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.linear, self.profile):
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
@@ -275,7 +310,12 @@ class AngleModeSender:
     # clamp the target, not the output, so the output still moves along the limited trajectory (from a measured angle
     # above the clamp it walks down to it instead of jumping, which the EPS would reject)
     target = float(np.clip(float(desired_deg), -lim, lim))
-    fade = 1.0 if engage_s <= 0.0 else min(1.0, ENGAGE_FLOOR + (1.0 - ENGAGE_FLOOR) * self.active_frames * DT_CTRL / engage_s)
+    if self.sent_active and self.active_frames == 0 and self.apply_rate * (target - self.apply_angle) <= 0.0:
+      # first frame after a v3 YIELD (sender_follow): the wheel's rate is carried over so the trajectory starts with the
+      # wheel, but a wheel moving AWAY from the plan (self-centering out of a curve) is not carried on: it would keep the
+      # trajectory unwinding 1-2 deg past the release (11-28 audit). Toward the plan it is kept, eased by accel_max.
+      self.apply_rate = 0.0
+    fade =1.0 if engage_s <= 0.0 else min(1.0, ENGAGE_FLOOR + (1.0 - ENGAGE_FLOOR) * self.active_frames * DT_CTRL / engage_s)
     # step: 0.6 x the EPS jump threshold and panda's jerk step (the 3.6 m/s^3 standard)
     step = min(float(np.interp(v_ego, _V, ANGLE_STEP_DEG)), std_angle_step(v_ego, self.linear, self.profile))
     rate_cap = min(float(np.interp(v_ego, _VT, TARGET_RATE_DEG_S)), step / DT_CTRL)
@@ -307,6 +347,8 @@ class AngleModeSender:
       x = min(1.0, (self.active_frames + 1) * DT_CTRL / engage_s)
       w = x * x * (3.0 - 2.0 * x)
       out = float(measured_deg) + w * (self.apply_angle - float(measured_deg))
+    if effort_scale < 1.0:   # pre_yield_effort: the same effort scaling, as the driver's torque nears the press threshold
+      out = float(measured_deg) + max(0.0, effort_scale) * (out - float(measured_deg))
     if not self.sent_active:
       self.out_angle = float(measured_deg)   # panda: the first target within one step of the measured angle
     std_lim = std_angle_limit(v_ego, self.linear, self.profile)

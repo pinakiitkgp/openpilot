@@ -115,20 +115,20 @@ def test_v3_crv_waits_for_quiet_torque_and_rack_before_resuming(hold):
     cs, _ = step(held_marker)
     assert cs.steeringPressed == (i < 9)
 
-  # Wait for the trailing rack rate to settle. The first qualifying frame starts the 300 ms timer.
+  # Wait for the trailing rack rate to settle. The first qualifying frame starts the 350 ms timer.
   for _ in range(9):
     step(held_marker)
     if abs(ci.CS.linear_angle.rate_deg_s) < 25:
       break
   assert abs(ci.CS.linear_angle.rate_deg_s) < 25
-  for _ in range(28):
+  for _ in range(33):
     step(held_marker)
 
   # A renewed correction above the release threshold resets the dwell even below the original press threshold.
   car.driver_torque = 900
   assert not step(held_marker)[0].steeringPressed
   car.driver_torque = 100
-  for _ in range(29):
+  for _ in range(34):
     step(held_marker)
   _, resumed = step(P.v3_byte2(True))
   assert -target(resumed) / 10 == pytest.approx(car.wheel, abs=0.15)
@@ -157,7 +157,7 @@ def test_v3_crv_stale_release_inputs_restart_the_dwell():
 
   car.send_lin = True
   car.send_torque = True
-  for _ in range(37):
+  for _ in range(42):
     _, dat, accepted, _ = car.step(True, 0.)
     assert accepted and dat[2] == P.v3_byte2(False)
   _, dat, accepted, _ = car.step(True, 0.)

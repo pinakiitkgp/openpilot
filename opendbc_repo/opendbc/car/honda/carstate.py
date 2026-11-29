@@ -9,6 +9,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.angle_profiles import angle_profile
+from opendbc.car.honda.clarity_angle_mode import LOW_SPEED_HOLD_MAX_V
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
@@ -70,7 +71,7 @@ class CarState(CarStateBase):
     self.angle_override_threshold = 0.0   # v3: this frame's press threshold, for the controller's pre-yield ease (0 = off)
     self.curve_lat_accel = 0.0            # |yaw rate x speed| from the last frame (VSA yaw cars), for the v3 curve hold
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
-
+    self.override_peak_lat_accel = 0.0    # peak curve_lat_accel during current v3 override (latched until release)
     self.brake_switch_prev = False
     self.brake_switch_active = False
     self.low_speed_alert = False
@@ -264,8 +265,14 @@ class CarState(CarStateBase):
         rack_rate = self.linear_angle.rate_deg_s
         torque_ts = cp.ts_nanos["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
         torque_fresh = torque_ts > 0 and 0 <= cp._last_update_nanos - torque_ts <= 30_000_000
-        # in a curve the short 0.15 s hold and fast unwind catch (last frame's yaw rate x speed; wheel angle without yaw sensor)
-        in_curve = (self.curve_lat_accel >= ANGLE_V3_CURVE_LAT_ACCEL if self.yaw_rate is not None
+        # Latch peak lateral accel across the override so a self-centering wheel dropping below 1.0 m/s^2 mid-unwind
+         # never loses the short 0.15 s curve hold.
+        if self.angle_override_pressed:
+          self.override_peak_lat_accel = max(self.override_peak_lat_accel, self.curve_lat_accel)
+        else:
+          self.override_peak_lat_accel = 0.0
+        effective_lat_accel = max(self.curve_lat_accel, self.override_peak_lat_accel)
+        in_curve = (effective_lat_accel >= ANGLE_V3_CURVE_LAT_ACCEL if self.yaw_rate is not None
                     else abs(self.published_angle_deg) >= ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG)
         if in_curve:
           max_rack_rate = ANGLE_V3_RELEASE_MAX_RACK_RATE_DEG_S
@@ -274,9 +281,12 @@ class CarState(CarStateBase):
         else:
           max_rack_rate = ANGLE_V3_RELEASE_CITY_MAX_RACK_RATE_DEG_S
         rate_allowed = rack_rate is not None and abs(rack_rate) < max_rack_rate
-        # curve safety: a self-centering wheel with quiet torque ends the yield in real curves only (not low-lat-accel city turn exits)
-        unwinding = in_curve and angle_v3_unwinding(self.linear_angle.angle_deg if rack_rate is not None else None, rack_rate)
-        self.angle_override_pressed = self.angle_override_hysteresis.update(
+         # curve safety: keep fast unwind catch active in curves and above LOW_SPEED_HOLD_MAX_V (~13 mph);
+         # low-speed turn exits below LOW_SPEED_HOLD_MAX_V are handled by LowSpeedReleaseHold.
+         unwinding = (in_curve or ret.vEgo >= LOW_SPEED_HOLD_MAX_V) and angle_v3_unwinding(
+           self.linear_angle.angle_deg if rack_rate is not None else None, rack_rate
+         )
+      self.angle_override_pressed = self.angle_override_hysteresis.update(
           ret.steeringTorque, steer_threshold, release_allowed=torque_fresh, rate_allowed=rate_allowed, unwinding=unwinding,
           release_hold_s=ANGLE_V3_CURVE_RELEASE_HOLD_S if in_curve else None
         )

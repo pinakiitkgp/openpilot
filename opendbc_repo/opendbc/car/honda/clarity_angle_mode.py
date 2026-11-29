@@ -41,6 +41,8 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
     angle. lat_active is CarController's modified-EPS lkas_active, which drops while the driver overrides (same press
     detector and yield as torque mode), so a press ends the request and the next engage restarts from the wheel.
 """
+from collections import deque
+
 import numpy as np
 
 from opendbc.car import DT_CTRL
@@ -127,6 +129,43 @@ LOW_SPEED_HOLD_MAX_V = 6.0           # m/s (13 mph)
 LOW_SPEED_HOLD_GAP_DEG = 10.0
 LOW_SPEED_HOLD_S = 0.75
 LOW_SPEED_HOLD_MAX_LAT_ACCEL = 1.0   # m/s^2
+# Low-speed let-go (11-29): the turn-exit hold above, and carstate skipping the self-centering catch under
+# LOW_SPEED_HOLD_MAX_V, assume the wheel is coming out of a turn the plan is leaving too. A driver who lets go mid-turn
+# looks the same on torque and gap, and got up to 1.6 s with no steering (11 mph 90 deg turn: 59 deg lost). The plan tells
+# them apart: at a turn exit it unwinds too (route 35 segs 28-30: 64-243 deg/s toward center) or sits on the other side
+# (seg 1: wheel +8, plan -16); mid-turn it holds or tightens the turn on the wheel's side, asking for more than the wheel
+# has (route 35 seg 30, 4.6 s: wheel 181, plan 234 deg and rising, re-grabbed 0.6 s later). Then openpilot takes it back.
+PLAN_UNWIND_WINDOW_S = 0.3
+PLAN_UNWIND_MIN_RATE = 5.0           # deg/s toward center
+PLAN_TURN_MARGIN_DEG = 2.0           # beyond the angle offset (~1.4 deg on the CR-V)
+
+
+def unwind_catch_active(in_curve: bool, v_ego: float, plan_holding_turn: bool) -> bool:
+  """carstate's self-centering catch (modified_eps.angle_v3_unwinding) applies in curves, above LOW_SPEED_HOLD_MAX_V, and
+  below it while the plan still holds the turn; low-speed turn exits are left to LowSpeedReleaseHold."""
+  return in_curve or v_ego >= LOW_SPEED_HOLD_MAX_V or plan_holding_turn
+
+
+class PlanTurnTracker:
+  """True while the plan asks for more turn than the wheel has, on the wheel's side, and is not unwinding itself."""
+  def __init__(self):
+    self.plan = deque(maxlen=int(round(PLAN_UNWIND_WINDOW_S / DT_CTRL)) + 1)
+    self.holding_turn = False
+
+  def reset(self) -> bool:
+    self.plan.clear()
+    self.holding_turn = False
+    return False
+
+  def update(self, plan_deg: float, wheel_deg: float) -> bool:
+    plan_deg, wheel_deg = float(plan_deg), float(wheel_deg)
+    self.plan.append(plan_deg)
+    span = (len(self.plan) - 1) * DT_CTRL
+    rate = (self.plan[-1] - self.plan[0]) / span if span > 0.0 else 0.0
+    plan_unwinding = plan_deg * rate < 0.0 and abs(rate) >= PLAN_UNWIND_MIN_RATE
+    self.holding_turn = (plan_deg * wheel_deg > 0.0 and abs(plan_deg) > abs(wheel_deg) + PLAN_TURN_MARGIN_DEG and
+                         not plan_unwinding)
+    return self.holding_turn
 
 
 # Curves never lose effort to comfort shaping (owner, 11-28). Highway curves sit at small wheel angles (4 deg = 0.9 m/s^2
@@ -190,14 +229,16 @@ class LowSpeedReleaseHold:
     self.armed = False
 
   def update(self, pressed: bool, lat_active: bool, v_ego: float, wheel_deg: float, plan_deg: float,
-             measured_lat_accel: float) -> bool:
+             measured_lat_accel: float, plan_holding_turn: bool = False) -> bool:
     if not lat_active:
       self.held_s, self.armed = 0.0, False
       return False
     if pressed:
       self.held_s, self.armed = 0.0, True
       return False
-    hold = (self.armed and v_ego < LOW_SPEED_HOLD_MAX_V and abs(measured_lat_accel) < LOW_SPEED_HOLD_MAX_LAT_ACCEL and
+    # never while the plan still holds the turn (PlanTurnTracker): that is a let-go mid-turn, not a turn exit
+    hold = (self.armed and not plan_holding_turn and v_ego < LOW_SPEED_HOLD_MAX_V and
+            abs(measured_lat_accel) < LOW_SPEED_HOLD_MAX_LAT_ACCEL and
             abs(float(wheel_deg) - float(plan_deg)) > LOW_SPEED_HOLD_GAP_DEG and self.held_s < LOW_SPEED_HOLD_S - 1e-6)
     if hold:
       self.held_s += DT_CTRL

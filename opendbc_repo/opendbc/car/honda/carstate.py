@@ -9,7 +9,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.clarity_angle_mode import LOW_SPEED_HOLD_MAX_V
+from opendbc.car.honda.clarity_angle_mode import unwind_catch_active
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
@@ -72,6 +72,7 @@ class CarState(CarStateBase):
     self.curve_lat_accel = 0.0            # |yaw rate x speed| from the last frame (VSA yaw cars), for the v3 curve hold
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
     self.override_peak_lat_accel = 0.0    # peak curve_lat_accel during current v3 override (latched until release)
+    self.plan_holding_turn = False        # v3: set by carcontroller each frame (clarity_angle_mode.PlanTurnTracker)
     self.brake_switch_prev = False
     self.brake_switch_active = False
     self.low_speed_alert = False
@@ -281,9 +282,9 @@ class CarState(CarStateBase):
         else:
           max_rack_rate = ANGLE_V3_RELEASE_CITY_MAX_RACK_RATE_DEG_S
         rate_allowed = rack_rate is not None and abs(rack_rate) < max_rack_rate
-        # curve safety: keep fast unwind catch active in curves and above LOW_SPEED_HOLD_MAX_V (~13 mph);
-        # low-speed turn exits below LOW_SPEED_HOLD_MAX_V are handled by LowSpeedReleaseHold.
-        unwinding = (in_curve or ret.vEgo >= LOW_SPEED_HOLD_MAX_V) and angle_v3_unwinding(
+        # curve safety: keep fast unwind catch active in curves, above LOW_SPEED_HOLD_MAX_V (~13 mph), and below it while
+        # the plan still holds the turn (let go mid-turn); low-speed turn exits are handled by LowSpeedReleaseHold.
+        unwinding = unwind_catch_active(in_curve, ret.vEgo, self.plan_holding_turn) and angle_v3_unwinding(
           self.linear_angle.angle_deg if rack_rate is not None else None, rack_rate
         )
         self.angle_override_pressed = self.angle_override_hysteresis.update(

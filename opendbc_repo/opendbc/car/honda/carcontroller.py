@@ -8,7 +8,7 @@ from opendbc.car.honda import hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.clarity_angle_mode import HOLD_LIMITS_FADE_S, AngleModeSender, AuthorityRamp, angle_mode, stock_arm_bits, \
   stock_arm_bits_supported, sender_follow, curve_hold, handback_fade_s, handback_rate_cap, pre_yield_effort, \
-  LowSpeedReleaseHold
+  LowSpeedReleaseHold, PlanTurnTracker
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -164,6 +164,7 @@ class CarController(CarControllerBase):
     self.handback_t = 0.0     # protocol v3: s since the release (handback_rate_cap)
     self.handback_cap = 0.0   # protocol v3: straight-road return cap (deg/s, 0 = open); only ever opens during a handback
     self.low_speed_hold = LowSpeedReleaseHold()   # protocol v3: low-speed turn-exit yield hold
+    self.plan_turn = PlanTurnTracker()            # protocol v3: plan still holds the turn (let go mid-turn), for carstate too
     self.handback_hold = False  # protocol v3: curve handback at full effort at once (clarity_angle_mode.curve_hold)
     self.modified_eps_settings = None
     # Clarity with an interceptor: the PCM stays in ACC while openpilot is engaged (honda/pcm_acc.py)
@@ -253,6 +254,9 @@ class CarController(CarControllerBase):
       limited_torque, lkas_active, meps_pressed = self.modified_eps_steering.update(CC, CS, current_settings(self.modified_eps_settings))
       if self.angle_sender is not None and CS.eps_cal_status.protocol == 3:
         meps_pressed |= CS.angle_override_pressed
+        # carstate reads this on its next frame for the low-speed self-centering catch (clarity_angle_mode.unwind_catch_active)
+        CS.plan_holding_turn = (self.plan_turn.update(actuators.steeringAngleDeg, CS.out.steeringAngleDeg) if CC.latActive
+                                else self.plan_turn.reset())
       angle_hold = (self.angle_sender is not None and CS.eps_cal_status.authority_ready and
                     current_settings(self.modified_eps_settings).angle_hold_override)
       if angle_hold:
@@ -268,7 +272,8 @@ class CarController(CarControllerBase):
         if CS.eps_cal_status.protocol == 3:
           # low-speed turn exits: keep the yield briefly while the plan is far from where the driver left the wheel
           yielding = self.low_speed_hold.update(yielding, CC.latActive, CS.out.vEgo, CS.out.steeringAngleDeg,
-                                                actuators.steeringAngleDeg, float(CS.out.yawRate) * float(CS.out.vEgo)) or yielding
+                                                actuators.steeringAngleDeg, float(CS.out.yawRate) * float(CS.out.vEgo),
+                                                plan_holding_turn=self.plan_turn.holding_turn) or yielding
         lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
         self.angle_yield = yielding
         cut = self.authority.update(lkas_active and angle_ready, yielding, mset.fade_up_s)

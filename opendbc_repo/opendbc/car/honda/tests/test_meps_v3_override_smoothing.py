@@ -254,6 +254,93 @@ def test_low_speed_hold_needs_steering():
   assert not h.update(False, False, 4.8, 8.4, -15.5, 0.1)
 
 
+# --- low-speed let-go mid-turn (11-29) ---
+
+def plan_turn(plans, wheel):
+  """PlanTurnTracker after a 100 Hz plan sequence with the wheel held."""
+  t = C.PlanTurnTracker()
+  for p in plans:
+    t.update(p, wheel)
+  return t.holding_turn
+
+
+def ramp(start, rate, s=0.4):
+  return [start + rate * i * DT_CTRL for i in range(round(s / DT_CTRL))]
+
+
+def test_plan_turn_tracker():
+  assert plan_turn([90.0] * 40, 50.0)                        # mid-turn: the plan keeps the turn, the wheel has less
+  assert plan_turn(ramp(214.0, 21.0), 180.7)                 # route 35 seg 30, 4.6 s: plan tightening, re-grabbed 0.6 s later
+  assert not plan_turn(ramp(110.0, -60.0), 50.0)             # turn exit: the plan unwinds too
+  assert not plan_turn(ramp(-48.0, 75.0), -35.9)             # route 35 seg 29, 46.0 s: plan unwinding behind the wheel
+  assert not plan_turn([-15.5] * 40, 8.4)                    # route 35 seg 1: plan on the other side
+  assert not plan_turn([-127.8] * 40, -158.7)                # route 35 seg 28: wheel past the plan (self-centering is toward it)
+  assert not plan_turn([1.4] * 40, 0.5)                      # straight: the angle offset is not a turn
+  t = C.PlanTurnTracker()
+  t.update(90.0, 50.0)
+  assert t.holding_turn and not t.reset() and not t.holding_turn
+
+
+def test_unwind_catch_active():
+  assert C.unwind_catch_active(True, 3.0, False)             # curves
+  assert C.unwind_catch_active(False, C.LOW_SPEED_HOLD_MAX_V, False)    # 13 mph and up
+  assert C.unwind_catch_active(False, 4.0, True)             # let go mid-turn below 13 mph
+  assert not C.unwind_catch_active(False, 4.0, False)        # low-speed turn exit: LowSpeedReleaseHold's job
+
+
+def test_low_speed_hold_not_while_plan_holds_turn():
+  h = C.LowSpeedReleaseHold()
+  h.update(True, True, 5.0, 50.0, 90.0, 0.5)
+  assert not h.update(False, True, 5.0, 50.0, 90.0, 0.5, plan_holding_turn=True)
+  assert not h.update(False, True, 5.0, 50.0, 90.0, 0.5)     # released for good until the next press
+
+
+def low_speed_let_go(v, wheel0, plan0, plan_rate, caster_s=1.5, catch=True):
+  """carstate's v3 release (Safe B + unwind catch, as gated in carstate.py) and the controller's low-speed hold, driver
+  hands off at t=0 with the wheel self-centering (rate wheel/caster_s). Returns (s without steering, deg lost)."""
+  h = safe_b()
+  thr = M.angle_mode_threshold(2000.0, wheel0)
+  h.update(2500.0, thr)
+  tracker, hold = C.PlanTurnTracker(), C.LowSpeedReleaseHold()
+  hold.update(True, True, v, wheel0, plan0, 0.0)
+  for _ in range(30):                                        # plan history before the let-go
+    tracker.update(plan0 - plan_rate * 0.3 + plan_rate * _ * DT_CTRL, wheel0)
+  wheel, plan, t, holding = wheel0, plan0, 0.0, False
+  while t < 3.0:
+    rate = -wheel / caster_s
+    lat = v * v * abs(np.tan(np.radians(wheel / 16.56))) / 2.66
+    in_curve = lat >= M.ANGLE_V3_CURVE_LAT_ACCEL
+    unwinding = (C.unwind_catch_active(in_curve, v, holding) if catch else in_curve or v >= C.LOW_SPEED_HOLD_MAX_V) and \
+      M.angle_v3_unwinding(wheel, rate)
+    pressed = h.update(40.0, M.angle_mode_threshold(2000.0, wheel), rate_allowed=abs(rate) < M.ANGLE_V3_RELEASE_CITY_MAX_RACK_RATE_DEG_S,
+                       unwinding=unwinding, release_hold_s=M.ANGLE_V3_CURVE_RELEASE_HOLD_S if in_curve else None)
+    holding = tracker.update(plan, wheel)                    # the controller, after carstate (read next frame)
+    yielding = hold.update(pressed, True, v, wheel, plan, lat, plan_holding_turn=holding if catch else False) or pressed
+    if not yielding:
+      break
+    wheel += rate * DT_CTRL
+    plan += plan_rate * DT_CTRL
+    t += DT_CTRL
+  return t, abs(wheel0 - wheel)
+
+
+@pytest.mark.parametrize("v,wheel,plan", [(5.0, 90.0, 90.0), (5.5, 60.0, 60.0), (4.0, 40.0, 45.0), (5.0, -90.0, -95.0)])
+def test_let_go_mid_turn_at_low_speed_hands_back_quickly(v, wheel, plan):
+  # 5bc71dd9 left the catch off under 13 mph and the turn-exit hold stacked on it: 1.59 s with no steering, 59 deg lost
+  before_t, before_lost = low_speed_let_go(v, wheel, plan, 0.0, catch=False)
+  t, lost = low_speed_let_go(v, wheel, plan, 0.0)
+  assert before_t > 1.0
+  assert t <= M.ANGLE_V3_UNWIND_LOW_TORQUE_S + 2 * DT_CTRL and lost < 0.4 * before_lost
+
+
+def test_low_speed_turn_exit_keeps_its_hold():
+  # the plan unwinding behind the wheel at a turn exit (route 35 seg 29, 46.0 s: wheel -36, plan -22 at +75 deg/s): no
+  # catch, and the turn-exit hold still runs once the press ends
+  t_exit, _ = low_speed_let_go(5.1, -35.9, -48.0, 75.0)
+  t_mid, _ = low_speed_let_go(5.1, -35.9, -48.0, 0.0)
+  assert t_exit > M.ANGLE_V3_RELEASE_HOLD_S and t_mid <= M.ANGLE_V3_UNWIND_LOW_TORQUE_S + 2 * DT_CTRL
+
+
 # --- resume after a yield ---
 
 def resume_overshoot(rate, v=10.0, angle=30.0, plan=30.0):

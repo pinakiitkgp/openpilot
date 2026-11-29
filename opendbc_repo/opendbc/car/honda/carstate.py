@@ -266,7 +266,7 @@ class CarState(CarStateBase):
         torque_ts = cp.ts_nanos["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
         torque_fresh = torque_ts > 0 and 0 <= cp._last_update_nanos - torque_ts <= 30_000_000
         # Latch peak lateral accel across the override so a self-centering wheel dropping below 1.0 m/s^2 mid-unwind
-         # never loses the short 0.15 s curve hold.
+        # never loses the short 0.15 s curve hold.
         if self.angle_override_pressed:
           self.override_peak_lat_accel = max(self.override_peak_lat_accel, self.curve_lat_accel)
         else:
@@ -281,12 +281,12 @@ class CarState(CarStateBase):
         else:
           max_rack_rate = ANGLE_V3_RELEASE_CITY_MAX_RACK_RATE_DEG_S
         rate_allowed = rack_rate is not None and abs(rack_rate) < max_rack_rate
-         # curve safety: keep fast unwind catch active in curves and above LOW_SPEED_HOLD_MAX_V (~13 mph);
-         # low-speed turn exits below LOW_SPEED_HOLD_MAX_V are handled by LowSpeedReleaseHold.
-         unwinding = (in_curve or ret.vEgo >= LOW_SPEED_HOLD_MAX_V) and angle_v3_unwinding(
-           self.linear_angle.angle_deg if rack_rate is not None else None, rack_rate
-         )
-      self.angle_override_pressed = self.angle_override_hysteresis.update(
+        # curve safety: keep fast unwind catch active in curves and above LOW_SPEED_HOLD_MAX_V (~13 mph);
+        # low-speed turn exits below LOW_SPEED_HOLD_MAX_V are handled by LowSpeedReleaseHold.
+        unwinding = (in_curve or ret.vEgo >= LOW_SPEED_HOLD_MAX_V) and angle_v3_unwinding(
+          self.linear_angle.angle_deg if rack_rate is not None else None, rack_rate
+        )
+        self.angle_override_pressed = self.angle_override_hysteresis.update(
           ret.steeringTorque, steer_threshold, release_allowed=torque_fresh, rate_allowed=rate_allowed, unwinding=unwinding,
           release_hold_s=ANGLE_V3_CURVE_RELEASE_HOLD_S if in_curve else None
         )

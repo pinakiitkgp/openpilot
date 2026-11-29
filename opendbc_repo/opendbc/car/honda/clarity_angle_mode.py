@@ -88,26 +88,45 @@ CITY_STRAIGHT_MAX_ANGLE_DEG = 10.0
 CITY_STRAIGHT_ERR_BP = [0.5, 3.0]
 CITY_STRAIGHT_ACCEL_SCALE = [0.25, 1.0]
 ENGAGE_S, ENGAGE_FLOOR = 1.5, 0.15    # limits ramp 15% -> 100% after the request rises; ENGAGE_S = default engage time
-# Protocol v3 override smoothing (11-28, owner's CR-V A220 0x0E drives 00000022 / 26 / 2f, 37 steering overrides).
-# Pre-yield ease: YIELD drops the loop's authority to 0 in one step, after the loop held the wheel still against the
-# driver's torque rising to the threshold. The wheel then jumped 2-9.6 deg in 0.2 s (14 of 37 presses >= 2 deg), and the
-# driver's arm unloading under the jump started the press/release/pull-back cycle. Between PRE_YIELD_START_FRACTION of
-# the press threshold and the threshold the loop's effort eases down to PRE_YIELD_MIN_EFFORT: the loop gets softer as the
-# driver leans in, so the wheel gives progressively (up to ~1/PRE_YIELD_MIN_EFFORT times its usual deflection) before the
-# YIELD step instead of sitting still until it. It shrinks the step, it does not remove it (v3 authority is binary).
-# Curve safety: only near center. From PRE_YIELD_ANGLE_BP[1] up nothing changes, where hands-off column torque runs high
-# (route 000000ea: p99.9 1585 at 45-90 deg); below 15 deg hands-off torque stays near 0.6 of the threshold at most (p99.9
-# 991 vs 1560 at center: effort 0.95), and the full YIELD comes at the threshold anyway.
-PRE_YIELD_START_FRACTION = 0.6
-PRE_YIELD_MIN_EFFORT = 0.4
+# Protocol v3 override smoothing. Data: owner's CR-V A220 0x0E, 11-27 drives 00000022 / 26 / 2f (37 overrides) and 11-28
+# drives 00000033-36 (117 overrides, almost all on straight roads at 20-40 mph, Always On Lateral with stock cruise).
+#
+# Pre-yield ease: YIELD drops the loop's authority to 0 in one step, after the loop held the wheel against the driver's
+# torque rising to the threshold, so the wheel jumped 2-8 deg in 0.2 s (11-28: median 3 deg, 6-8 deg on route 36). The
+# angle loop gave ~1 deg per 900 counts before the press (route 33 seg 8), so between PRE_YIELD_START_FRACTION of the
+# press threshold and the threshold the loop's effort eases to PRE_YIELD_MIN_EFFORT: at 0.3 the wheel gives ~3-4 deg as
+# the driver leans in, about the size of the jump, instead of sitting still until the binary YIELD.
+# Hands-on torque without a press sat at >= 0.5 of the threshold in 2-9% of straight-road frames (route 36 the most), so
+# the ease is felt as a softer wheel while the driver holds against the plan, which is the driver steering anyway.
+# Curve safety: only near center (PRE_YIELD_ANGLE_BP) and on a straight plan (PRE_YIELD_LAT_ACCEL_BP); hands-off column
+# torque at 0-5 deg (route 000000ea p99.9 991 of 1560) eases to 0.81 at most, and the full YIELD comes at the threshold.
+PRE_YIELD_START_FRACTION = 0.5
+PRE_YIELD_MIN_EFFORT = 0.3
 PRE_YIELD_ANGLE_BP = [10., 15.]   # |wheel angle| deg: full ease below the first, none from the second
-# Handback stretch: after a release with the wheel far from the plan, openpilot walked it back in ~0.6 s (3.5 deg average
-# swing for gaps >= 1.5 deg vs 1.6 deg under 1 deg). On a straight road a bigger gap gets up to HANDBACK_EXTRA_S[-1] more
-# Override Fade Up. Curve safety: the stretch shrinks to 0 as the plan's lateral acceleration rises through
-# HANDBACK_LAT_ACCEL_BP, so in a curve the handback is exactly Fade Up, as before; once released it can only shrink.
-HANDBACK_GAP_BP = [1.0, 4.0]        # |wheel - plan| at the release, deg
-HANDBACK_EXTRA_S = [0.0, 0.75]
-HANDBACK_LAT_ACCEL_BP = [0.8, 1.5]  # |planned curvature| x v^2, m/s^2: full stretch below the first, none from the second
+# Handback return cap: after a release on a straight road openpilot walked the wheel 2-6 deg back to its plan in ~0.7 s
+# (8-10 deg/s at 35-40 mph) and the driver pressed again ~1 s later, 9 times in 24 s on route 33 seg 8. The effort fade
+# cannot slow that: the EPS angle loop is stiff, so the wheel follows the blended target and the blend converges in ~0.2 s;
+# the trajectory's rate is what sets the return. So on a straight plan the return rate starts at HANDBACK_JERK (lateral
+# jerk, m/s^3, through panda's vehicle model: ~2.6 deg/s at 40 mph, ~16 deg/s at 15 mph) and opens to the normal limit
+# over HANDBACK_RAMP_S, quadratically, so a 3-6 deg gap closes in ~1-1.4 s instead of 0.7 s (at 40 mph: 4 deg/s at
+# 0.5 s, 8 deg/s at 1 s). The lateral cost is small: 4 deg held ~0.5 s longer is ~0.3 m/s^2 for 0.5 s at 40 mph.
+# Curve safety: the cap opens fully as the plan's lateral acceleration rises through HANDBACK_STRAIGHT_LAT_ACCEL_BP, and
+# once opened it never closes during that handback (carcontroller latches it). At highway speed a degree is worth more
+# lateral acceleration, so the cap never drops below the release gap / HANDBACK_MAX_RETURN_S: any gap closes in ~1.5 s.
+HANDBACK_JERK = 0.25                 # m/s^3
+HANDBACK_MAX_RETURN_S = 1.5
+STD_ANGLE_STEP_JERK = 3.6            # m/s^3 that std_angle_step encodes (panda's jerk step)
+HANDBACK_RAMP_S = 2.5
+HANDBACK_STRAIGHT_LAT_ACCEL_BP = [0.3, 0.6]
+# Low-speed turn exits: under LOW_SPEED_HOLD_MAX_V the plan unwound a turn and overshot to the other side while the
+# driver held the wheel (route 35 seg 1: +8 deg held, plan -18 deg at 10 mph), and every release snapped the wheel 20-40
+# deg toward it. While the plan is more than LOW_SPEED_HOLD_GAP_DEG from the wheel the yield is kept up to LOW_SPEED_HOLD_S
+# after the driver's press ends (the release still comes at once when plan and wheel agree). Curve safety: never at or
+# above LOW_SPEED_HOLD_MAX_LAT_ACCEL measured (yaw rate x speed), never above LOW_SPEED_HOLD_MAX_V.
+LOW_SPEED_HOLD_MAX_V = 6.0           # m/s (13 mph)
+LOW_SPEED_HOLD_GAP_DEG = 10.0
+LOW_SPEED_HOLD_S = 0.75
+LOW_SPEED_HOLD_MAX_LAT_ACCEL = 1.0   # m/s^2
 
 
 # Curves never lose effort to comfort shaping (owner, 11-28). Highway curves sit at small wheel angles (4 deg = 0.9 m/s^2
@@ -120,7 +139,7 @@ HANDBACK_LAT_ACCEL_BP = [0.8, 1.5]  # |planned curvature| x v^2, m/s^2: full str
 #   accel limits; the EPS's own authority slew softens the catch. Model (30 deg city curve, let go 4 deg short): the
 #   wheel unwound 6.6 deg with the 1.25 s ramp, 4.0 with 0.5 s, 1.2 with the hold.
 PRE_YIELD_LAT_ACCEL_BP = [0.5, 1.0]   # m/s^2: full ease below the first, none from the second
-CURVE_LAT_ACCEL_BP = [1.0, 2.0]       # m/s^2: the setting (plus any straight-road stretch) below, CURVE_FADE_UP_S from
+CURVE_LAT_ACCEL_BP = [1.0, 2.0]       # m/s^2: the setting below, CURVE_FADE_UP_S from
 CURVE_FADE_UP_S = 0.5
 
 
@@ -135,25 +154,56 @@ def pre_yield_effort(driver_torque: float, threshold: float, angle_deg: float, p
   return 1.0 - ease
 
 
-def handback_extra_s(gap_deg: float, plan_lat_accel: float) -> float:
-  """Extra Override Fade Up (s) for a release this far from the plan; 0 in a curve."""
-  extra = float(np.interp(abs(gap_deg), HANDBACK_GAP_BP, HANDBACK_EXTRA_S))
-  return extra * float(np.interp(abs(plan_lat_accel), HANDBACK_LAT_ACCEL_BP, [1.0, 0.0]))
-
-
 def curve_hold(plan_lat_accel: float) -> bool:
   """A curve tight enough that the handback holds at full effort at once (no effort ramp)."""
   return abs(plan_lat_accel) >= CURVE_LAT_ACCEL_BP[-1]
 
 
-def handback_fade_s(fade_up_s: float, gap_deg: float, plan_lat_accel: float) -> float:
-  """The effort ramp (s) after a release or engage: the setting, stretched on a straight road for a big gap, shortened
-  to CURVE_FADE_UP_S in a curve. Never increases with lateral acceleration. 0 (setting off) stays 0."""
+def handback_fade_s(fade_up_s: float, plan_lat_accel: float) -> float:
+  """The effort ramp (s) after a release or engage: the setting on a straight road, shortened to CURVE_FADE_UP_S in a
+  curve. Never increases with lateral acceleration. 0 (setting off) stays 0."""
   if fade_up_s <= 0.0:
     return 0.0
-  straight = fade_up_s + handback_extra_s(gap_deg, plan_lat_accel)
-  curve = min(fade_up_s, CURVE_FADE_UP_S)
-  return float(np.interp(abs(plan_lat_accel), CURVE_LAT_ACCEL_BP, [straight, curve]))
+  return float(np.interp(abs(plan_lat_accel), CURVE_LAT_ACCEL_BP, [fade_up_s, min(fade_up_s, CURVE_FADE_UP_S)]))
+
+
+def handback_rate_cap(v_ego: float, since_release_s: float, plan_lat_accel: float, gap_deg: float, linear: bool = False,
+                      profile: "AngleProfile | None" = None) -> float:
+  """Cap (deg/s) on the trajectory's return to the plan after a v3 release: HANDBACK_JERK on a straight plan, opening
+  quadratically to the sender's normal rate limit over HANDBACK_RAMP_S or as the plan's lateral acceleration rises. 0 = no
+  cap (fully open). Never below gap_deg (wheel - plan at the release) / HANDBACK_MAX_RETURN_S."""
+  opened = max(min(1.0, since_release_s / HANDBACK_RAMP_S) ** 2,
+               float(np.interp(abs(plan_lat_accel), HANDBACK_STRAIGHT_LAT_ACCEL_BP, [0.0, 1.0])))
+  if opened >= 1.0:
+    return 0.0
+  step_rate = std_angle_step(v_ego, linear, profile) / DT_CTRL          # panda's 3.6 m/s^3 jerk as deg/s
+  full = min(float(np.interp(v_ego, _VT, TARGET_RATE_DEG_S)), min(float(np.interp(v_ego, _V, ANGLE_STEP_DEG)) / DT_CTRL, step_rate))
+  base = min(full, max(step_rate * HANDBACK_JERK / STD_ANGLE_STEP_JERK, abs(gap_deg) / HANDBACK_MAX_RETURN_S))
+  return base + (full - base) * opened
+
+
+class LowSpeedReleaseHold:
+  """Keeps a v3 yield up to LOW_SPEED_HOLD_S after the driver's press ends while, at low speed and low measured lateral
+  acceleration, the plan is still far from where the driver left the wheel (low-speed turn exits)."""
+  def __init__(self):
+    self.held_s = 0.0
+    self.armed = False
+
+  def update(self, pressed: bool, lat_active: bool, v_ego: float, wheel_deg: float, plan_deg: float,
+             measured_lat_accel: float) -> bool:
+    if not lat_active:
+      self.held_s, self.armed = 0.0, False
+      return False
+    if pressed:
+      self.held_s, self.armed = 0.0, True
+      return False
+    hold = (self.armed and v_ego < LOW_SPEED_HOLD_MAX_V and abs(measured_lat_accel) < LOW_SPEED_HOLD_MAX_LAT_ACCEL and
+            abs(float(wheel_deg) - float(plan_deg)) > LOW_SPEED_HOLD_GAP_DEG and self.held_s < LOW_SPEED_HOLD_S - 1e-6)
+    if hold:
+      self.held_s += DT_CTRL
+    else:
+      self.armed = False   # once released, it stays released until the next press
+    return hold
 RAW_MAX = 32767
 # authority ramp: while the driver overrides, the request stays up and the loop's authority drops
 # to AUTH_MIN at once (route 000000ed: HKG's 17-frame fade pulled the wheel toward center under the driver's hands); after
@@ -325,7 +375,8 @@ class AngleModeSender:
 
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
-             rate_limit_deg_s: float = 0.0, effort_fade: bool = True, effort_scale: float = 1.0) -> tuple[int, bool, int]:
+             rate_limit_deg_s: float = 0.0, effort_fade: bool = True, effort_scale: float = 1.0,
+             handback_rate_deg_s: float = 0.0) -> tuple[int, bool, int]:
     active = bool(lat_active and angle_ready)
     if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.linear, self.profile):
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
@@ -353,6 +404,8 @@ class AngleModeSender:
     if rate_limit_deg_s > 0.0:                # Steering Angle Rate Limit (Night Star / Galaxy), 0 = off
       rate_cap = min(rate_cap, rate_limit_deg_s)
     rate_max = fade * rate_cap
+    if handback_rate_deg_s > 0.0:             # handback_rate_cap: a straight-road return to the plan after a v3 release
+      rate_max = min(rate_max, handback_rate_deg_s)
     accel_max = fade * float(np.interp(v_ego, _VT, TARGET_ACCEL_DEG_S2))
     err = target - self.apply_angle
     if (v_ego < CITY_STRAIGHT_MAX_V and abs(float(measured_deg)) < CITY_STRAIGHT_MAX_ANGLE_DEG

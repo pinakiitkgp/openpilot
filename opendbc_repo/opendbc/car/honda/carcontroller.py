@@ -7,7 +7,8 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.clarity_angle_mode import HOLD_LIMITS_FADE_S, AngleModeSender, AuthorityRamp, angle_mode, stock_arm_bits, \
-  stock_arm_bits_supported, sender_follow, curve_hold, handback_fade_s, pre_yield_effort
+  stock_arm_bits_supported, sender_follow, curve_hold, handback_fade_s, handback_rate_cap, pre_yield_effort, \
+  LowSpeedReleaseHold
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -158,8 +159,11 @@ class CarController(CarControllerBase):
     self.angle_hold = False   # authority hold active this frame (target limits at HOLD_LIMITS_FADE_S)
     self.angle_arm_bits = 0   # 0xE4 byte 2 stock arm bits with the hold (clarity_angle_mode.stock_arm_bits)
     self.angle_yield = False  # protocol v3: the driver overrides this frame (YIELD, target follows the wheel)
-    self.handback_gap = 0.0   # protocol v3: |wheel - plan| on the last YIELD frame (clarity_angle_mode.handback_fade_s)
+    self.handback_gap = 0.0   # protocol v3: |wheel - plan| on the last YIELD frame (clarity_angle_mode.handback_rate_cap)
     self.handback_s = 0.0     # protocol v3: this handback's effort ramp (s); never grows once it has started
+    self.handback_t = 0.0     # protocol v3: s since the release (handback_rate_cap)
+    self.handback_cap = 0.0   # protocol v3: straight-road return cap (deg/s, 0 = open); only ever opens during a handback
+    self.low_speed_hold = LowSpeedReleaseHold()   # protocol v3: low-speed turn-exit yield hold
     self.handback_hold = False  # protocol v3: curve handback at full effort at once (clarity_angle_mode.curve_hold)
     self.modified_eps_settings = None
     # Clarity with an interceptor: the PCM stays in ACC while openpilot is engaged (honda/pcm_acc.py)
@@ -261,6 +265,10 @@ class CarController(CarControllerBase):
         # full in 0.34 s). Route 000000ed: the 17-frame fade pulled the wheel toward center under the driver's hands.
         mset = current_settings(self.modified_eps_settings)
         yielding = bool(meps_pressed or CS.out.steeringPressed)
+        if CS.eps_cal_status.protocol == 3:
+          # low-speed turn exits: keep the yield briefly while the plan is far from where the driver left the wheel
+          yielding = self.low_speed_hold.update(yielding, CC.latActive, CS.out.vEgo, CS.out.steeringAngleDeg,
+                                                actuators.steeringAngleDeg, float(CS.out.yawRate) * float(CS.out.vEgo)) or yielding
         lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
         self.angle_yield = yielding
         cut = self.authority.update(lkas_active and angle_ready, yielding, mset.fade_up_s)
@@ -332,22 +340,31 @@ class CarController(CarControllerBase):
         self.apply_angle_raw, sent = sender_follow(self.angle_sender, CS.out.steeringAngleDeg, CS.out.steeringRateDeg,
                                                    CS.out.vEgo), True
         self.handback_gap = abs(float(CS.out.steeringAngleDeg) - float(actuators.steeringAngleDeg))
-        self.handback_s = handback_fade_s(settings.fade_up_s, self.handback_gap, plan_lat_accel)
+        self.handback_s = handback_fade_s(settings.fade_up_s, plan_lat_accel)
         self.handback_hold = curve_hold(plan_lat_accel)
+        self.handback_t = 0.0
+        self.handback_cap = handback_rate_cap(CS.out.vEgo, 0.0, plan_lat_accel, self.handback_gap, self.angle_sender.linear,
+                                              self.angle_sender.profile)
       else:
         if not (lkas_active and angle_ready) or not self.angle_sender.sent_active:
-          # idle / cold engage: no release gap, the ramp starts from this frame's road
-          self.handback_gap, self.handback_s = 0.0, handback_fade_s(settings.fade_up_s, 0.0, plan_lat_accel)
-          self.handback_hold = False
-        # curve safety: the effort ramp time only ever shrinks once it has started, and the full-effort curve hold only
-        # ever switches on, so a curve coming up mid-ramp adds effort and a curve ending never takes any away
-        self.handback_s = min(self.handback_s, handback_fade_s(settings.fade_up_s, self.handback_gap, plan_lat_accel))
+          # idle / cold engage: no release gap, the ramp starts from this frame's road, and no return cap
+          self.handback_gap, self.handback_s = 0.0, handback_fade_s(settings.fade_up_s, plan_lat_accel)
+          self.handback_hold, self.handback_cap = False, 0.0
+        # curve safety: the effort ramp time only ever shrinks once it has started, the full-effort curve hold only ever
+        # switches on, and the straight-road return cap only ever opens, so a curve coming up mid-handback adds effort
+        # and a curve ending never takes any away
+        self.handback_s = min(self.handback_s, handback_fade_s(settings.fade_up_s, plan_lat_accel))
         self.handback_hold = self.handback_hold or curve_hold(plan_lat_accel)
+        self.handback_t += DT_CTRL
+        if self.handback_cap > 0.0:
+          cap = handback_rate_cap(CS.out.vEgo, self.handback_t, plan_lat_accel, self.handback_gap, self.angle_sender.linear,
+                                  self.angle_sender.profile)
+          self.handback_cap = 0.0 if cap <= 0.0 else max(self.handback_cap, cap)
         effort = pre_yield_effort(CS.out.steeringTorque, CS.angle_override_threshold, CS.out.steeringAngleDeg, plan_lat_accel)
         self.apply_angle_raw, sent, _ = self.angle_sender.update(
           lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
           CS.out.steeringRateDeg, self.handback_s, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
-          effort_fade=not self.handback_hold, effort_scale=effort)
+          effort_fade=not self.handback_hold, effort_scale=effort, handback_rate_deg_s=self.handback_cap)
       v3_byte2 = meps_protocol.v3_byte2(not self.angle_yield) if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent

@@ -108,7 +108,7 @@ def test_default_hysteresis_unchanged():
 
 def test_pre_yield_effort_shape():
   assert C.pre_yield_effort(0.0, THR, 0.0, 0.0) == 1.0
-  assert C.pre_yield_effort(0.59 * THR, THR, 0.0, 0.0) == 1.0
+  assert C.pre_yield_effort((C.PRE_YIELD_START_FRACTION - 0.01) * THR, THR, 0.0, 0.0) == 1.0
   assert C.pre_yield_effort(THR, THR, 0.0, 0.0) == pytest.approx(C.PRE_YIELD_MIN_EFFORT)
   assert C.pre_yield_effort(-THR, THR, -3.0, 0.0) == pytest.approx(C.PRE_YIELD_MIN_EFFORT)   # either direction
   eff = [C.pre_yield_effort(f * THR, THR, 2.0, 0.0) for f in np.linspace(0.0, 1.2, 50)]
@@ -123,8 +123,9 @@ def test_pre_yield_effort_never_acts_in_a_curve(angle):
 
 
 def test_pre_yield_hands_off_torque_barely_eases():
-  # route 000000ea hands-off p99.9 at 0-5 deg: 991
-  assert C.pre_yield_effort(991.0, THR, 3.0, 0.0) > 0.94
+  # route 000000ea hands-off p99.9 at 0-5 deg: 991 -> a rare frame at 0.81 effort, never in a curve
+  assert C.pre_yield_effort(991.0, THR, 3.0, 0.0) >= 0.8
+  assert C.pre_yield_effort(0.49 * THR, THR, 0.0, 0.0) == 1.0
 
 
 def run_sender(steps, v=20.0, **kw):
@@ -158,42 +159,99 @@ def test_eased_output_moves_toward_the_wheel_only_step_limited():
   assert s.out_angle == pytest.approx(2.0 + C.PRE_YIELD_MIN_EFFORT * 3.0, abs=0.05)
 
 
-# --- straight-road handback stretch ---
+# --- straight-road handback return cap ---
 
-def test_handback_stretch_shape():
-  assert C.handback_extra_s(0.5, 0.0) == 0.0
-  assert C.handback_extra_s(4.0, 0.0) == pytest.approx(C.HANDBACK_EXTRA_S[-1])
-  assert C.handback_extra_s(9.6, 0.3) == pytest.approx(C.HANDBACK_EXTRA_S[-1])   # capped
-
-
-@pytest.mark.parametrize("lat", [1.5, 2.0, 3.0])
-def test_handback_never_stretched_in_a_curve(lat):
-  for gap in (1.0, 3.0, 6.0, 12.0):
-    assert C.handback_extra_s(gap, lat) == 0.0
-
-
-def handback_travel(engage_s, gap=5.9, v=31.0, t_s=0.6):
-  """Release with the wheel `gap` deg off a straight plan; the wheel follows the sent angle (stiff loop)."""
+def handback_run(cap_on, v=17.9, plan=-2.1, wheel0=1.8, lat=0.0, t_s=0.7, lat_after=None):
+  """A v3 release as CarController runs it: YIELD frames (sender_follow), then DRIVE with the return cap latched open-only.
+  The wheel follows the sent angle (stiff EPS loop, the logged behaviour). Returns (travel toward plan, final wheel)."""
   s = C.AngleModeSender()
   s.linear = True
-  s.update(True, -5.5, -5.5, v, True, 0.0, 1.25)
-  wheel = -5.5 + gap
+  s.update(True, plan, plan, v, True, 0.0, 1.25)
   for _ in range(20):
-    C.sender_follow(s, wheel, 0.0, v)
-  start = wheel
-  for _ in range(int(t_s / DT_CTRL)):
-    s.update(True, -5.5, wheel, v, True, 0.0, engage_s)
+    C.sender_follow(s, wheel0, 0.0, v)
+  gap = abs(wheel0 - plan)
+  cap = C.handback_rate_cap(v, 0.0, lat, gap, True) if cap_on else 0.0
+  wheel, t = wheel0, 0.0
+  for i in range(int(t_s / DT_CTRL)):
+    la = lat if lat_after is None or i < 20 else lat_after
+    t += DT_CTRL
+    if cap > 0.0:
+      c = C.handback_rate_cap(v, t, la, gap, True)
+      cap = 0.0 if c <= 0.0 else max(cap, c)
+    s.update(True, plan, wheel, v, True, 0.0, C.handback_fade_s(1.25, la), handback_rate_deg_s=cap)
     wheel = s.out_angle
-  return abs(wheel - start), s
+  return abs(wheel - wheel0), wheel
 
 
-def test_handback_stretch_softens_route_26_pullback():
-  # route 00000026 seg 11: plan -5.5 deg, wheel held at +0.4, released; op pulled it 5 deg in 0.6 s
-  base, _ = handback_travel(1.25)
-  stretched, _ = handback_travel(1.25 + C.handback_extra_s(5.9, 0.0))
-  assert stretched < 0.75 * base
-  _, s = handback_travel(1.25 + C.handback_extra_s(5.9, 0.0), t_s=3.0)
-  assert s.out_angle == pytest.approx(-5.5, abs=0.05)                    # and still reaches the plan
+def test_handback_cap_shape():
+  for v in (5.0, 10.0, 18.0, 30.0):
+    caps = [C.handback_rate_cap(v, t, 0.0, 3.0, True) for t in np.arange(0.0, C.HANDBACK_RAMP_S, 0.1)]
+    assert all(c > 0.0 for c in caps) and all(b >= a - 1e-9 for a, b in zip(caps, caps[1:], strict=False))
+    assert C.handback_rate_cap(v, C.HANDBACK_RAMP_S, 0.0, 3.0, True) == 0.0          # open after the ramp
+  assert C.handback_rate_cap(18.0, 0.0, 0.0, 0.0, True) < C.handback_rate_cap(10.0, 0.0, 0.0, 0.0, True)   # jerk-based
+  assert C.handback_rate_cap(30.0, 0.0, 0.0, 6.0, True) >= 6.0 / C.HANDBACK_MAX_RETURN_S - 1e-9           # gap floor
+
+
+@pytest.mark.parametrize("lat", [0.6, 1.0, 2.0, float("inf")])
+def test_handback_cap_never_in_a_curve(lat):
+  for v in (5.0, 18.0, 30.0):
+    assert C.handback_rate_cap(v, 0.0, lat, 4.0, True) == 0.0
+  assert handback_run(True, lat=lat) == handback_run(False, lat=lat)                # identical to no cap
+
+
+def test_handback_cap_softens_route_33_pullback():
+  # route 00000033 seg 8, 1.3 s: released at +1.8 deg with the plan at -2.1 deg, 40 mph; openpilot walked it ~4 deg in
+  # 0.7 s and the driver pressed again 1.2 s later
+  base, _ = handback_run(False)
+  capped, _ = handback_run(True)
+  assert base > 3.8 and capped < 0.65 * base                                        # ~2.4 of the 3.9 deg in 0.7 s
+  _, end = handback_run(True, t_s=2.0)
+  assert end == pytest.approx(-2.1, abs=0.1)                                       # and still back on the plan by 2 s
+
+
+def test_handback_cap_highway_gap_closes_in_time():
+  _, end = handback_run(True, v=30.0, plan=0.0, wheel0=3.0, t_s=2.0)
+  assert end == pytest.approx(0.0, abs=0.15)
+
+
+def test_handback_cap_opens_when_a_curve_comes_up_and_stays_open():
+  _, straight = handback_run(True, t_s=0.6)
+  _, curve = handback_run(True, t_s=0.6, lat_after=1.0)                            # the plan curves 0.2 s after the release
+  assert abs(curve - 1.8) > abs(straight - 1.8)                                    # opened: walks back faster
+  _, back = handback_run(True, t_s=0.6, lat_after=0.0, lat=1.0)                    # opened at the release, curve then ends
+  assert back == handback_run(False, t_s=0.6, lat_after=0.0, lat=1.0)[1]           # stays open
+
+
+# --- low-speed turn-exit hold ---
+
+def test_low_speed_hold_route_35_turn_exit():
+  # route 00000035 seg 1, 21.9 s: 10 mph, wheel held at +8.4 deg, plan -15.5 deg after the turn; every release snapped
+  h = C.LowSpeedReleaseHold()
+  assert not h.update(True, True, 4.8, 8.4, -15.5, 0.1)                            # the press itself
+  held = [h.update(False, True, 4.8, 8.4, -15.5, 0.1) for _ in range(150)]
+  assert sum(held) == round(C.LOW_SPEED_HOLD_S / DT_CTRL) and not any(held[sum(held):])   # bounded, then released for good
+
+
+@pytest.mark.parametrize("v,gap,lat", [(7.0, 24.0, 0.1), (4.8, 8.0, 0.1), (4.8, 24.0, 1.2)])
+def test_low_speed_hold_off(v, gap, lat):
+  # above 13 mph, plan and wheel agreeing, or a measured curve: the release is not held
+  h = C.LowSpeedReleaseHold()
+  h.update(True, True, v, gap, 0.0, lat)
+  assert not h.update(False, True, v, gap, 0.0, lat)
+
+
+def test_low_speed_hold_ends_when_plan_and_wheel_agree():
+  h = C.LowSpeedReleaseHold()
+  h.update(True, True, 4.8, 8.4, -15.5, 0.1)
+  assert h.update(False, True, 4.8, 8.4, -15.5, 0.1)
+  assert not h.update(False, True, 4.8, 8.4, 0.0, 0.1)                             # gap under 10 deg: released
+  assert not h.update(False, True, 4.8, 8.4, -15.5, 0.1)                           # and not re-held without a new press
+
+
+def test_low_speed_hold_needs_steering():
+  h = C.LowSpeedReleaseHold()
+  h.update(True, True, 4.8, 8.4, -15.5, 0.1)
+  assert not h.update(False, False, 4.8, 8.4, -15.5, 0.1)
 
 
 # --- resume after a yield ---
@@ -245,17 +303,15 @@ def test_pre_yield_never_acts_in_a_highway_curve(lat):
 
 
 def test_handback_fade_shape():
-  assert C.handback_fade_s(1.25, 0.0, 0.0) == pytest.approx(1.25)
-  assert C.handback_fade_s(1.25, 6.0, 0.0) == pytest.approx(1.25 + C.HANDBACK_EXTRA_S[-1])     # straight road, big gap
-  assert C.handback_fade_s(1.25, 6.0, 2.0) == pytest.approx(C.CURVE_FADE_UP_S)                # curve: short ramp
-  assert C.handback_fade_s(0.3, 6.0, 2.0) == pytest.approx(0.3)                               # never longer than the setting
-  assert C.handback_fade_s(0.0, 6.0, 0.0) == 0.0 and C.handback_fade_s(0.0, 6.0, 3.0) == 0.0   # setting off stays off
-  assert C.handback_fade_s(1.25, 6.0, float("inf")) == pytest.approx(C.CURVE_FADE_UP_S)       # no curvature, turned plan
+  assert C.handback_fade_s(1.25, 0.0) == pytest.approx(1.25)
+  assert C.handback_fade_s(1.25, 2.0) == pytest.approx(C.CURVE_FADE_UP_S)                # curve: short ramp
+  assert C.handback_fade_s(0.3, 2.0) == pytest.approx(0.3)                               # never longer than the setting
+  assert C.handback_fade_s(0.0, 0.0) == 0.0 and C.handback_fade_s(0.0, 3.0) == 0.0       # setting off stays off
+  assert C.handback_fade_s(1.25, float("inf")) == pytest.approx(C.CURVE_FADE_UP_S)       # no curvature, turned plan
 
 
-@pytest.mark.parametrize("gap", [0.0, 1.0, 3.0, 8.0])
-def test_handback_ramp_never_longer_as_the_curve_tightens(gap):
-  ramps = [C.handback_fade_s(1.25, gap, lat) for lat in np.linspace(0.0, 3.0, 61)]
+def test_handback_ramp_never_longer_as_the_curve_tightens():
+  ramps = [C.handback_fade_s(1.25, lat) for lat in np.linspace(0.0, 3.0, 61)]
   assert all(b <= a + 1e-12 for a, b in zip(ramps, ramps[1:], strict=False))
   assert all(r <= 1.25 + 1e-12 for r, lat in zip(ramps, np.linspace(0.0, 3.0, 61), strict=True) if lat >= 1.5)
 
@@ -292,8 +348,8 @@ def curve_release_loss(fade_s, hold=False, v=10.0, curve=30.0, wheel0=26.0, alig
 def test_curve_handback_holds_the_curve():
   lat = 2.4                                             # m/s^2 planned: a city curve
   before, _ = curve_release_loss(1.25)                  # the setting's ramp, as the branch had it: 6.6 deg unwound
-  assert C.curve_hold(lat) and C.handback_fade_s(1.25, 4.0, lat) == pytest.approx(C.CURVE_FADE_UP_S)
-  after, end = curve_release_loss(C.handback_fade_s(1.25, 4.0, lat), hold=True)
+  assert C.curve_hold(lat) and C.handback_fade_s(1.25, lat) == pytest.approx(C.CURVE_FADE_UP_S)
+  after, end = curve_release_loss(C.handback_fade_s(1.25, lat), hold=True)
   assert after < 0.25 * before                          # 1.2 deg
   assert end > 26.0                                     # and it ends past where it was let go, toward the curve
 
@@ -328,8 +384,11 @@ def test_highway_exit_loop():
   for f in (0.6, 0.8, 0.99):
     assert C.pre_yield_effort(f * thr, thr, wheel, lat) == 1.0      # no pre-yield ease
   assert C.curve_hold(lat)                                          # handback at full effort at once
-  assert C.handback_fade_s(1.25, 10.0, lat) == pytest.approx(C.CURVE_FADE_UP_S)
-  assert C.handback_extra_s(10.0, lat) == 0.0                       # no straight-road stretch
+  assert C.handback_fade_s(1.25, lat) == pytest.approx(C.CURVE_FADE_UP_S)
+  assert C.handback_rate_cap(v, 0.0, lat, 10.0, True) == 0.0        # no straight-road return cap
+  h = C.LowSpeedReleaseHold()                                       # 30 mph: no low-speed hold
+  h.update(True, True, v, wheel, 0.0, lat)
+  assert not h.update(False, True, v, wheel, 0.0, lat)
   # let go mid-loop: back within the curve hold whether the wheel stays or self-centers fast
   for unwind in (0.0, 40.0):
     h = safe_b()

@@ -84,13 +84,14 @@ RELEASE_HOLD_S = 0.1
 # Honda v3 angle-mode override release (Safe B): deeper release fraction + 0.30 s hold bridges highway counter-steer
 # zero crossings without lowering entry thresholds. Highway small-angle overrides use a tighter 10 deg/s rack-rate gate,
 # while curves (>= 15 deg) keep 25 deg/s, and a 0.45 s low-torque timeout ensures caster unwind never traps openpilot off.
-ANGLE_V3_RELEASE_FRACTION = 0.25
-ANGLE_V3_RELEASE_HOLD_S = 0.30
+ANGLE_V3_RELEASE_FRACTION = 0.20
+ANGLE_V3_RELEASE_HOLD_S = 0.35
 ANGLE_V3_RELEASE_MAX_RACK_RATE_DEG_S = 25.0
+ANGLE_V3_RELEASE_CITY_MAX_RACK_RATE_DEG_S = 15.0
 ANGLE_V3_RELEASE_HW_SPEED_MS = 15.0
 ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG = 15.0
 ANGLE_V3_RELEASE_HW_MAX_RACK_RATE_DEG_S = 10.0
-ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S = 0.45
+ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S = 0.50
 # Curve safety (11-28 audit): a driver who lets go mid-curve leaves the wheel self-centering at 10-60 deg/s. The rack-rate
 # gate read that as "still moving" and held YIELD for the 0.45 s timeout plus the 0.30 s hold: 0.74 s with no steering, the
 # wheel unwinding 5.5 deg on a 6 deg highway curve and 22-44 deg in a city turn before openpilot took it back. A wheel

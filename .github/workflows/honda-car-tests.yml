@@ -1,5 +1,5 @@
 # Honda car test suite (opendbc_repo/opendbc/car/honda/tests) on every push to pbm-star-angle, or from the Actions tab.
-# The 14 files that import the full openpilot tree (cereal/msgq builds) are left out; everything else runs, including the
+# The 14 files and 2 tests that import the full openpilot tree (cereal/msgq builds) are left out; everything else runs, including the
 # v3 angle-mode, override smoothing and libsafety-backed tests.
 name: honda car tests
 
@@ -19,10 +19,10 @@ jobs:
       run:
         working-directory: opendbc_repo
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           lfs: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Install test dependencies
@@ -45,4 +45,6 @@ jobs:
           --ignore=opendbc/car/honda/tests/test_selected_honda_topology.py \
           --ignore=opendbc/car/honda/tests/test_startup_profiles.py \
           --ignore=opendbc/car/honda/tests/test_stock_aol.py \
-          --ignore=opendbc/car/honda/tests/test_stock_startup.py 
+          --ignore=opendbc/car/honda/tests/test_stock_startup.py \
+          --deselect=opendbc/car/honda/tests/test_accord_mvl_stock.py::test_actual_card_publication_and_disabled_controls_remains_stock80 \
+          --deselect=opendbc/car/honda/tests/test_nidec_interceptor.py::test_interceptor_actual_card_params_ipc_controls_startup

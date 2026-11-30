@@ -27,6 +27,31 @@ at 0x0F860, two new hooks in stock code (0x404BA, 0x40E2C), and the reworked
 angle-mode code at 0x6FD57. The 0x0E image no longer steers with this branch;
 the 0x0E branch is kept as `pbm-star-angle-0x0E`.
 
+### Build 0x16 (`pbm-star-angle-0x16`): Hyundai-style override
+
+`pbm-star-angle-0x16` accepts builds 0x15 and 0x16. Build 0x16 is 0x15 with
+two changes to its override law (routine 0x5FBE4), modeled on the Hyundai/Kia/
+Genesis stock torque-reduction gain, which never drops to zero while active:
+
+- No full let-go: the latch to 0 % authority (13 ticks above 1,275) is disabled,
+  so the gain stays on its torque curve (100 % -> 50 % -> 15 % floor) and the
+  reference stays the plan. 0x5FC68 `mov #13` -> `mov #101`; the counter
+  saturates at 100.
+- Slower fade: at most 4/256 per tick instead of 8/256 (0x5FD56 `mov #-8` ->
+  `mov #-4`); recovery stays 1/256 per tick.
+- Build ID 0x16 in 0x6A4 byte 1 (0x6F784 `mov #0x15` -> `mov #0x16`).
+
+Build it from the 0x15 reference with
+`python3 eps_tools/build_crv_a220_0x16.py <0x15 .rwd> <out .rwd>`, which
+recomputes both firmware checksums and the container checksum. From the
+November 29 0x15 image above it gives
+`39990+TLA+A220-Angle-ATM-20261130-16.rwd`, 442,493 bytes, SHA-256
+`beda20f7d067f95d776bdbf9b491d06d4f5b77eedc8c8c176d714dc60e868782`; seven
+decrypted bytes differ from 0x15 (the three patches and the two checksum
+words). Flash it parked, keep the 0x15 image as the recovery, and check
+take-over parked and at low speed before driving: with no full let-go, the
+driver always overpowers at least 15 % authority pulling toward the plan.
+
 ## Recommended flashing
 
 Add the tools to your openpilot fork root and commit them. Once the fork is

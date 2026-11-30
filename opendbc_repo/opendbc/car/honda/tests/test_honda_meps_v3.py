@@ -45,8 +45,8 @@ def test_codec():
   assert P.V3_DRIVE == 0x4C and P.V3_STANDBY == 0x0D
   assert P.is_v3_angle(0x4C)
   assert not any(P.is_v3_angle(b) for b in (0x0C, 0x0D, 0x4D, 0x8C, 0xCC, 0x1C, 0x2C, 0x0E, 0x08, 0x48, 0xC8, 0x00))   # YIELD 0x0C is not a frame
-  assert P.protocol_of(0x15) == 3 and all(P.protocol_of(b) is None for b in (0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x16, 0x20, -1))
-  assert P.KNOWN_BUILDS == P.V3_BUILDS == {0x15} == P.LINEAR_ANGLE_BUILDS   # explicit: a newer build ID stays unsupported
+  assert P.protocol_of(0x15) == P.protocol_of(0x16) == 3 and all(P.protocol_of(b) is None for b in (0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x17, 0x20, -1))
+  assert P.KNOWN_BUILDS == P.V3_BUILDS == {0x15, 0x16} == P.LINEAR_ANGLE_BUILDS   # explicit: a newer build ID stays unsupported
   assert not any(hasattr(P, n) for n in ("byte3_v2", "V2_BUILDS", "v3_byte2", "V3_ANGLE", "never_yields", "yield_tracks_wheel"))
 
 
@@ -118,7 +118,7 @@ def test_v3_frames_never_carry_the_request_or_byte3():
     assert f[2] == 0x4C or (f[2] == P.V3_STANDBY and f[0:2] == bytes(2))   # DRIVE or STANDBY, never 0x0C YIELD
 
 
-@pytest.mark.parametrize("build", (0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x16))
+@pytest.mark.parametrize("build", (0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x17))
 def test_other_builds_get_only_standby(build):
   # v2 builds, the prototypes below 0x15 and a build newer than this openpilot: unknown_build, only STANDBY frames (any other
   # EPS firmware ignores them)

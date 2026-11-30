@@ -1,11 +1,11 @@
-# Honda car test suite (opendbc_repo/opendbc/car/honda/tests) on every push to pbm-star-angle, or from the Actions tab.
+# Honda car test suite (opendbc_repo/opendbc/car/honda/tests) on every push to pbm-star-angle or pbm-star-angle-0x16, or from the Actions tab.
 # The 14 files and 2 tests that import the full openpilot tree (cereal/msgq builds) are left out; everything
 # else runs, including the build 0x15 angle-mode and libsafety-backed tests.
 name: honda car tests
 
 on:
   push:
-    branches: [pbm-star-angle]
+    branches: [pbm-star-angle, pbm-star-angle-0x16]
   workflow_dispatch:
 
 permissions:

@@ -1,10 +1,9 @@
 """The Night Star settings page: the fork's own settings, edited live (onroad too).
 
-Every row here is read again while driving (the EPS rows once a second, the controller rows each refresh), except Angle
-Mode (Clarity and the angle-profile cars), which picks the steering type and so applies at the next car start, and Steering Prediction Time
-(Clarity only), which modeld reads when it starts and so is editable only while parked. Every calibrated EPS image
-steers with LatControlHondaEps, so the controller has no row. The output low-pass bands are fixed by design and have no
-row.
+Every row here is read again while driving (the angle-mode rows once a second), except Angle Mode (Clarity and the
+angle-profile cars), which picks the steering type and so applies at the next car start, and Steering Prediction Time
+(Clarity only), which modeld reads when it starts and so is editable only while parked. The EPS owns the driver-override law
+in angle mode, so there are no override rows; the modified-EPS torque rows are gone with that steering stage.
 """
 import math
 
@@ -13,10 +12,11 @@ from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 
 SEATBELT_KEY = "DisableSeatbeltCheck"
-ANGLE_MODE_KEY = "HondaClarityAngleMode"
-ANGLE_HOLD_KEY = "HondaClarityAngleHoldOverride"
+ANGLE_MODE_KEY = "HondaMepsAngleMode"
+ANNOUNCED_KEY = "HondaAngleEpsAnnounced"   # saved by card: the EPS announced an angle-capable build
 LOOKAHEAD_KEY = "NrdrClarityAngleLookaheadMs"   # nrdr's name and semantics (selfdrive/modeld/clarity_lookahead.py)
 OFFROAD_ONLY = frozenset((LOOKAHEAD_KEY,))
+CLAMP_ON_READ = frozenset(("HondaEpsAngleRateLimit",))   # a saved value above the maximum is read as the maximum
 CLARITY = "HONDA_CLARITY"
 
 
@@ -31,42 +31,25 @@ def _angle_image(cp) -> bool:
 
 # key -> (label, reason)
 BOOL_ROWS = {
-  "HondaDriverAssistDuringOverride": ("Assist During Override",
-                                      "Keep steering assist active while you override the wheel."),
   ANGLE_MODE_KEY: ("Angle Mode",
                    ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
                     "(39990+XXX+YYY, '+' in the part number); a torque PTM image keeps torque mode. On a Clarity with any " +
                     'other EPS firmware steering stays unavailable, so turn this off. Applies at the next start.')),
-  ANGLE_HOLD_KEY: ("Angle Hold Through Override",
-                   ('Angle mode: keeps steering engaged through an override, with assist faded to zero while you steer ' +
-                    'and ramped back after you let go.')),
   SEATBELT_KEY: ("Disable Seatbelt Check", "Allow engaging and staying engaged with the driver's seatbelt unlatched."),
 }
 # key -> (label, reason, minimum, maximum, step, unit, integer)
 NUMBER_ROWS = {
-  "HondaEpsAngleRateLimit": ("Steering Angle Rate Limit", "Ceiling on how fast the desired wheel angle may move. 0 turns it off.",
-                             0.0, 1000.0, 10.0, "deg/s", True),
-  "HondaDriverOverrideThreshold": ("Override Torque Threshold",
-                                   "Driver torque that counts as an override. A modified EPS needs more than stock (1200).",
-                                   1200.0, 3000.0, 20.0, "", True),
-  "HondaMinSteerSpeed": ("Minimum Steer Speed", "Sends no steering torque below this speed. 0 steers down to a stop.", 0.0, 25.0, 1.0, "mph", True),
+  "HondaEpsAngleRateLimit": ("Steering Angle Rate Limit",
+                             ("Ceiling on how fast the desired wheel angle may move. 0 turns it off. " +
+                              "The EPS's own limit is about 170 deg/s, so nothing above that is offered."),
+                             0.0, 170.0, 10.0, "deg/s", True),
+  "HondaMinSteerSpeed": ("Minimum Steer Speed", "Sends no steering below this speed. 0 steers down to a stop.", 0.0, 25.0, 1.0, "mph", True),
   LOOKAHEAD_KEY: ("Steering Prediction Time",
                   ("Angle mode only: how far ahead the driving model's steering action is taken, in place of the learned delay. " +
                    "0 keeps the previous timing. Only models with a timed action output use it. Change it while parked; " +
                    "applies at the next start."),
                   0.0, 400.0, 5.0, "ms", True),
-  "HondaOverrideTorqueScale": ("Torque During Override", "Share of the steering command kept while you override.",
-                               0.0, 100.0, 5.0, "%", True),
-  # the car controller clamps both fades to 0-10 s (starpilot/car/honda/modified_eps.py)
-  "HondaOverrideFadeDownSecs": ("Override Fade Down",
-                                "Time to ease the steering command out when you override. 0 cuts it at once.",
-                                0.0, 10.0, 0.1, "s", False),
-  "HondaOverrideFadeUpSecs": ("Override Fade Up", "Time to bring the steering command back after you let go of the wheel.",
-                              0.0, 10.0, 0.1, "s", False),
 }
-# in the order a press runs: what counts as one, the fade out, what is kept during it, the fade back in
-EPS_KEYS = ("HondaDriverOverrideThreshold", "HondaOverrideFadeDownSecs", "HondaOverrideTorqueScale", "HondaOverrideFadeUpSecs",
-            "HondaDriverAssistDuringOverride", "HondaMinSteerSpeed")
 KEYS = frozenset((*BOOL_ROWS, *NUMBER_ROWS))
 
 
@@ -82,8 +65,8 @@ class NightStarFeature:
     self.vehicle_fingerprint = owner.vehicle_fingerprint
 
   def capability(self):
-    """(fingerprint, flags, calibrated) for a Honda on a modified EPS; (fingerprint, flags, None) for an angle image with angle
-    mode off (its torque mode is stock, so EPS_MODIFIED is cleared and only the Angle Mode row applies); else None."""
+    """(fingerprint, flags, True) for a Honda on a modified (angle-capable) EPS; (fingerprint, flags, None) for an angle image with
+    angle mode off (its torque mode is stock, so EPS_MODIFIED is cleared and only the Angle Mode row applies); else None."""
     cp = self.vehicle_params()
     if cp is None:
       return None
@@ -91,32 +74,33 @@ class NightStarFeature:
     try:
       if not modified_eps(cp):
         return (str(cp.carFingerprint), int(cp.flags), None) if _angle_image(cp) else None
-      from openpilot.selfdrive.controls.lib.latcontrol_honda_eps import eps_firmware_calibration
-      calibration = eps_firmware_calibration(cp)
     except (AttributeError, TypeError, ValueError):
       return None
-    return str(cp.carFingerprint), int(cp.flags), calibration is not None
+    return str(cp.carFingerprint), int(cp.flags), True
 
   def _keys(self, capability) -> tuple[str, ...]:
     keys = []
     if capability is not None and capability[2] is None:   # angle image, angle mode off: stock torque mode, only the switch back
       keys.append(ANGLE_MODE_KEY)
     elif capability is not None:
-      _, _, calibrated = capability
-      if calibrated:  # read by LatControlHondaEps (torque) and the honda CarController (Clarity angle mode)
-        keys.append("HondaEpsAngleRateLimit")
-      keys.extend(EPS_KEYS)
       fingerprint, flags, _ = capability
       from opendbc.car.honda.values import HondaFlags
-      # read once at car start (starpilot/car/honda/clarity_angle_mode.py): the Clarity on any modified image (its interlock
-      # finds the build), a profile car only while it runs its angle image (angle mode on; with it off the branch above)
-      if fingerprint == CLARITY or flags & int(HondaFlags.CLARITY_ANGLE_MODE):
+      if flags & int(HondaFlags.MEPS_ANGLE_MODE):   # read by the honda CarController in angle mode only
+        keys.extend(("HondaEpsAngleRateLimit", "HondaMinSteerSpeed"))
+      # read once at car start (starpilot/car/honda/honda_meps_angle_mode.py). The Clarity shows the row only once its EPS has
+      # announced an angle-capable build (HondaAngleEpsAnnounced, saved by card from a valid 0x6A4 layout-4 frame of a V3 build;
+      # the Angle Mode value plays no part, so the default "on" shows it to nobody on a stock or torque PTM image). The row
+      # stays while the EPS keeps announcing, so it can be switched off. A profile car only while it runs its angle image.
+      if flags & int(HondaFlags.MEPS_ANGLE_MODE) or (fingerprint == CLARITY and self._announced()):
         keys.append(ANGLE_MODE_KEY)
-        keys.append(ANGLE_HOLD_KEY)   # live, read with the EPS rows
       if fingerprint == CLARITY:
         keys.append(LOOKAHEAD_KEY)    # read once when modeld starts; parked only
     keys.append(SEATBELT_KEY)
     return tuple(keys)
+
+  def _announced(self) -> bool:
+    raw, readable = read_saved(self.params, ANNOUNCED_KEY, 8)
+    return bool(readable and raw == b"1")
 
   def _saved_bool(self, key):
     raw, readable = read_saved(self.params, key, 8)
@@ -146,6 +130,8 @@ class NightStarFeature:
     label, reason, low, high, step, unit, integer = NUMBER_ROWS[key]
     try:
       number = float(raw.decode() if raw is not None else self._default(key))
+      if key in CLAMP_ON_READ and math.isfinite(number):
+        number = min(number, high)   # the car side clamps the same way: a saved 1000 reads as the ceiling
       valid = readable and math.isfinite(number) and low <= number <= high
     except (ValueError, UnicodeDecodeError):
       number, valid = 0.0, False

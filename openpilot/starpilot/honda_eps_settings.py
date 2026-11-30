@@ -1,4 +1,4 @@
-"""Honda EPS settings that carry across StarPilot 7.0's first start.
+"""Honda angle-mode settings that carry across StarPilot 7.0's first start.
 
 7.0's first start (state_migration.prepare_manager_start) archives every saved setting outside OPERATIONAL_KEYS and
 starts fresh. The Honda EPS tuning below is kept instead: it is per-car calibration, not a StarPilot preference.
@@ -12,8 +12,8 @@ from pathlib import Path
 # they stay spelled exactly as they were.
 HONDA_EPS_KEY_RENAMES = {
   "NrdrLatAngleRateLimit": "HondaEpsAngleRateLimit",
-  "NrdrDriverOverrideThreshold": "HondaDriverOverrideThreshold",
   "NrdrMinSteerSpeed": "HondaMinSteerSpeed",
+  "HondaClarityAngleMode": "HondaMepsAngleMode",   # 2026-11-28: the setting serves every angle-mode EPS, not only the Clarity
 }
 
 # Retired settings (2026-11-24): nothing reads them any more and no settings page showed them, so their saved files are
@@ -25,13 +25,16 @@ RETIRED_HONDA_EPS_KEYS = (
   "HondaTorqueOutputLpfTauHighway", "HondaEpsFirmwareVgr", "HondaClarityAngleCap3",
   "HondaSteerDeltaLimiter", "HondaSteerDeltaUp", "HondaSteerDeltaDown",
   *(f"Lat{gain}Scale{band}" for gain in "PIF" for band in ("LowSpeed", "Standard", "Highway")),
+  # 2026-11-26: protocol v3 always yields through an override (no setting)
+  "HondaClarityAngleHoldOverride", "HondaDriverOverrideThreshold", "NrdrDriverOverrideThreshold",
+  # 2026-11-28: the modified-EPS torque steering stage is gone (angle mode only; the EPS owns the override law), and so are its
+  # override / fade / torque-scale / assist settings and the PID trims' one-time reset flag
+  "HondaOverrideStartTorque", "HondaOverrideEndTorque", "HondaOverrideFadeDownSecs", "HondaOverrideFadeUpSecs",
+  "HondaOverrideTorqueScale", "HondaDriverAssistDuringOverride", "HondaAngleDefaultsReset",
 )
 
 HONDA_EPS_PRESERVED_KEYS = frozenset({
-  "HondaEpsAngleRateLimit", "HondaOverrideFadeUpSecs",
-  "HondaDriverOverrideThreshold", "HondaMinSteerSpeed", "HondaOverrideFadeDownSecs", "HondaOverrideTorqueScale",
-  "HondaDriverAssistDuringOverride",
-  "HondaClarityAngleMode", "HondaClarityAngleHoldOverride", "HondaAngleDefaultsReset",
+  "HondaEpsAngleRateLimit", "HondaMinSteerSpeed", "HondaMepsAngleMode",
   "DisableSeatbeltCheck",
 })
 
@@ -61,21 +64,3 @@ def migrate_honda_eps_param_names(params) -> list[str]:
     except OSError:
       pass
   return renamed
-
-
-ANGLE_DEFAULTS_RESET_KEY = "HondaAngleDefaultsReset"
-# the override settings the angle hold was tuned with (Override Fade Up 1.25 s, Fade Down 0.0 s, Override Threshold 2000):
-# clearing a saved value brings back the registered default (params_keys.h)
-ANGLE_DEFAULT_KEYS = ("HondaOverrideFadeUpSecs", "HondaOverrideFadeDownSecs", "HondaDriverOverrideThreshold")
-
-
-def reset_angle_defaults_once(params) -> list[str]:
-  """Once per device: clear the saved override settings so the angle-hold defaults apply. A value set afterwards is kept.
-  Returns the keys that held a saved value."""
-  if params.get_bool(ANGLE_DEFAULTS_RESET_KEY):
-    return []
-  cleared = [key for key in ANGLE_DEFAULT_KEYS if params.get(key) is not None]
-  for key in ANGLE_DEFAULT_KEYS:
-    params.remove(key)
-  params.put_bool(ANGLE_DEFAULTS_RESET_KEY, True, block=True)
-  return cleared

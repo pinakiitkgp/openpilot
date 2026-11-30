@@ -9,17 +9,11 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.clarity_angle_mode import unwind_catch_active
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
-from opendbc.car.honda.modified_eps import (
-  ANGLE_V3_CURVE_LAT_ACCEL, ANGLE_V3_CURVE_RELEASE_HOLD_S, ANGLE_V3_RELEASE_CITY_MAX_RACK_RATE_DEG_S,
-  ANGLE_V3_RELEASE_FRACTION, ANGLE_V3_RELEASE_HOLD_S, ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG,
-  ANGLE_V3_RELEASE_HW_MAX_RACK_RATE_DEG_S, ANGLE_V3_RELEASE_HW_SPEED_MS, ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S,
-  ANGLE_V3_RELEASE_MAX_RACK_RATE_DEG_S, SteeringPressedHysteresis, angle_mode_threshold, angle_v3_unwinding,
-  current_settings, modified_eps, steering_pressed_threshold,
-)
+from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
+  angle_mode_threshold, modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
                                                  GearShifter, CarControllerParams
@@ -58,21 +52,12 @@ class CarState(CarStateBase):
 
     self.steer_status_values = defaultdict(lambda: "UNKNOWN", can_define.dv["STEER_STATUS"]["STEER_STATUS"])
 
-    # a modified EPS raises the steering-pressed threshold (openpilot attaches modified_eps_settings), and on those
-    # cars the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
+    # on an angle-capable (modified) EPS the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
     self.modified_eps = modified_eps(CP)
-    self.modified_eps_settings = None
     self.steering_pressed_hysteresis = SteeringPressedHysteresis()
-    self.angle_override_hysteresis = SteeringPressedHysteresis(
-      ANGLE_V3_RELEASE_HOLD_S, ANGLE_V3_RELEASE_FRACTION, ANGLE_V3_RELEASE_MAX_LOW_TORQUE_WAIT_S
-    )
-    self.angle_override_pressed = False
-    self.angle_override_threshold = 0.0   # v3: this frame's press threshold, for the controller's pre-yield ease (0 = off)
-    self.curve_lat_accel = 0.0            # |yaw rate x speed| from the last frame (VSA yaw cars), for the v3 curve hold
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
-    self.override_peak_lat_accel = 0.0    # peak curve_lat_accel during current v3 override (latched until release)
-    self.plan_holding_turn = False        # v3: set by carcontroller each frame (clarity_angle_mode.PlanTurnTracker)
+
     self.brake_switch_prev = False
     self.brake_switch_active = False
     self.low_speed_alert = False
@@ -256,49 +241,18 @@ class CarState(CarStateBase):
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1e-5
 
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
-    if self.modified_eps:
-      steer_threshold = steering_pressed_threshold(self.CP, current_settings(self.modified_eps_settings).override_threshold)
-      if self.CP.flags & HondaFlags.CLARITY_ANGLE_MODE:   # lower toward center, the full setting from 45 deg
-        steer_threshold = angle_mode_threshold(steer_threshold, self.published_angle_deg)
-      ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, steer_threshold)
-      if self.eps_cal_status.protocol == 3:
-        # Qualify only the EPS handoff here. Lane-change and driver-input consumers keep the ordinary press signal.
-        rack_rate = self.linear_angle.rate_deg_s
-        torque_ts = cp.ts_nanos["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
-        torque_fresh = torque_ts > 0 and 0 <= cp._last_update_nanos - torque_ts <= 30_000_000
-        # Latch peak lateral accel across the override so a self-centering wheel dropping below 1.0 m/s^2 mid-unwind
-        # never loses the short 0.15 s curve hold.
-        if self.angle_override_pressed:
-          self.override_peak_lat_accel = max(self.override_peak_lat_accel, self.curve_lat_accel)
-        else:
-          self.override_peak_lat_accel = 0.0
-        effective_lat_accel = max(self.curve_lat_accel, self.override_peak_lat_accel)
-        in_curve = (effective_lat_accel >= ANGLE_V3_CURVE_LAT_ACCEL if self.yaw_rate is not None
-                    else abs(self.published_angle_deg) >= ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG)
-        if in_curve:
-          max_rack_rate = ANGLE_V3_RELEASE_MAX_RACK_RATE_DEG_S
-        elif ret.vEgo >= ANGLE_V3_RELEASE_HW_SPEED_MS and abs(self.published_angle_deg) < ANGLE_V3_RELEASE_HW_MAX_ANGLE_DEG:
-          max_rack_rate = ANGLE_V3_RELEASE_HW_MAX_RACK_RATE_DEG_S
-        else:
-          max_rack_rate = ANGLE_V3_RELEASE_CITY_MAX_RACK_RATE_DEG_S
-        rate_allowed = rack_rate is not None and abs(rack_rate) < max_rack_rate
-        # curve safety: keep fast unwind catch active in curves, above LOW_SPEED_HOLD_MAX_V (~13 mph), and below it while
-        # the plan still holds the turn (let go mid-turn); low-speed turn exits are handled by LowSpeedReleaseHold.
-        unwinding = unwind_catch_active(in_curve, ret.vEgo, self.plan_holding_turn) and angle_v3_unwinding(
-          self.linear_angle.angle_deg if rack_rate is not None else None, rack_rate
-        )
-        self.angle_override_pressed = self.angle_override_hysteresis.update(
-          ret.steeringTorque, steer_threshold, release_allowed=torque_fresh, rate_allowed=rate_allowed, unwinding=unwinding,
-          release_hold_s=ANGLE_V3_CURVE_RELEASE_HOLD_S if in_curve else None
-        )
-        self.angle_override_threshold = steer_threshold
+    if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
+      # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg
+      # and 1.28 x from 45 deg. Torque mode (Angle Mode off, no angle build announced) uses the stock threshold below.
+      press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
+      press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
+      ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:
       ret.yawRate = -self.yaw_rate.update(cp.vl["KINEMATICS"]["YAW_RATE"], ret.standstill) * CV.DEG_TO_RAD
-      self.curve_lat_accel = abs(float(ret.yawRate) * float(ret.vEgo))   # measured, m/s^2 (v3 release hold in curves)
 
     if self.CP.flags & HondaFlags.BOSCH:
       # The PCM always manages its own cruise control state, but doesn't publish it

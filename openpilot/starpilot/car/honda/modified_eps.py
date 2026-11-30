@@ -1,8 +1,9 @@
-"""Saved settings for opendbc's modified-EPS Honda steering (opendbc/car/honda/modified_eps.py), refreshed once a second."""
+"""Saved angle-mode settings (Min Steer Speed, Steering Angle Rate Limit) for opendbc's Honda angle mode (opendbc/car/honda/modified_eps.py), refreshed
+once a second."""
 import math
 import time
 
-from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS, ModifiedEpsSettings
+from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS, ModifiedEpsSettings
 
 REFRESH_NS = 1_000_000_000
 
@@ -15,25 +16,12 @@ def _number(params, key, fallback, lo, hi):
   return min(max(value, lo), hi) if math.isfinite(value) else fallback
 
 
-def _flag(params, key, fallback):
-  try:
-    value = params.get(key, return_default=True)
-  except (TypeError, ValueError, RuntimeError):
-    return fallback
-  return fallback if value is None else bool(value)
-
-
 def read_settings(params) -> ModifiedEpsSettings:
   d = DEFAULT_SETTINGS
   return ModifiedEpsSettings(
-    override_threshold=int(_number(params, "HondaDriverOverrideThreshold", d.override_threshold, 0, 10000)),
     min_steer_speed_mph=int(_number(params, "HondaMinSteerSpeed", d.min_steer_speed_mph, 0, 45)),
-    fade_down_s=_number(params, "HondaOverrideFadeDownSecs", d.fade_down_s, 0.0, 10.0),
-    fade_up_s=_number(params, "HondaOverrideFadeUpSecs", d.fade_up_s, 0.0, 10.0),
-    torque_scale=_number(params, "HondaOverrideTorqueScale", d.torque_scale * 100.0, 0.0, 100.0) / 100.0,
-    assist_during_override=_flag(params, "HondaDriverAssistDuringOverride", d.assist_during_override),
-    angle_hold_override=_flag(params, "HondaClarityAngleHoldOverride", d.angle_hold_override),
-    angle_rate_limit_deg_s=_number(params, "HondaEpsAngleRateLimit", d.angle_rate_limit_deg_s, 0.0, 2000.0),
+    angle_rate_limit_deg_s=min(_number(params, "HondaEpsAngleRateLimit", d.angle_rate_limit_deg_s, 0.0, ANGLE_RATE_LIMIT_MAX_DEG_S),
+                               ANGLE_RATE_LIMIT_MAX_DEG_S),
   )
 
 

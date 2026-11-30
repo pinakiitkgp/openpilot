@@ -58,8 +58,10 @@ class AngleComboBase(unittest.TestCase):
     return self.rx_raw(msg[0], msg[2], msg[1])
 
   def angle(self, target, request=True, payload=True):
+    # protocol v3 (meps/protocol.py): request + payload = a DRIVE angle frame (0x4C), neither = STANDBY (0x0D); byte 3 0
+    b2 = 0x4C if (request and payload) else 0x0D if not (request or payload) else (0x80 if request else 0) | (0x20 if payload else 0)
     t = target & 0xFFFF
-    dat = bytearray([t >> 8, t & 0xFF, (0x80 if request else 0) | (0x20 if payload else 0), 0xF1, 0])
+    dat = bytearray([t >> 8, t & 0xFF, b2, 0, 0])
     dat[4] = honda_checksum(0xE4, None, dat)
     return self.tx((0xE4, bytes(dat), self.STEER_BUS))
 
@@ -88,7 +90,7 @@ class AngleComboBase(unittest.TestCase):
     self.assertTrue(self.angle(lim))                     # at the row's limit
     self.assertFalse(self.angle(lim + 1))                # beyond it
     self.safety.set_controls_allowed(False)
-    self.assertFalse(self.angle(0))                      # not allowed: request/payload refused
+    self.assertFalse(self.angle(0))                      # not allowed: no angle frame
     self.assertTrue(self.angle(0, False, False))
 
 
@@ -97,7 +99,7 @@ class TestNidecAngleWithPedal(AngleComboBase):
 
   def setup_pedal(self, car):
     cp, model, base = base_config(car)
-    word = base | HondaSafetyFlags.GAS_INTERCEPTOR | HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
+    word = base | HondaSafetyFlags.GAS_INTERCEPTOR | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
     self.setup_car(car, model, word)
 
   def test_angle_rule_holds_with_the_pedal(self):
@@ -111,7 +113,7 @@ class TestNidecAngleWithPedal(AngleComboBase):
     # the pedal only accepts gas after a physical set (honda_interceptor); the angle word also needs 0x6A2 fresh to engage
     from opendbc.safety.tests.test_honda_interceptor import TestHondaInterceptor
     cp, model, base = base_config(car)
-    word = base | HondaSafetyFlags.GAS_INTERCEPTOR | HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
+    word = base | HondaSafetyFlags.GAS_INTERCEPTOR | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
     h = TestHondaInterceptor()
     h.init(word)
     # the helper picks the NIDEC_ALT message set from the bare words 4/36; with the angle bits set, pick it from the bit
@@ -142,7 +144,7 @@ class TestNidecAngleWithPedal(AngleComboBase):
     for car in NIDEC_CARS:
       with self.subTest(car=car):
         cp, model, base = base_config(car)
-        word = base | HondaSafetyFlags.GAS_INTERCEPTOR | HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
+        word = base | HondaSafetyFlags.GAS_INTERCEPTOR | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
         h = TestHondaInterceptor()
         h.init(word)
         h.alt = bool(word & HondaSafetyFlags.NIDEC_ALT)
@@ -173,7 +175,7 @@ class TestBoschAngleWithLongitudinal(AngleComboBase):
 
   def setup_long(self, car):
     cp, model, base = base_config(car)
-    word = base | HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
+    word = base | HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
     self.setup_car(car, model, word)
 
   def acc(self, gas, accel):
@@ -206,7 +208,7 @@ class TestEveryProfileCarDecodes(unittest.TestCase):
     for car in CAR_ROWS:
       with self.subTest(car=car):
           _, model, base = base_config(car)
-          word = base | HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
+          word = base | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
           self.assertEqual(libsafety_py.libsafety.set_safety_hooks(model, word), 0)
           self.assertEqual((word >> 13) & 7, CAR_ROWS[car])
   

@@ -1,0 +1,50 @@
+# Honda car test suite (opendbc_repo/opendbc/car/honda/tests) on every push to pbm-star-angle, or from the Actions tab.
+# The 14 files and 2 tests that import the full openpilot tree (cereal/msgq builds) are left out; everything
+# else runs, including the build 0x15 angle-mode and libsafety-backed tests.
+name: honda car tests
+
+on:
+  push:
+    branches: [pbm-star-angle]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  honda:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: opendbc_repo
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install numpy tqdm pycapnp pycryptodome cffi pytest pytest-xdist zstandard
+      - name: Honda car tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/opendbc_repo
+        run: |
+          python -m pytest -q -n auto -rfE opendbc/car/honda/tests \
+          --ignore=opendbc/car/honda/tests/test_alt_radar_alpha_aol_parity.py \
+          --ignore=opendbc/car/honda/tests/test_alt_radar_stock_aol_parity.py \
+          --ignore=opendbc/car/honda/tests/test_bosch_a_radar.py \
+          --ignore=opendbc/car/honda/tests/test_bosch_gas_learner.py \
+          --ignore=opendbc/car/honda/tests/test_bosch_longitudinal.py \
+          --ignore=opendbc/car/honda/tests/test_canfd_stock_aol_parity.py \
+          --ignore=opendbc/car/honda/tests/test_classic_alpha_aol_parity.py \
+          --ignore=opendbc/car/honda/tests/test_manual_honda_port_aol.py \
+          --ignore=opendbc/car/honda/tests/test_nidec_pedal_aol_parity.py \
+          --ignore=opendbc/car/honda/tests/test_parameter_profiles.py \
+          --ignore=opendbc/car/honda/tests/test_selected_honda_topology.py \
+          --ignore=opendbc/car/honda/tests/test_startup_profiles.py \
+          --ignore=opendbc/car/honda/tests/test_stock_aol.py \
+          --ignore=opendbc/car/honda/tests/test_stock_startup.py \
+          --deselect=opendbc/car/honda/tests/test_accord_mvl_stock.py::test_actual_card_publication_and_disabled_controls_remains_stock80 \
+          --deselect=opendbc/car/honda/tests/test_nidec_interceptor.py::test_interceptor_actual_card_params_ipc_controls_startup

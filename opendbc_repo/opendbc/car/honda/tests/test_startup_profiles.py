@@ -58,6 +58,7 @@ def exercise_final_cp_publication_and_disabled_startup(identity, monkeypatch, fi
   assert selected_gear is not None
   fingerprint[pt_bus][selected_gear.address] = selected_gear.size
   initial = CarInterface.get_params(identity, fingerprint, list(firmware), False, False, False)
+  initial.carFw = list(firmware)   # car_helpers sets it before card's startup hook
   from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
   initial = apply_angle_mode(initial, True)   # card's startup hook: HondaMepsAngleMode is unset, default on
   initial.carVin = "0" * 17
@@ -70,8 +71,7 @@ def exercise_final_cp_publication_and_disabled_startup(identity, monkeypatch, fi
   expected = initial.to_dict()
   with OpenpilotPrefix():
     saved = Params()
-    for key, value in (("OpenpilotEnabledToggle", True), ("AlwaysOnLateral", False), ("AlphaLongitudinalEnabled", False), ("IsReleaseBranch", False),
-                       ("HondaAngleEpsAnnounced", True)):   # the Clarity EPS announced an angle build: angle mode applies
+    for key, value in (("OpenpilotEnabledToggle", True), ("AlwaysOnLateral", False), ("AlphaLongitudinalEnabled", False), ("IsReleaseBranch", False)):
       saved.put_bool(key, value, block=True)
     subscriber = messaging.sub_sock("carParams", timeout=100, conflate=True)
     card = ci = controls = None

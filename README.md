@@ -1,3 +1,165 @@
+# Honda Bosch-A XCP Radar Unlock & Survey Branch
+
+Branch: `pinakiitkgp/openpilot` — `pbm-star-angle-xcp-radar` (based on `pbm-star-angle`, EPS build `0x15` protocol v3)
+
+This branch provides the Honda/Acura Bosch-A (`36802-*`) XCP radar pipeline (Panda `0x1EC00079` XCP carve-out + `xcpd` + `XcpRadarLogger` + `XcpFwSurvey`), plus a standalone parked-only SSH utility ([`enable_bosch_a_xcp.py`](openpilot/starpilot/car/honda/enable_bosch_a_xcp.py)) to unlock read-only XCP flash access on stock radars and capture/reconstruct `Array B` memory layouts from new firmware variants.
+
+---
+
+## How the Two Locks Work
+
+A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
+
+1. **Radar NVM Enable Flag (`UDS DID 0xFD07`, byte `7` or byte `6`) — Manual, One-Time While Parked:**
+   - Installing openpilot **does not** modify radar NVM automatically. Writing `2E FD 07` requires UDS service access (`0x18DAB0F1`), which normal Panda driving safety blocks.
+   - Until this flag is set, the radar does not reply to XCP `CONNECT` (`0x1EC00079`). You unlock it **once** over SSH while parked using [`enable_bosch_a_xcp.py`](openpilot/starpilot/car/honda/enable_bosch_a_xcp.py), which saves an immutable factory backup first.
+2. **Per-Session XCP Seed/Key (`0xF8`/`0xF7` on `0x1EC00079`) — Automatic After Step 1:**
+   - Once `DID 0xFD07` is enabled on your radar and **Honda XCP Radar Daemon** (`AlphaHondaXcpDaemon`) is turned on in the UI, `xcpd` unlocks XCP sessions automatically on every boot/drive using Panda's whitelisted read-only XCP safety carve-out.
+
+---
+
+## Supported & Pre-Mapped Firmware Table
+
+| Firmware | Family / Header | `FD07` Length (Enable Byte) | `ARRAY_B_BASE` | `REC0` | Kin / Lat Offsets | Live Logger Behavior |
+| --- | --- | --- | --- | --- | --- | --- |
+| `36802-TBA-A150` | 16 B header | 48 B (`byte[7]`) | `0x400371A4` | `0x400371B4` | `+16` / `+22` | Active on drive |
+| `36802-TBA-A160` | 16 B header | 48 B (`byte[7]`) | `0x400371C4` | `0x400371D4` | `+16` / `+22` | Active on drive |
+| `36802-TGH-A140` | 16 B header | 48 B (`byte[7]`) | `0x4003695C` | `0x4003696C` | `+16` / `+22` | Active on drive |
+| `36802-TLA-A070` | 8 B header | 47 B (`byte[6]`) | `0x40034CA8` | `0x40034CB0` | `+18` / `+24` | Active on drive |
+| `36802-TVA-A180` | 8 B header | 48 B (`byte[7]`) | `0x40034FB4` | `0x40034FBC` | `+18` / `+24` | Active on drive |
+| `36802-TWA-A210` | 8 B header | 48 B (`byte[7]`) | `0x400350B4` | `0x400350BC` | `+18` / `+24` | Active on drive |
+| `36802-TGG-A070` | 8 B header | 47 B (`byte[6]`) | `0x40033968` | `0x40033970` | `+18` / `+24` | Active on drive |
+| `36802-TGG-G060` | 8 B header | 47 B (`byte[6]`) | `0x40034C48` | `0x40034C50` | `+18` / `+24` | Active on drive |
+| `36802-TJB-A050` | 8 B header | 48 B (`byte[7]`) | `0x400350B4` | `0x400350BC` | `+18` / `+24` | Active on drive |
+| `36802-TXM-A080` | 8 B header | 48 B (`byte[7]`) | `0x40036094` | `0x4003609C` | `+18` / `+24` | Active on drive |
+| Any other `36802-*` | Unmapped | `47` or `48` B auto-detected | Reconstructed from flash | `base + hdr` | Reconstructed | Logger **fail-closed**; runs parked-only `rlog` flash survey |
+
+---
+
+## Requirements & Safety Rules
+
+- **Vehicle:** Honda or Acura with a Bosch-A millimeter-wave radar (`36802-*` — not Bosch radarless, not CAN-FD).
+- **Device:** Comma 3X or Comma 4 with SSH enabled (**Settings → Network → Enable SSH**).
+- **Parked Only:** Any script or write command that touches `DID 0xFD07` or runs XCP survey requires the car to be **stationary in Park (`P`)** with **ignition ON** (Accessory/ON or engine idling in Park). Never run `--enable`, `--disable`, or `--restore` while moving.
+
+---
+
+## Step-by-Step Instructions
+
+### Step 1 — Install the Fork
+
+- **Option A — Fresh install (on the Comma screen):**
+  Tap **Custom Software** during setup and enter:
+  ```text
+  https://installer.comma.ai/pinakiitkgp/pbm-star-angle-xcp-radar
+  ```
+- **Option B — Switch branches over SSH (if already on `pinakiitkgp/openpilot`):**
+  ```bash
+  ssh comma@<device-ip>
+  cd /data/openpilot
+  git fetch origin pbm-star-angle-xcp-radar
+  git checkout pbm-star-angle-xcp-radar
+  git pull --ff-only
+  sudo reboot
+  ```
+
+### Step 2 — SSH In and Stop `openpilot` / `pandad`
+
+Stop `openpilot` so `pandad` releases the USB/SPI handle to the Panda:
+
+```bash
+ssh comma@<device-ip>
+tmux kill-server && sleep 2
+```
+
+### Step 3 — Read-Only Status Check
+
+Inspect your radar's current XCP state, firmware string (`22 F1 81`), and `DID 0xFD07` payload without writing anything to NVM:
+
+```bash
+python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py --status
+```
+
+Example output on an un-unlocked radar:
+
+```text
+XCP pre-check CONNECT: NO REPLY (locked)
+Radar FW (22 F1 81): 36802-TBA-A150
+DID 0xFD07 (48B): 010d27182100000000000000000000000000000000000000000000000000000000000000000000000000000000000000  [byte[7] = 0x00]
+```
+
+### Step 4 — Unlock XCP & Capture Constructor Flash Survey (`--enable --parked --survey`)
+
+With the vehicle **in Park (P)** and **ignition ON**, run:
+
+```bash
+python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py --enable --parked --survey
+```
+
+What this command does:
+
+1. **Safety gates:** Verifies `pandad` is stopped, Panda is not in bootstub, ignition is ON, passive CAN `0x158` (`ENGINE_DATA`) speed in `SAFETY_SILENT` is `< 0.5 km/h`, and radar firmware `22 F1 81` starts with `36802-`.
+2. **Immutable backup:** Reads current `DID 0xFD07` in session `10 60` (`27 61/62`) and saves both a timestamped JSON backup and a never-overwritten `/data/xcp_fd07_backups/<FW>_fd07_factory_original.json` (`O_CREAT | O_EXCL` + `fsync`).
+3. **Single-byte enable + verification:** Flips only `byte[7]` (`48` B payloads) or `byte[6]` (`47` B `TLA`/`TGG` payloads) to `0x01` via `2E FD 07` (handling `0x78` `ResponsePending`), verifies `6E FD 07` ACK and exact `22 FD 07` readback, and verifies live XCP `CONNECT` + `SEED/KEY` + 64-byte flash banner read (`0x00030000`).
+4. **Targeted 4 KB survey:** Reads only 1–5 targeted constructor pages inside application flash `[0x00030000, 0x00180000)` until the PowerPC VLE constructor anchor resolves `ARRAY_B_BASE`, writes `/data/xcp_fd07_backups/<FW>_xcp_survey.json`, and prints a ready-to-paste `_ArrayBLayout(...)`.
+5. **Cleanup (`finally`):** Sends XCP `DISCONNECT` (`0xFE`), UDS Default Session (`10 01`), and resets Panda to `SAFETY_SILENT`.
+
+Reboot the Comma device afterward so `openpilot` and `pandad` restart cleanly:
+
+```bash
+sudo reboot
+```
+
+### Step 5 — Enable XCP in openpilot UI
+
+1. After reboot, enable **Honda XCP Radar Daemon** (`AlphaHondaXcpDaemon`) in settings.
+2. **If your FW is in the pre-mapped table:** `xcpd` immediately begins low-latency `Array B` reads on your next drive (and you can enable **Honda XCP Radar Assist** if desired).
+3. **If your FW is unmapped:** `XcpRadarLogger` fails closed (`enabled = False`) so it never reads wrong RAM offsets while driving, and `xcpd` automatically runs `XcpFwSurvey` while parked.
+
+### Step 6 — Sharing Data for Unmapped Radars
+
+If your radar firmware is not in the table yet, share **either**:
+
+- **Option A (Fastest — from Step 4):** Paste the printed `_ArrayBLayout(...)` output or copy `/data/xcp_fd07_backups/<FW>_xcp_survey.json` off the device with `scp`:
+  ```bash
+  scp comma@<device-ip>:/data/xcp_fd07_backups/*_xcp_survey.json .
+  ```
+- **Option B (Automatic via `rlog`):** With **Honda XCP Radar Daemon** enabled, turn ignition ON and sit in **Park** for ~30–60 seconds so `xcpd` logs the flash banner and 1–5 constructor pages into the route `rlog`, let the route upload to comma connect, and share the **route ID / connect link**.
+
+### Step 7 — Offline Reconstruction from a Shared Route (Maintainers)
+
+Once someone shares a route ID or downloaded `rlog` folder, reconstruct their exact `_ArrayBLayout(...)` and optionally export the raw 4 KB pages:
+
+```bash
+python3 -m openpilot.starpilot.car.honda.extract_xcp_survey_from_rlog "<route_id_or_rlog_dir>" --export-pages /tmp/pages_out
+```
+
+Add the printed `_ArrayBLayout(...)` entry to `_ARRAY_B_LAYOUT_BY_FW` in [`openpilot/starpilot/car/honda/xcp_radar_logger.py`](openpilot/starpilot/car/honda/xcp_radar_logger.py).
+
+### Step 8 — Revert Back to Stock Anytime (Parked Only)
+
+You can restore the exact original `DID 0xFD07` bytes from the factory backup (or set the enable byte back to `0x00` with `--disable --parked`):
+
+```bash
+ssh comma@<device-ip>
+tmux kill-server && sleep 2
+python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py \
+  --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked
+sudo reboot
+```
+
+---
+
+## Troubleshooting
+
+- **`pandad is still running`:** Run `tmux kill-server && sleep 2` and retry.
+- **`Ignition appears OFF`:** Turn the car to Accessory/ON mode or idle in Park (for bench setups with no ignition line, `--allow-ignition-off` bypasses this check).
+- **`Vehicle moving (... km/h)`:** Stop completely and shift into Park (`P`) before retrying.
+- **`XCP CONNECT still failed` right after `FD07` write:** On some radars, reboot/cycle ignition OFF for 5 seconds then back ON so the radar re-reads NVM at startup, then verify with `python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py --survey-only`.
+- **`--survey` on an already-unlocked radar:** Use `--survey-only` (performs no UDS session changes or `FD07` writes).
+
+---
+
 # StarPilot
 
 

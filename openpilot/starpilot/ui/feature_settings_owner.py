@@ -69,6 +69,10 @@ from openpilot.starpilot.ui.preap_radar_feature import PreAPRadarFeature, KEYS a
 from openpilot.starpilot.ui.gm_tune_feature import GmTuneFeature, GmTruckFeature, GmEvPresetFeature
 from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
 from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
+from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY
+from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
+from openpilot.starpilot.car.honda.xcpd_toggle import KEY as XCPD_KEY
+from openpilot.starpilot.ui.honda_xcpd_feature import HondaXcpDaemonFeature
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
 from openpilot.starpilot.panda_wake import KEYS as PANDA_WAKE_KEYS
@@ -187,6 +191,8 @@ class FeatureSettingsOwner:
     self.gm_truck = GmTruckFeature(self)
     self.gm_ev_preset = GmEvPresetFeature(self)
     self.volt_radar = VoltRadarFeature(self, galaxy=galaxy)
+    self.honda_xcp_radar = HondaXcpRadarFeature(self, galaxy=galaxy)
+    self.honda_xcpd = HondaXcpDaemonFeature(self, galaxy=galaxy)
     self.panda_wake = PandaWakeFeature(self, galaxy=galaxy)
     self.traffic_profiles = TrafficFeature(self)
     self.lane_changes = LaneChangeFeature(params, authority, vehicle_fingerprint, self.vehicle_params,
@@ -872,6 +878,7 @@ class FeatureSettingsOwner:
           self._gm_stop_capability("GMAutoHold") is not None or self.tesla_screen.capability() is not None or self.tesla_coop.capability() is not None or
           self.gm_tune.capability() is not None or self.gm_truck.capability() is not None or
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
+          self.honda_xcp_radar.capability() is not None or self.honda_xcpd.capability() is not None or
           self.panda_wake.capability() is not None or FordRearFogFeature(self).capability() is not None or
           self._honda_bcan_turn_signals_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
@@ -921,6 +928,8 @@ class FeatureSettingsOwner:
       rows.extend(self.gm_truck.rows(parked))
       rows.extend(self.gm_ev_preset.rows(parked))
       rows.extend(self.volt_radar.rows())
+      rows.extend(self.honda_xcp_radar.rows())
+      rows.extend(self.honda_xcpd.rows())
       rows.extend(row for row in self.panda_wake.rows(parked) if row.key != "IgnoreIgnitionLine")
       pedal_capability = self._pedal_setup_capability()
       if pedal_capability is not None:
@@ -1228,6 +1237,8 @@ class FeatureSettingsOwner:
                                        "speed if faster. Off uses the saved initial cruise speed."))
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
+        rows.extend(self.honda_xcp_radar.rows())
+        rows.extend(self.honda_xcpd.rows())
       document, raw, valid = self._document()
       for category, field, label, choices in (
         ('acceleration', 'selectedAccelerationProfile', 'Selected Acceleration Profile',
@@ -1447,6 +1458,10 @@ class FeatureSettingsOwner:
       return self.panda_wake.apply(request)
     if key == RADAR_RECOVERY_KEY:
       return self.volt_radar.apply(request)
+    if key == XCP_RADAR_ASSIST_KEY:
+      return self.honda_xcp_radar.apply(request)
+    if key == XCPD_KEY:
+      return self.honda_xcpd.apply(request)
     if key == "EVTuning":
       return self.gm_ev_preset.apply(request)
     if key == "TruckTuning":

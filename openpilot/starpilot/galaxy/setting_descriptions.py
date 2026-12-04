@@ -17,6 +17,10 @@ DESCRIPTIONS = {
   'lane_change:turn_signal_guidance': 'Uses your turn signal to help the model choose a turning path at intersections.',
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),
+  'AlphaHondaXcpRadarAssist': ('Fuses live 20 Hz Bosch Array B XCP Doppler velocity and acceleration into verified radar tracks ' +
+                               'to reduce lead lag. Off keeps XCP strictly read-only for logging. Needs the XCP Radar Reader on.'),
+  'AlphaHondaXcpDaemon': ('Reads extra radar data over XCP in its own process. Off = no XCP reads. Logging only unless ' +
+                          'XCP Radar Lag Removal is also on; Lag Removal needs this on. Applies on the next drive.'),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',
   'lane_change:pace': 'Sets how quickly steering moves into the adjacent lane. Higher values change lanes more quickly; lower values make steering gentler.',
   'lane_change:speed': 'Sets the lowest speed at which lane-change assistance can begin.',
@@ -200,6 +204,8 @@ DESCRIPTIONS = {
 
 # These are initialization explanations, not a second defaults table.
 INITIALIZATION = {
+  'AlphaHondaXcpRadarAssist': 'Applies on the next drive: radard reads this setting once when it starts.',
+  'AlphaHondaXcpDaemon': 'Applies on the next drive: the choice is read when the car starts and held until it goes offroad.',
   'StarPortNewSetup': 'Applies the next time the setup screen opens.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
   'StarPortHeadUnitExperiments': 'Applies from the next StarPort connection.',

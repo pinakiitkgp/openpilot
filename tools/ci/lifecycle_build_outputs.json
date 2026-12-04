@@ -171,6 +171,10 @@
     "recipe": "openpilot/selfdrive/pandad/SConscript",
     "required_tracked": false
   },
+  "openpilot/selfdrive/pandad/tests/test_xcp_tx_parse": {
+    "recipe": "openpilot/selfdrive/pandad/SConscript",
+    "required_tracked": false
+  },
   "openpilot/starpilot/flm/_primitive_walk.binding.json": {
     "recipe": "openpilot/starpilot/flm/SConscript",
     "required_tracked": true

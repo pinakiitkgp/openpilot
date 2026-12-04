@@ -383,9 +383,18 @@ class XcpClient:
     self.tx_id = tx_id
     self.rx_id = rx_id
     self.connected = False
+    self._last_heartbeat = 0.0
+
+  def _keep_panda_alive(self) -> None:
+    now = time.monotonic()
+    if now - self._last_heartbeat >= 0.25:
+      if hasattr(self.p, "send_heartbeat"):
+        self.p.send_heartbeat(False)
+      self._last_heartbeat = now
 
   def txrx(self, cto: bytes, *, timeout: float = 0.4) -> bytes | None:
     pkt = validate_xcp_cto(cto)
+    self._keep_panda_alive()
     self.p.can_recv()
     self.p.can_send(self.tx_id, pkt, self.bus)
     deadline = time.monotonic() + timeout
@@ -600,6 +609,7 @@ def run_flash_survey(
       continue
     if page_addr < FLASH_APP_LO or page_addr + PAGE_SIZE > FLASH_APP_HI or (page_addr % PAGE_SIZE) != 0:
       raise ValueError(f"Invalid survey flash page address: 0x{page_addr:08x}")
+    print(f"Surveying flash page 0x{page_addr:08x} ...", flush=True)
     raw = xcp.read_flash(page_addr, PAGE_SIZE)
     pages[page_addr] = raw
     page_records.append({
@@ -780,6 +790,8 @@ def run(
     )
 
     panda.set_safety_mode(alloutput_mode)
+    if hasattr(panda, "send_heartbeat"):
+      panda.send_heartbeat(False)
 
     # Probe XCP first without altering UDS state
     pre_connect = xcp.connect(timeout=0.25)

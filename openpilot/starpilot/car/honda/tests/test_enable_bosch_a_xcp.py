@@ -389,8 +389,10 @@ def test_enable_and_survey_synthetic_vle_variants(tmp_path):
   # 3. --survey-only on an already-enabled radar makes 0 NVM writes and validates every CTO
   out_only = tmp_path / "survey_only.json"
   pre_writes = radar_8.nvm_writes
+  pre_hb = radar_8.heartbeats
   res_only = _run(radar_8, ["--survey-only", "--survey-out", str(out_only)])
   assert radar_8.nvm_writes == pre_writes
+  assert radar_8.heartbeats > pre_hb
   assert res_only["survey"]["reconstructed"]["array_b_base"] == "0x40034ca8"
   for addr, pkt, _bus in radar_8.sent_frames:
     if addr == tool.XCP_TX:

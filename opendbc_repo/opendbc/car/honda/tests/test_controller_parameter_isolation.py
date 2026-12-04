@@ -23,18 +23,23 @@ def output(ci):
 
 
 @pytest.mark.parametrize("identity,maximum", MUTATORS)
-@pytest.mark.parametrize("sibling", (CAR.HONDA_ACCORD, CAR.HONDA_CRV_5G))
-def test_real_factory_controller_output_is_independent_of_other_vehicle_construction(identity, maximum, sibling, monkeypatch):
+@pytest.mark.parametrize("sibling,expected_bp,expected_v", (
+  (CAR.HONDA_ACCORD, [-0.2, 2.0], [0, 1600]),
+  (CAR.HONDA_CRV_5G, [-0.2, -0.07, 2.0], [0, 0, 1400]),
+))
+def test_real_factory_controller_output_is_independent_of_other_vehicle_construction(
+  identity, maximum, sibling, expected_bp, expected_v, monkeypatch
+):
   monkeypatch.setattr(CarControllerParams, "BOSCH_GAS_LOOKUP_V", [0, 1600])
   baseline = interface(sibling)
   expected = output(baseline)
   changed = interface(identity)
   assert changed.CC.params.BOSCH_GAS_LOOKUP_V == [0, maximum]
   later = interface(sibling)
-  assert later.CC.params.BOSCH_GAS_LOOKUP_V == [0, 1600]
+  assert later.CC.params.BOSCH_GAS_LOOKUP_V == expected_v
   assert output(later) == expected
   assert CarControllerParams.BOSCH_GAS_LOOKUP_V == [0, 1600]
   changed.CC.params.BOSCH_GAS_LOOKUP_V[1] = 1
   changed.CC.params.BOSCH_GAS_LOOKUP_BP[0] = 1.0
-  assert baseline.CC.params.BOSCH_GAS_LOOKUP_V == later.CC.params.BOSCH_GAS_LOOKUP_V == [0, 1600]
-  assert baseline.CC.params.BOSCH_GAS_LOOKUP_BP == later.CC.params.BOSCH_GAS_LOOKUP_BP == [-0.2, 2.0]
+  assert baseline.CC.params.BOSCH_GAS_LOOKUP_V == later.CC.params.BOSCH_GAS_LOOKUP_V == expected_v
+  assert baseline.CC.params.BOSCH_GAS_LOOKUP_BP == later.CC.params.BOSCH_GAS_LOOKUP_BP == expected_bp

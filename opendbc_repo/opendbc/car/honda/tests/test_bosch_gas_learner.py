@@ -31,9 +31,12 @@ def drive(controller, accels, measured, pitch=FLAT, speed=20.0):
     controller.update(cc, cs, a)
 
 
-def test_only_civic_bosch_gets_the_ns_learner():
-  assert owner().civic_learner is not None and owner().learner_version == gl.LEARN_VERSION
-  for car in (CAR.HONDA_ACCORD, CAR.HONDA_INSIGHT, CAR.HONDA_CRV_5G):
+def test_only_civic_bosch_and_crv_get_the_lagged_learner():
+  for car in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G):
+    c = owner(car)
+    assert c.civic_learner is not None and c.learner_version == gl.LEARN_VERSION
+  assert owner(CAR.HONDA_CRV_5G).civic_learner.pitch_bias == gl.CRV_PITCH_BIAS
+  for car in (CAR.HONDA_ACCORD, CAR.HONDA_INSIGHT):
     other = owner(car)
     assert other.civic_learner is None and other.learner_version is None
     other.set_factors(0.01, 5.0)  # the shared learner keeps its own range
@@ -146,3 +149,27 @@ def test_other_cars_never_reset_saved_factors(tmp_path):
   learning = BoschLearningParams(saved, owner(CAR.HONDA_ACCORD), meta_path=str(meta))
   assert (learning.owner.bosch_gas_factor, learning.owner.bosch_wind_factor) == (1.4, 0.7)
   assert not meta.exists()
+
+
+def test_crv_5g_gas_table_and_pitch_bias_compensation():
+  c = owner(CAR.HONDA_CRV_5G)
+  assert c.params.BOSCH_GAS_LOOKUP_BP == [-0.2, -0.07, 2.0]
+  assert c.params.BOSCH_GAS_LOOKUP_V == [0, 0, 1400]
+
+  c.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
+  cc, cs = inputs(speed=15.0, measured=0.0)
+
+  # Light coast (-0.15) on flat road at mount pitch bias emits 0 gas and no brake request
+  _, gas_coast, _, braking_coast = c.update(cc, cs, -0.15)
+  assert gas_coast == 0.0 and not braking_coast
+
+  # Moderate decel (-0.45) crosses the -0.20 brake threshold immediately instead of sending phantom gas
+  _, _, _, braking_decel = c.update(cc, cs, -0.45)
+  assert braking_decel
+
+  # Steady cruise (0.0) at 15.6 m/s (35 mph) matches empirical CR-V steady gas (~60..110)
+  c_cruise = owner(CAR.HONDA_CRV_5G)
+  c_cruise.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
+  cc_c, cs_c = inputs(speed=15.6, measured=0.0)
+  _, gas_cruise, _, braking_cruise = c_cruise.update(cc_c, cs_c, 0.0)
+  assert not braking_cruise and 60.0 <= gas_cruise <= 110.0

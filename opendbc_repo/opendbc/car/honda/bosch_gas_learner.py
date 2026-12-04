@@ -38,6 +38,8 @@ FACTOR_FILTER_ALPHA = LEARNER_DT / (FACTOR_FILTER_RC + LEARNER_DT)
 PITCH_DEADBAND = 0.02  # rad
 CIVIC_PITCH_BIAS = 0.013  # rad; this device mount, 18/18 ns routes
 CIVIC_HILL_GAS_GAIN = 1.1  # ns: offline fit said 1.2, shipped 1.1 after the hill sim doubled crest overshoot at 1.2
+CRV_PITCH_BIAS = 0.015  # rad; empirical median across 23 CR-V 5G segments (0.0154 rad = +0.88 deg)
+CRV_HILL_GAS_GAIN = 1.0
 CIVIC_GAS_LEARN_SPEED = 150.0  # the Civic gas pedal reacts slowly
 WIND_LEARN_SPEED = 1000.0
 
@@ -54,16 +56,25 @@ def decay_toward_nominal(v: float) -> float:
   return v
 
 
-def gas_lookup_accel(gas_pedal_force: float, hill_brake: float, gasfactor: float, min_gas: float) -> float:
+def gas_lookup_accel(
+  gas_pedal_force: float,
+  hill_brake: float,
+  gasfactor: float,
+  min_gas: float,
+  *,
+  pitch_bias: float = CIVIC_PITCH_BIAS,
+  hill_gas_gain: float = CIVIC_HILL_GAS_GAIN,
+) -> float:
   """Input to the gas table. The factor scales the flat-road offset from the gas-on threshold; the hill term is
-  added unscaled, with the Civic hill gain about the pitch bias so flat-road gas is unchanged."""
-  hill_level = math.sin(CIVIC_PITCH_BIAS) * ACCELERATION_DUE_TO_GRAVITY
+  added unscaled, with the hill gain about the pitch bias so flat-road gas is unchanged."""
+  hill_level = math.sin(pitch_bias) * ACCELERATION_DUE_TO_GRAVITY
   return ((gas_pedal_force - hill_brake - min_gas) * gasfactor + min_gas + hill_brake +
-          (CIVIC_HILL_GAS_GAIN - 1.0) * (hill_brake - hill_level))
+          (hill_gas_gain - 1.0) * (hill_brake - hill_level))
 
 
 class CivicGasLearner:
-  def __init__(self, gasfactor: float = 1.0, windfactor: float = 1.0):
+  def __init__(self, gasfactor: float = 1.0, windfactor: float = 1.0, *, pitch_bias: float = CIVIC_PITCH_BIAS):
+    self.pitch_bias = float(pitch_bias)
     self.load(gasfactor, windfactor)
     self._accel_deque: deque = deque(maxlen=LAG_TICKS + 1)
     self._was_engaged = False
@@ -93,7 +104,7 @@ class CivicGasLearner:
     if engaged and not gas_pressed and not brake_pressed and v_ego > 0.0 and len(self._accel_deque) == LAG_TICKS + 1:
       lagged = self._accel_deque[0]
       quasi_steady = abs(self._accel_deque[-1] - lagged) / (LAG_TICKS * LEARNER_DT) < ACCEL_RATE_THRESH
-      if quasi_steady and abs(pitch - CIVIC_PITCH_BIAS) < PITCH_DEADBAND:
+      if quasi_steady and abs(pitch - self.pitch_bias) < PITCH_DEADBAND:
         self.learning = True
         gas_error = lagged - a_ego
         self.last_gas_error = float(gas_error)

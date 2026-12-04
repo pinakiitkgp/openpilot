@@ -66,6 +66,11 @@ class CarControllerParams:
     self.BOSCH_GAS_LOOKUP_V = [0, gas_max]
     if CP.carFingerprint == CAR.HONDA_ACCORD_11G:
       self.BOSCH_GAS_LOOKUP_BP = [0.0, 2.0]
+    elif CP.carFingerprint == CAR.HONDA_CRV_5G:
+      # Empirically fitted from 23 segments / 17,386 CR-V 5G samples (routes 0000003e + 00000046):
+      # coast deadband [-0.20, -0.07] sends 0 gas without phantom throttle; ramps linearly to 1400 at +2.0 m/s^2.
+      self.BOSCH_GAS_LOOKUP_BP = [-0.2, -0.07, 2.0]
+      self.BOSCH_GAS_LOOKUP_V = [0, 0, 1400]
     if CP.carFingerprint in (CAR.HONDA_CRV, CAR.HONDA_CRV_EU, CAR.HONDA_CRV_SA, CAR.ACURA_RDX):
       self.STEER_MAX = 1000  # TODO: determine if there is a dead zone at the top end
     elif CP.carFingerprint in (CAR.ACURA_ILX, CAR.HONDA_CRV_5G, CAR.ACURA_RDX_3G, CAR.ACURA_TLX_2G_MMR, CAR.ACURA_MDX_4G):

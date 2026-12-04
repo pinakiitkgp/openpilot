@@ -91,6 +91,8 @@ from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_c
 
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, SET_SPEED_ASSIST_KEY, ENGAGE_66_KEY,
                                     "DisengageOnAccelerator"))
+PERSONALITY_KEY = "LongitudinalPersonality"
+PERSONALITY_CHOICES = ("Aggressive", "Standard", "Relaxed")
 
 BOOL_DEFAULTS = {
   "GMPedalLongitudinal": False, "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
@@ -536,6 +538,35 @@ class FeatureSettingsOwner:
     result = commit_exact(self.params, key=request.key, max_bytes=8,
                           raw=b"1" if request.value == "On" else b"0", expected=request.expected,
                           authorized=authorized, temp_prefix=".global-preference-")
+    return result.committed and result.verified
+
+  def _personality_row(self) -> FeatureRow:
+    raw = self._raw(PERSONALITY_KEY)
+    readable = self._readable(PERSONALITY_KEY)
+    safe_raw = self._raw("SafeMode")
+    safe_readable = self._readable("SafeMode")
+    label = {None: "Standard", b"0": "Aggressive", b"1": "Standard", b"2": "Relaxed"}.get(raw)
+    valid = readable and label is not None
+    safe_mode = safe_readable and safe_raw == b"1"
+    available = self.authority("preferences") and valid and safe_readable and not safe_mode
+    reason = ("Invalid saved driving personality" if not valid else
+              "Safe Mode keeps Driving Personality on Relaxed" if safe_mode else
+              "Standard is recommended. Aggressive follows closer with firmer gas and braking; Relaxed leaves more space.")
+    return FeatureRow(PERSONALITY_KEY, "Driving Personality", label if valid else "Invalid saved value", raw,
+                      PERSONALITY_CHOICES if valid else (), available=available, reason=reason,
+                      default_value="Standard", dependencies=(("SafeMode", safe_raw),))
+
+  def _apply_personality(self, request: FeatureSettingsRequest) -> bool:
+    if (request.key != PERSONALITY_KEY or request.value not in PERSONALITY_CHOICES or
+        request.capability is not None or request.vehicle_fingerprint is not None or
+        request.expected not in (None, b"0", b"1", b"2")):
+      return False
+    def authorized() -> bool:
+      return (self.authority("preferences") and self._readable("SafeMode") and self._raw("SafeMode") != b"1" and
+              request.dependencies == (("SafeMode", self._raw("SafeMode")),))
+    raw = str(PERSONALITY_CHOICES.index(request.value)).encode()
+    result = commit_exact(self.params, key=PERSONALITY_KEY, max_bytes=8, raw=raw, expected=request.expected,
+                          authorized=authorized, temp_prefix=".personality-")
     return result.committed and result.verified
 
   def _cruise_rows(self, configurable: bool) -> list[FeatureRow]:
@@ -1209,6 +1240,8 @@ class FeatureSettingsOwner:
       rows.extend(self.conditional.rows(page, parked))
     elif page == FeaturePage.PROFILES:
       title = "Long Planner"
+      if self._galaxy():
+        rows.append(self._personality_row())
       rows.append(self._bool_row(PLANNER_SELECTION_KEY, "Use StarPilot Longitudinal Planner", self.authority("preferences"),
                                  reason="Off uses the upstream planner. Supported longitudinal control stays active. Changes apply on the next drive."))
       allowed = configurable and system_long
@@ -1362,7 +1395,7 @@ class FeatureSettingsOwner:
                                    default_value=str(round(max(low, min(high, default_curve[index])), 4))))
     fingerprint = self.vehicle_fingerprint()
     rows = [replace(row, vehicle_fingerprint=None if row.key in GLOBAL_BOOL_PREFERENCES or
-                    row.key in (PLANNER_SELECTION_KEY, "ShowSpeedLimits", "AlwaysAllowUploads") or
+                    row.key in (PLANNER_SELECTION_KEY, PERSONALITY_KEY, "ShowSpeedLimits", "AlwaysAllowUploads") or
                     row.key.startswith('conditional:') and not row.key.startswith(BUTTON_PREFIX) else fingerprint)
             for row in rows]
     subtitle = (
@@ -1503,6 +1536,8 @@ class FeatureSettingsOwner:
                             authorized=lambda: self.authority("preferences"))
     if key in GLOBAL_BOOL_PREFERENCES:
       return self._apply_global_bool_preference(request)
+    if key == PERSONALITY_KEY:
+      return self._apply_personality(request)
     if key in CRUISE_KEYS:
       return self._apply_cruise(request)
     if key.startswith("conditional:"):

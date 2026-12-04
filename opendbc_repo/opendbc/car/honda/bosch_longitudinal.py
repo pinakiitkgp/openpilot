@@ -7,7 +7,6 @@ from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda.bosch_gas_learner import (
-  CRV_HILL_GAS_GAIN,
   CRV_PITCH_BIAS,
   LEARN_VERSION,
   CivicGasLearner,
@@ -258,12 +257,14 @@ class BoschLongitudinal:
       gas_pedal_force = self.accel + eff_hill + wind_brake_mps2 * learner.windfactor
       learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
                      engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid,
-                     gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
-                     pitch=self.pitch, at_accel_max=gas_pedal_force >= self.params.BOSCH_ACCEL_MAX)
+                     gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed or self.bosch_braking,
+                     v_ego=CS.out.vEgo, pitch=self.pitch,
+                     at_accel_max=gas_pedal_force >= self.params.BOSCH_ACCEL_MAX)
       self.bosch_gas_factor = learner.raw_gasfactor
       self.bosch_wind_factor = learner.raw_windfactor
-      lookup = gas_lookup_accel(gas_pedal_force, eff_hill, learner.gasfactor, gas_on_accel,
-                                pitch_bias=0.0, hill_gas_gain=CRV_HILL_GAS_GAIN)
+      # Scale total demand above the gas-on threshold so gas stays strictly monotonic in gasfactor on uphill decel
+      # and stays 0.0 whenever gas_pedal_force <= gas_on_accel (including downhill braking at high gasfactor).
+      lookup = gas_on_accel + (gas_pedal_force - gas_on_accel) * learner.gasfactor
     else:
       gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor
       learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,

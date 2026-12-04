@@ -39,7 +39,6 @@ PITCH_DEADBAND = 0.02  # rad
 CIVIC_PITCH_BIAS = 0.013  # rad; this device mount, 18/18 ns routes
 CIVIC_HILL_GAS_GAIN = 1.1  # ns: offline fit said 1.2, shipped 1.1 after the hill sim doubled crest overshoot at 1.2
 CRV_PITCH_BIAS = 0.015  # rad; empirical median across 23 CR-V 5G segments (0.0154 rad = +0.88 deg)
-CRV_HILL_GAS_GAIN = 1.0
 CIVIC_GAS_LEARN_SPEED = 150.0  # the Civic gas pedal reacts slowly
 WIND_LEARN_SPEED = 1000.0
 

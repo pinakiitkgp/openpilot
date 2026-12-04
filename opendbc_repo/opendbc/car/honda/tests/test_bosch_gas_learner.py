@@ -173,3 +173,37 @@ def test_crv_5g_gas_table_and_pitch_bias_compensation():
   cc_c, cs_c = inputs(speed=15.6, measured=0.0)
   _, gas_cruise, _, braking_cruise = c_cruise.update(cc_c, cs_c, 0.0)
   assert not braking_cruise and 60.0 <= gas_cruise <= 110.0
+
+
+def test_crv_5g_gas_monotonic_on_uphill_decel_and_zero_on_downhill_brake():
+  def eval_point(accel, pitch, gf):
+    c = owner(CAR.HONDA_CRV_5G)
+    c.set_factors(gf, 1.0)
+    c.observe_orientation((0.0, pitch, 0.0))
+    cc, cs = inputs(speed=15.0, measured=0.0)
+    for _ in range(40):
+      _, gas, _, braking = c.update(cc, cs, accel)
+    return gas, braking
+
+  uphill = gl.CRV_PITCH_BIAS + math.radians(5.0)
+  g_lo, b_lo = eval_point(-0.6, uphill, 0.6)
+  g_mid, b_mid = eval_point(-0.6, uphill, 1.0)
+  g_hi, b_hi = eval_point(-0.6, uphill, 1.6)
+  assert not b_lo and not b_mid and not b_hi
+  assert g_lo < g_mid < g_hi
+
+  downhill = gl.CRV_PITCH_BIAS - math.radians(5.0)
+  g_dn, b_dn = eval_point(0.5, downhill, 1.6)
+  assert b_dn and g_dn == 0.0
+
+
+def test_crv_5g_learner_skips_bosch_brake_hold():
+  c = owner(CAR.HONDA_CRV_5G)
+  c.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
+  cc, cs = inputs(speed=15.0, measured=-0.3)
+  assert c.update(cc, cs, -0.4)[3]
+  for _ in range(30):
+    _, _, _, braking = c.update(cc, cs, 0.10)
+    assert braking
+    assert not c.civic_learner.learning
+  assert c.bosch_gas_factor == 1.0

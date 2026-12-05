@@ -63,7 +63,8 @@ class _FakeRadar:
     self.fc_waits = fc_waits
     self.pending_count = pending_count
     self.tuple_len = tuple_len
-    self.passive_frames = list(passive_frames or [])
+    # default: one parked ENGINE_DATA frame on the powertrain bus, as a real car sends
+    self.passive_frames = list(passive_frames if passive_frames is not None else [(0x158, 0, bytes(8), 0)])
     self._passive_drained = False
     self.ignition_line = ignition_line
     self.fail_write_midway = fail_write_midway
@@ -139,9 +140,7 @@ class _FakeRadar:
       if not self._passive_drained:
         self._passive_drained = True
         return []
-      out = list(self.passive_frames)
-      self.passive_frames.clear()
-      return out
+      return list(self.passive_frames)  # a parked car keeps sending its speed frames
     out = list(self._rx_queue)
     self._rx_queue.clear()
     return out
@@ -397,3 +396,18 @@ def test_enable_and_survey_synthetic_vle_variants(tmp_path):
   for addr, pkt, _bus in radar_8.sent_frames:
     if addr == tool.XCP_TX:
       tool.validate_xcp_cto(pkt)
+
+
+def test_parked_check_fails_closed_without_speed_frames(tmp_path):
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(48), passive_frames=[])
+  with pytest.raises(RuntimeError, match="0x158"):
+    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert tool.SAFETY_ALLOUTPUT not in radar.safety_history
+
+
+def test_parked_check_reads_speed_from_powertrain_bus(tmp_path):
+  moving_pt = (0x158, 0, (1234).to_bytes(2, "big") + bytes(6), 0)
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(48), passive_frames=[moving_pt])
+  with pytest.raises(RuntimeError, match="Vehicle moving"):
+    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert tool.SAFETY_ALLOUTPUT not in radar.safety_history

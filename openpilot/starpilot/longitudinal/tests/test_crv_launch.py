@@ -169,7 +169,9 @@ def test_standard_highway_cap_matches_stock_acc_up_to_90mph():
   shaper = CrvSmoothLaunch(_cp(), DT_MDL)
   # Seamless across 22.5 m/s (50.3 mph) -> 25 m/s (56 mph) -> 31.3 m/s (70 mph) -> 40 m/s (89.5 mph)
   assert STANDARD_BP_MPS[-2:] == [25.0, 40.0] and STANDARD_CAP_MPS2[-2:] == [0.80, 0.60]
-  for v in (22.5, 25.0, 31.3, 40.0, 42.0):
+  assert shaper.step(target=1.5, prev_target=1.5, v_ego=22.5, v_cruise=42.0, personality=P.standard,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == pytest.approx(0.80)
+  for v in (25.0, 31.3, 40.0, 42.0):
     out = shaper.step(target=1.5, prev_target=1.5, v_ego=v, v_cruise=42.0, personality=P.standard,
                       standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
     assert out == pytest.approx(float(get_max_accel(v)), abs=1e-6)

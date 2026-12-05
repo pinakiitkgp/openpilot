@@ -179,18 +179,20 @@ def check_ignition_and_passive_standstill(
   panda.can_recv()
   max_speed_kph = 0.0
   rx_count = 0
+  speed_frames = 0
   deadline = time.monotonic() + listen_s
   while time.monotonic() < deadline:
     for msg in panda.can_recv():
       addr, data, rx_bus = _unpack_can_frame(msg)
-      if rx_bus != bus:
-        continue
-      rx_count += 1
+      if rx_bus == bus:
+        rx_count += 1
+      # ENGINE_DATA is a powertrain message: on Bosch it is usually not on the radar bus, so read it from any bus
       if addr == ENGINE_DATA_ID and len(data) >= 2:
         # 0xFEFF/0xFFFF can be invalid sentinel on some states; treat >300 km/h as invalid only if == 0xFFFF
         raw = int.from_bytes(data[0:2], "big")
         if raw != 0xFFFF:
           speed_kph = raw * 0.01
+          speed_frames += 1
           max_speed_kph = max(max_speed_kph, speed_kph)
           if speed_kph > 0.5:
             raise RuntimeError(
@@ -198,10 +200,17 @@ def check_ignition_and_passive_standstill(
             )
     time.sleep(0.01)
 
+  # fail closed: no speed frame seen is not proof of standstill (allow_ignition_off is the bench escape)
+  if speed_frames == 0 and not allow_ignition_off:
+    raise RuntimeError(
+      f"No valid CAN 0x158 speed frame seen in {listen_s:.2f} s on any bus; cannot prove the car is parked"
+    )
+
   return {
     "ignition_line": ignition_line,
     "ignition_can": ignition_can,
     "passive_rx_frames": rx_count,
+    "speed_frames": speed_frames,
     "max_observed_speed_kph": round(max_speed_kph, 3),
   }
 

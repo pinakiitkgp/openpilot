@@ -207,3 +207,22 @@ def test_crv_5g_learner_skips_bosch_brake_hold():
     assert braking
     assert not c.civic_learner.learning
   assert c.bosch_gas_factor == 1.0
+
+
+def test_crv_5g_standstill_launch_gas_cap_and_hill_headroom():
+  def run_launch(speed, pitch):
+    c = owner(CAR.HONDA_CRV_5G)
+    c.observe_orientation((0.0, pitch, 0.0))
+    cc, cs = inputs(speed=speed, measured=0.0)
+    for _ in range(40):
+      _, gas, _, braking = c.update(cc, cs, 1.5)
+    return gas, braking
+
+  gas_flat, brk_flat = run_launch(0.0, gl.CRV_PITCH_BIAS)
+  assert not brk_flat and gas_flat == pytest.approx(480.0)
+
+  gas_hill, brk_hill = run_launch(0.0, gl.CRV_PITCH_BIAS + math.radians(6.0))
+  assert not brk_hill and gas_hill > 1000.0
+
+  gas_moving, brk_moving = run_launch(2.0, gl.CRV_PITCH_BIAS)
+  assert not brk_moving and gas_moving > 900.0

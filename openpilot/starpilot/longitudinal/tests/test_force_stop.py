@@ -685,3 +685,23 @@ class Ioniq5PreviewTests(unittest.TestCase):
                                      perception_available=False, moving_preview=True), tune)
     self.assertAlmostEqual(after.tracked_distance_m, before.tracked_distance_m - .2)
     self.assertFalse(owner.step(preview_frame(16, pedal_override=True), tune).forcing)
+
+  def test_crv_5g_defers_should_stop_until_low_speed_while_keeping_obstacle(self):
+    crv_tune = vehicle_tune('HONDA_CRV_5G')
+    self.assertEqual(crv_tune.should_stop_max_speed_mps, 0.6)
+
+    crv_owner = ForceStop()
+    other_owner = ForceStop()
+    other_tune = vehicle_tune('OTHER')
+    for tick in range(30):
+      crv_plan = crv_owner.step(frame(tick, speed_mps=4., horizon_m=10.), crv_tune)
+      other_plan = other_owner.step(frame(tick, speed_mps=4., horizon_m=10.), other_tune)
+    self.assertTrue(crv_plan.forcing)
+    self.assertEqual(crv_plan.speed_ceiling_mps, 0.)
+    assert crv_plan.obstacle_m is not None
+    self.assertGreaterEqual(crv_plan.obstacle_m, 0.)
+    self.assertFalse(crv_plan.should_stop)
+    self.assertTrue(other_plan.should_stop)
+
+    stopped_plan = crv_owner.step(frame(30, speed_mps=0.5, horizon_m=10.), crv_tune)
+    self.assertTrue(stopped_plan.should_stop)

@@ -43,6 +43,10 @@ BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
+CRV_LAUNCH_GAS_CAP = 480.0          # empirical CR-V 5G brake-hold breakaway (route 00000049 seg 6 broke at ~441-466)
+CRV_LAUNCH_HILL_GAS_GAIN = 700.0    # extra gas headroom per m/s^2 of uphill grade so steep launches never roll back
+CRV_LAUNCH_BLEND_LO_MPS = 0.2       # m/s; full standstill breakaway cap below this speed
+CRV_LAUNCH_BLEND_HI_MPS = 1.5       # m/s (~3.4 mph); cap blends cleanly out to full gas table by this speed
 
 CLASSIC_BOSCH_CARS = frozenset((
   CAR.HONDA_NBOX_2G,
@@ -245,12 +249,19 @@ class BoschLongitudinal:
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = actuators.longControlState == LongCtrlState.stopping
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
+    if (self.CP.carFingerprint == CAR.HONDA_CRV_5G and CC.longActive and not self.bosch_braking and
+        CS.out.vEgo < CRV_LAUNCH_BLEND_HI_MPS):
+      standstill_cap = CRV_LAUNCH_GAS_CAP + max(0.0, eff_hill) * CRV_LAUNCH_HILL_GAS_GAIN
+      launch_cap = float(np.interp(CS.out.vEgo, [CRV_LAUNCH_BLEND_LO_MPS, CRV_LAUNCH_BLEND_HI_MPS],
+                                   [standstill_cap, self.params.BOSCH_GAS_LOOKUP_V[-1]]))
+      self.gas = min(self.gas, launch_cap)
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
   def _update_civic(self, CC, CS, hill_brake, wind_brake_mps2, min_gas):
     actuators = CC.actuators
     learner = self.civic_learner
+    eff_hill = hill_brake
     if self.CP.carFingerprint == CAR.HONDA_CRV_5G:
       eff_hill = (hill_brake - math.sin(CRV_PITCH_BIAS) * ACCELERATION_DUE_TO_GRAVITY) if self._has_orientation else hill_brake
       gas_on_accel = self.params.BOSCH_GAS_LOOKUP_BP[-2]
@@ -279,6 +290,12 @@ class BoschLongitudinal:
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = actuators.longControlState == LongCtrlState.stopping
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
+    if (self.CP.carFingerprint == CAR.HONDA_CRV_5G and CC.longActive and not self.bosch_braking and
+        CS.out.vEgo < CRV_LAUNCH_BLEND_HI_MPS):
+      standstill_cap = CRV_LAUNCH_GAS_CAP + max(0.0, eff_hill) * CRV_LAUNCH_HILL_GAS_GAIN
+      launch_cap = float(np.interp(CS.out.vEgo, [CRV_LAUNCH_BLEND_LO_MPS, CRV_LAUNCH_BLEND_HI_MPS],
+                                   [standstill_cap, self.params.BOSCH_GAS_LOOKUP_V[-1]]))
+      self.gas = min(self.gas, launch_cap)
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 

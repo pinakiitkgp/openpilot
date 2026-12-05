@@ -47,6 +47,7 @@ class StopTune:
   reanchor_speed_tolerance: float | None = None
   low_speed_hold_mps: float | None = None
   distance_control: bool = False
+  should_stop_max_speed_mps: float | None = None
 
 
 def vehicle_tune(fingerprint: str) -> StopTune:
@@ -58,6 +59,8 @@ def vehicle_tune(fingerprint: str) -> StopTune:
     return StopTune(lead_veto_m=90.0, jerk_scale=0.8)
   if fingerprint == 'HYUNDAI_SANTA_FE_2022':
     return StopTune(reanchor_speed_tolerance=0.25, low_speed_hold_mps=2.5)
+  if fingerprint == 'HONDA_CRV_5G':
+    return StopTune(should_stop_max_speed_mps=0.6)
   return StopTune()
 
 
@@ -379,7 +382,11 @@ class ForceStop:
     if tune.distance_control and self.forcing:
       obstacle = max(0.0,min(self.distance * .93 + offset + tune.distance_bias_m,
                              (self.distance + offset + tune.distance_bias_m) * .93))
-    should_stop = self.stop_requested if tune.distance_control else bool(self.forcing and ceiling is not None and ceiling <= .5)
+    elif tune.should_stop_max_speed_mps is not None and self.forcing:
+      obstacle = max(0.0, stop_length * .93 + offset + tune.distance_bias_m)
+    should_stop = (self.stop_requested if tune.distance_control else
+                   bool(self.forcing and ceiling is not None and ceiling <= .5 and
+                        (held or tune.should_stop_max_speed_mps is None or speed <= tune.should_stop_max_speed_mps)))
     return StopPlan(now, ceiling, obstacle, self.forcing, should_stop,
                     max(0.0,self.distance) if self.forcing else 0.0, approach,
                     tune.jerk_scale if self.forcing or approach > 0 else 1.0, bool(held and self.forcing and not overridden),

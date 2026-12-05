@@ -705,3 +705,31 @@ class Ioniq5PreviewTests(unittest.TestCase):
 
     stopped_plan = crv_owner.step(frame(31, speed_mps=0.5, horizon_m=10.), crv_tune)
     self.assertTrue(stopped_plan.should_stop)
+
+  def test_crv_5g_ignores_far_precommit_approach_above_activation_horizon(self):
+    crv_tune = vehicle_tune('HONDA_CRV_5G')
+    other_tune = vehicle_tune('OTHER')
+    self.assertTrue(crv_tune.approach_requires_active)
+    self.assertFalse(other_tune.approach_requires_active)
+
+    crv_owner = ForceStop()
+    other_owner = ForceStop()
+    for tick in range(20):
+      crv_plan = crv_owner.step(frame(tick, speed_mps=19.5, horizon_m=155.0, light=True), crv_tune)
+      other_plan = other_owner.step(frame(tick, speed_mps=19.5, horizon_m=155.0, light=True), other_tune)
+      self.assertFalse(crv_plan.forcing)
+      self.assertIsNone(crv_plan.speed_ceiling_mps)
+      self.assertIsNone(crv_plan.obstacle_m)
+      self.assertEqual(crv_plan.approach_distance_m, 0.0)
+      self.assertIsNotNone(other_plan.speed_ceiling_mps)
+      self.assertEqual(other_plan.approach_distance_m, 155.0)
+
+    for tick in range(20, 35):
+      crv_plan = crv_owner.step(frame(tick, speed_mps=15.0, horizon_m=80.0, light=True), crv_tune)
+      if tick == 20:
+        self.assertFalse(crv_plan.forcing)
+        self.assertEqual(crv_plan.approach_distance_m, 80.0)
+        self.assertIsNotNone(crv_plan.speed_ceiling_mps)
+        self.assertIsNotNone(crv_plan.obstacle_m)
+    self.assertTrue(crv_plan.forcing)
+    self.assertIsNotNone(crv_plan.speed_ceiling_mps)

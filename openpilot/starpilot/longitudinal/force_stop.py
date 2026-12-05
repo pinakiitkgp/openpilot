@@ -48,6 +48,7 @@ class StopTune:
   low_speed_hold_mps: float | None = None
   distance_control: bool = False
   should_stop_max_speed_mps: float | None = None
+  approach_requires_active: bool = False
 
 
 def vehicle_tune(fingerprint: str) -> StopTune:
@@ -60,7 +61,7 @@ def vehicle_tune(fingerprint: str) -> StopTune:
   if fingerprint == 'HYUNDAI_SANTA_FE_2022':
     return StopTune(reanchor_speed_tolerance=0.25, low_speed_hold_mps=2.5)
   if fingerprint == 'HONDA_CRV_5G':
-    return StopTune(should_stop_max_speed_mps=0.6)
+    return StopTune(should_stop_max_speed_mps=0.6, approach_requires_active=True)
   return StopTune()
 
 
@@ -361,7 +362,7 @@ class ForceStop:
       self.sign_confirmed = False
       self._clear_standstill()
       self.distance = self.distance_cap = horizon if available else 0.0
-      if frame.light and permitted and not curved and not overridden:
+      if frame.light and permitted and not curved and not overridden and (not tune.approach_requires_active or model_active):
         approach = horizon
         effective = approach + offset + tune.distance_bias_m
         if effective > tune.handoff_m:

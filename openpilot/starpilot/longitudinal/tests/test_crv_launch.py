@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from openpilot.cereal import log
@@ -8,7 +9,9 @@ from openpilot.starpilot.longitudinal.crv_launch import (
   AGGRESSIVE_CAP_MPS2,
   ARM_SPEED_MPS,
   EXIT_SPEED_MPS,
+  LAUNCH_BP_MPS,
   RAMP_JERK_AGGRESSIVE,
+  RAMP_JERK_HANDOFF,
   RAMP_JERK_STANDARD,
   STANDARD_CAP_MPS2,
   CrvSmoothLaunch,
@@ -56,13 +59,20 @@ def test_standstill_launch_ramps_smoothly_and_caps_by_personality():
                            standstill=True, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
   assert prev == pytest.approx(STANDARD_CAP_MPS2[0]) and prev >= 1.05
 
-  # Peak at 3 m/s (~6.7 mph) caps at 1.15 (Standard) and 1.30 (Aggressive)
-  peak_std = shaper_std.step(target=2.0, prev_target=1.9, v_ego=3.0, v_cruise=18.0, personality=P.standard,
-                             standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
-  peak_agg = shaper_agg.step(target=2.0, prev_target=1.9, v_ego=3.0, v_cruise=18.0, personality=P.aggressive,
-                             standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
-  assert peak_std == pytest.approx(STANDARD_CAP_MPS2[1])
-  assert peak_agg == pytest.approx(AGGRESSIVE_CAP_MPS2[1])
+  # Caps at 1.5 m/s (~3.4 mph) and 14.0 m/s (~31.3 mph) split by personality
+  cap_std_15 = shaper_std.step(target=2.0, prev_target=1.9, v_ego=1.5, v_cruise=18.0, personality=P.standard,
+                               standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
+  cap_agg_15 = shaper_agg.step(target=2.0, prev_target=1.9, v_ego=1.5, v_cruise=18.0, personality=P.aggressive,
+                               standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
+  assert cap_std_15 == pytest.approx(STANDARD_CAP_MPS2[1]) and cap_std_15 == pytest.approx(1.05)
+  assert cap_agg_15 == pytest.approx(AGGRESSIVE_CAP_MPS2[1]) and cap_agg_15 == pytest.approx(1.30)
+
+  cap_std_14 = shaper_std.step(target=2.0, prev_target=1.9, v_ego=14.0, v_cruise=25.0, personality=P.standard,
+                               standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
+  cap_agg_14 = shaper_agg.step(target=2.0, prev_target=1.9, v_ego=14.0, v_cruise=25.0, personality=P.aggressive,
+                               standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
+  assert cap_std_14 == pytest.approx(0.80)
+  assert cap_agg_14 == pytest.approx(float(np.interp(14.0, LAUNCH_BP_MPS, AGGRESSIVE_CAP_MPS2)))
 
 
 def test_braking_stopping_override_and_exits():
@@ -81,10 +91,15 @@ def test_braking_stopping_override_and_exits():
                          standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
   assert near_set == pytest.approx(0.45, abs=0.01)
 
-  # Within EXIT_CRUISE_MARGIN_MPS of v_cruise (0.5 < 0.8) exits launch_active cleanly
-  assert shaper.step(target=1.5, prev_target=1.4, v_ego=17.5, v_cruise=18.0, personality=P.standard,
-                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.5
+  # Within EXIT_CRUISE_MARGIN_MPS of v_cruise (0.5 < 0.8) exits launch_active cleanly:
+  # steady-cruise positive target passes through, while large Standard target caps at 0.80 and Aggressive is uncapped
+  assert shaper.step(target=0.35, prev_target=0.35, v_ego=17.5, v_cruise=18.0, personality=P.standard,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 0.35
   assert not shaper.launch_active
+  assert shaper.step(target=1.5, prev_target=1.4, v_ego=17.5, v_cruise=18.0, personality=P.standard,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == pytest.approx(0.80)
+  assert shaper.step(target=1.5, prev_target=1.4, v_ego=17.5, v_cruise=18.0, personality=P.aggressive,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.5
 
   # Re-arm from standstill and exit at EXIT_SPEED_MPS even with high v_cruise
   shaper.step(target=0.5, prev_target=0.0, v_ego=0.0, v_cruise=30.0, personality=P.standard,
@@ -93,6 +108,8 @@ def test_braking_stopping_override_and_exits():
   assert shaper.step(target=1.5, prev_target=1.4, v_ego=EXIT_SPEED_MPS, v_cruise=30.0, personality=P.standard,
                      standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.5
   assert not shaper.launch_active
+  assert shaper.step(target=1.5, prev_target=1.4, v_ego=EXIT_SPEED_MPS, v_cruise=30.0, personality=P.aggressive,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.5
 
   # Gas press disarms launch
   shaper.step(target=0.5, prev_target=0.0, v_ego=0.0, v_cruise=18.0, personality=P.standard,
@@ -101,6 +118,47 @@ def test_braking_stopping_override_and_exits():
   assert shaper.step(target=1.8, prev_target=0.0, v_ego=4.0, v_cruise=18.0, personality=P.standard,
                      standstill=False, should_stop=False, reset_state=False, gas_pressed=True, brake_pressed=False) == 1.8
   assert not shaper.launch_active
+
+
+def test_post_gas_release_handoff_and_standard_mid_speed_cap():
+  # Simulate 00000054 seg 4 left turn: gas override up to ~23.3 mph (10.4 m/s), v_cruise = 40 mph (17.9 m/s)
+  shaper = CrvSmoothLaunch(_cp(), DT_MDL)
+  assert shaper.step(target=1.0, prev_target=0.5, v_ego=10.4, v_cruise=17.9, personality=P.standard,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=True, brake_pressed=False) == 1.0
+  assert not shaper.launch_active and not shaper.handoff_active
+
+  # First frame after gas release arms handoff_active and ramps smoothly from prev_target at RAMP_JERK_HANDOFF
+  out1 = shaper.step(target=1.0, prev_target=0.50, v_ego=10.4, v_cruise=17.9, personality=P.standard,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
+  assert shaper.handoff_active
+  assert out1 == pytest.approx(0.50 + RAMP_JERK_HANDOFF * DT_MDL)
+
+  # Negative target passes through untouched even while handoff_active
+  assert shaper.step(target=-1.5, prev_target=out1, v_ego=11.0, v_cruise=17.9, personality=P.standard,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == -1.5
+
+  # After ramping up across 12.5..15.0 m/s, Standard caps at ~0.80..0.82 m/s^2 instead of 1.00 m/s^2
+  prev = out1
+  for i in range(40):
+    v = 12.5 + i * 0.06
+    prev = shaper.step(target=1.0, prev_target=prev, v_ego=v, v_cruise=17.9, personality=P.standard,
+                       standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
+  assert prev == pytest.approx(0.80, abs=0.01)
+
+  # Rolling turn without prior gas press still obeys Standard mid-speed cap, while steady cruise passes through
+  rolling = CrvSmoothLaunch(_cp(), DT_MDL)
+  assert rolling.step(target=1.0, prev_target=0.85, v_ego=12.0, v_cruise=17.9, personality=P.standard,
+                      standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) <= 0.82 + 1e-6
+  assert rolling.step(target=0.35, prev_target=0.35, v_ego=17.9, v_cruise=17.9, personality=P.standard,
+                      standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 0.35
+
+  # Aggressive leaves post-gas release and mid-speed uncapped
+  agg = CrvSmoothLaunch(_cp(), DT_MDL)
+  assert agg.step(target=1.0, prev_target=0.50, v_ego=10.4, v_cruise=17.9, personality=P.aggressive,
+                  standstill=False, should_stop=False, reset_state=False, gas_pressed=True, brake_pressed=False) == 1.0
+  assert agg.step(target=1.0, prev_target=0.50, v_ego=10.4, v_cruise=17.9, personality=P.aggressive,
+                  standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.0
+  assert not agg.handoff_active
 
 
 def test_crv_follow_distance_cycles_and_resets_on_galaxy_personality_change(tmp_path):
@@ -177,14 +235,14 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
   assert p_close.accel_boost.total_boost == 0.0 and p_far.accel_boost.total_boost == 0.0
   assert p_close.mpc._cached_cost_weights == p_far.mpc._cached_cost_weights
   assert out_close == pytest.approx(out_far, abs=1e-6)
-  assert max(out_close) <= 1.15 + 1e-6
+  assert max(out_close) <= 1.05 + 1e-6
 
   # Switching Galaxy to Aggressive (0) enables native Aggressive behavior & adopts 1.25s default
   p_agg, out_agg = run_launch(P.aggressive)
   assert float(p_agg.mpc.params[0, 4]) == pytest.approx(1.25)
   assert p_agg.accel_boost.total_boost == pytest.approx(ACCEL_BOOST_INITIAL)
   assert p_agg.mpc._cached_cost_weights != p_close.mpc._cached_cost_weights
-  assert 1.15 < max(out_agg) <= 1.30 + 1e-6
+  assert 1.05 < max(out_agg) <= 1.30 + 1e-6
 
   # Wheel adjustment while Galaxy is Aggressive changes t_follow to 1.75s while staying Aggressive
   assert cycle_bar(0, -1, path=store) == 2

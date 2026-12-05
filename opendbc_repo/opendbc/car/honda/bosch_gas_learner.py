@@ -20,7 +20,7 @@ import numpy as np
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, DT_CTRL
 
 # Bump when the learner's meaning changes, so saved factors from older math are dropped once.
-LEARN_VERSION = 2
+LEARN_VERSION = 3
 
 LEARNER_DT = 2 * DT_CTRL  # update() runs on the 50 Hz gas frames
 LAG_TICKS = 25  # 0.5 s
@@ -38,7 +38,7 @@ FACTOR_FILTER_ALPHA = LEARNER_DT / (FACTOR_FILTER_RC + LEARNER_DT)
 PITCH_DEADBAND = 0.02  # rad
 CIVIC_PITCH_BIAS = 0.013  # rad; this device mount, 18/18 ns routes
 CIVIC_HILL_GAS_GAIN = 1.1  # ns: offline fit said 1.2, shipped 1.1 after the hill sim doubled crest overshoot at 1.2
-CRV_PITCH_BIAS = 0.015  # rad; empirical median across 23 CR-V 5G segments (0.0154 rad = +0.88 deg)
+CRV_PITCH_BIAS = 0.0095  # rad; round-trip flat-road median across CR-V 5G routes 00000054 (+0.0089) & 00000055 (+0.0102)
 CIVIC_GAS_LEARN_SPEED = 150.0  # the Civic gas pedal reacts slowly
 WIND_LEARN_SPEED = 1000.0
 

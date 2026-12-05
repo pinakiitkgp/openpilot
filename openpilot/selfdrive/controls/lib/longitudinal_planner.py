@@ -44,6 +44,7 @@ from openpilot.starpilot.car.volkswagen.stopped_lead import owner_for as vw_stop
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.longitudinal import human_acceleration, human_following
+from openpilot.starpilot.longitudinal.crv_launch import CrvSmoothLaunch
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import HondaBoschALongEnhancement
 from openpilot.starpilot.longitudinal.bosch_a_release import BoschARelease
 from openpilot.starpilot.longitudinal.bosch_a_turnoff import raw_track_y
@@ -163,6 +164,7 @@ class LongitudinalPlanner:
     self.vision_stop_buffer = vision_stop_owner(CP)
     self.ford_stop_approach = ford_stop_owner(CP, STOP_DISTANCE - .5) or vw_stop_owner(CP, STOP_DISTANCE - .5)
     self.preap_adaptive = preap_adaptive_owner(CP)
+    self.crv_launch = CrvSmoothLaunch(CP, dt)
 
   def update(self, sm, *, cruise_ceiling: CruiseCeiling | None = None,
              profile_tuning: ProfileTuning | None = None, curve_ceiling: CurveCeiling | None = None,
@@ -532,6 +534,13 @@ class LongitudinalPlanner:
     if human_accel_on:
       # Throttle side only: the cap is >= 0, so a braking target passes through.
       output_a_target = min(output_a_target, human_acceleration.cap(human_accel_base, v_cruise, v_ego))
+    output_a_target = self.crv_launch.step(
+      target=float(output_a_target), prev_target=float(a_prev), v_ego=float(v_ego),
+      v_cruise=float(v_cruise), personality=sm['selfdriveState'].personality,
+      standstill=bool(sm['carState'].standstill), should_stop=bool(self.output_should_stop),
+      reset_state=bool(reset_state), gas_pressed=bool(sm['carState'].gasPressed),
+      brake_pressed=bool(sm['carState'].brakePressed),
+    )
     if preap_acceleration_cap is not None:
       output_a_target = min(output_a_target, preap_acceleration_cap)
     if self.bosch_a_long.stock_feel and reset_state:

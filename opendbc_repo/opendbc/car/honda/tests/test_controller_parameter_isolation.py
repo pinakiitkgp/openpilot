@@ -25,7 +25,7 @@ def output(ci):
 @pytest.mark.parametrize("identity,maximum", MUTATORS)
 @pytest.mark.parametrize("sibling,expected_bp,expected_v", (
   (CAR.HONDA_ACCORD, [-0.2, 2.0], [0, 1600]),
-  (CAR.HONDA_CRV_5G, [-0.2, -0.07, 2.0], [0, 0, 1400]),
+  (CAR.HONDA_CRV_5G, [-0.2, -0.07, 0.05, 1.07, 2.0], [0, 0, 100, 600, 1300]),
 ))
 def test_real_factory_controller_output_is_independent_of_other_vehicle_construction(
   identity, maximum, sibling, expected_bp, expected_v, monkeypatch

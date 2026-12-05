@@ -20,7 +20,7 @@ import numpy as np
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, DT_CTRL
 
 # Bump when the learner's meaning changes, so saved factors from older math are dropped once.
-LEARN_VERSION = 1
+LEARN_VERSION = 2
 
 LEARNER_DT = 2 * DT_CTRL  # update() runs on the 50 Hz gas frames
 LAG_TICKS = 25  # 0.5 s

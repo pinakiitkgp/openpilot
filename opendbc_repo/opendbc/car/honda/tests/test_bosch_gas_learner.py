@@ -153,8 +153,8 @@ def test_other_cars_never_reset_saved_factors(tmp_path):
 
 def test_crv_5g_gas_table_and_pitch_bias_compensation():
   c = owner(CAR.HONDA_CRV_5G)
-  assert c.params.BOSCH_GAS_LOOKUP_BP == [-0.2, -0.07, 2.0]
-  assert c.params.BOSCH_GAS_LOOKUP_V == [0, 0, 1400]
+  assert c.params.BOSCH_GAS_LOOKUP_BP == [-0.2, -0.07, 0.05, 1.07, 2.0]
+  assert c.params.BOSCH_GAS_LOOKUP_V == [0, 0, 100, 600, 1300]
 
   c.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
   cc, cs = inputs(speed=15.0, measured=0.0)
@@ -167,12 +167,28 @@ def test_crv_5g_gas_table_and_pitch_bias_compensation():
   _, _, _, braking_decel = c.update(cc, cs, -0.45)
   assert braking_decel
 
-  # Steady cruise (0.0) at 15.6 m/s (35 mph) matches empirical CR-V steady gas (~60..110)
+  # Steady cruise (0.0) at 15.6 m/s (35 mph) matches empirical CR-V steady gas (~60..115)
   c_cruise = owner(CAR.HONDA_CRV_5G)
   c_cruise.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
   cc_c, cs_c = inputs(speed=15.6, measured=0.0)
   _, gas_cruise, _, braking_cruise = c_cruise.update(cc_c, cs_c, 0.0)
-  assert not braking_cruise and 60.0 <= gas_cruise <= 110.0
+  assert not braking_cruise and 60.0 <= gas_cruise <= 115.0
+
+  # Mid-accel (+1.07 m/s^2) on flat road at 10 m/s stays near ~600..620 rather than over-fueling (>770)
+  c_mid = owner(CAR.HONDA_CRV_5G)
+  c_mid.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
+  cc_m, cs_m = inputs(speed=10.0, measured=1.07)
+  for _ in range(40):
+    _, gas_mid, _, braking_mid = c_mid.update(cc_m, cs_m, 1.07)
+  assert not braking_mid and 595.0 <= gas_mid <= 630.0
+
+  # gas_on_accel still anchors at -0.07 so gas <= 0 when gas_pedal_force <= -0.07 even at high gasfactor
+  c_hi = owner(CAR.HONDA_CRV_5G)
+  c_hi.set_factors(1.6, 1.0)
+  c_hi.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
+  cc_h, cs_h = inputs(speed=15.0, measured=-0.10)
+  _, gas_edge, _, _ = c_hi.update(cc_h, cs_h, -0.15)
+  assert gas_edge == 0.0
 
 
 def test_crv_5g_gas_monotonic_on_uphill_decel_and_zero_on_downhill_brake():
@@ -225,4 +241,23 @@ def test_crv_5g_standstill_launch_gas_cap_and_hill_headroom():
   assert not brk_hill and gas_hill > 1000.0
 
   gas_moving, brk_moving = run_launch(2.0, gl.CRV_PITCH_BIAS)
-  assert not brk_moving and gas_moving > 900.0
+  assert not brk_moving and gas_moving > 800.0
+
+
+def test_crv_5g_wheel_speed_scaling_above_6ms():
+  from opendbc.car import Bus
+  from opendbc.car.common.conversions import Conversions as CV
+
+  def sample_v_ego_raw(identity, wheel_kph):
+    cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
+    ci = CarInterface(cp)
+    parsers = ci.CS.get_can_parsers(cp)
+    pt = parsers[Bus.pt]
+    for corner in ("FL", "FR", "RL", "RR"):
+      pt.vl["WHEEL_SPEEDS"][f"WHEEL_SPEED_{corner}"] = wheel_kph
+    pt.vl["ENGINE_DATA"]["XMISSION_SPEED"] = wheel_kph
+    return ci.CS.update(parsers).vEgoRaw
+
+  raw_mps = 72.0 * CV.KPH_TO_MS
+  assert sample_v_ego_raw(CAR.HONDA_CRV_5G, 72.0) == pytest.approx(raw_mps * 1.025, rel=1e-6)
+  assert sample_v_ego_raw(CAR.HONDA_CIVIC_BOSCH, 72.0) == pytest.approx(raw_mps, rel=1e-6)

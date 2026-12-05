@@ -264,7 +264,10 @@ class BoschLongitudinal:
     eff_hill = hill_brake
     if self.CP.carFingerprint == CAR.HONDA_CRV_5G:
       eff_hill = (hill_brake - math.sin(CRV_PITCH_BIAS) * ACCELERATION_DUE_TO_GRAVITY) if self._has_orientation else hill_brake
-      gas_on_accel = self.params.BOSCH_GAS_LOOKUP_BP[-2]
+      gas_on_accel = next(
+        (bp for bp, v in reversed(list(zip(self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V, strict=True))) if v <= 0),
+        self.params.BOSCH_GAS_LOOKUP_BP[0],
+      )
       gas_pedal_force = self.accel + eff_hill + wind_brake_mps2 * learner.windfactor
       learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
                      engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid,

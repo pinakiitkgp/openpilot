@@ -13,6 +13,7 @@ from openpilot.starpilot.longitudinal.crv_launch import (
   RAMP_JERK_AGGRESSIVE,
   RAMP_JERK_HANDOFF,
   RAMP_JERK_STANDARD,
+  STANDARD_BP_MPS,
   STANDARD_CAP_MPS2,
   CrvSmoothLaunch,
   eligible,
@@ -101,12 +102,13 @@ def test_braking_stopping_override_and_exits():
   assert shaper.step(target=1.5, prev_target=1.4, v_ego=17.5, v_cruise=18.0, personality=P.aggressive,
                      standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.5
 
-  # Re-arm from standstill and exit at EXIT_SPEED_MPS even with high v_cruise
+  # Re-arm from standstill and exit launch_active at EXIT_SPEED_MPS even with high v_cruise:
+  # Standard smoothly transitions onto stock-ACC 0.80 m/s^2 cap with no step, Aggressive becomes uncapped
   shaper.step(target=0.5, prev_target=0.0, v_ego=0.0, v_cruise=30.0, personality=P.standard,
               standstill=True, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
   assert shaper.launch_active
   assert shaper.step(target=1.5, prev_target=1.4, v_ego=EXIT_SPEED_MPS, v_cruise=30.0, personality=P.standard,
-                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.5
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == pytest.approx(0.80)
   assert not shaper.launch_active
   assert shaper.step(target=1.5, prev_target=1.4, v_ego=EXIT_SPEED_MPS, v_cruise=30.0, personality=P.aggressive,
                      standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.5
@@ -159,6 +161,34 @@ def test_post_gas_release_handoff_and_standard_mid_speed_cap():
   assert agg.step(target=1.0, prev_target=0.50, v_ego=10.4, v_cruise=17.9, personality=P.aggressive,
                   standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.0
   assert not agg.handoff_active
+
+
+def test_standard_highway_cap_matches_stock_acc_up_to_90mph():
+  from openpilot.selfdrive.controls.lib.longitudinal_planner import get_max_accel
+
+  shaper = CrvSmoothLaunch(_cp(), DT_MDL)
+  # Seamless across 22.5 m/s (50.3 mph) -> 25 m/s (56 mph) -> 31.3 m/s (70 mph) -> 40 m/s (89.5 mph)
+  assert STANDARD_BP_MPS[-2:] == [25.0, 40.0] and STANDARD_CAP_MPS2[-2:] == [0.80, 0.60]
+  for v in (22.5, 25.0, 31.3, 40.0, 42.0):
+    out = shaper.step(target=1.5, prev_target=1.5, v_ego=v, v_cruise=42.0, personality=P.standard,
+                      standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
+    assert out == pytest.approx(float(get_max_accel(v)), abs=1e-6)
+    assert shaper.step(target=1.5, prev_target=1.5, v_ego=v, v_cruise=42.0, personality=P.aggressive,
+                       standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 1.5
+
+  # Highway steady cruise and braking pass through untouched even at v_ego == v_cruise
+  assert shaper.step(target=0.45, prev_target=0.45, v_ego=31.3, v_cruise=31.3, personality=P.standard,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 0.45
+  assert shaper.step(target=-1.2, prev_target=0.0, v_ego=31.3, v_cruise=35.0, personality=P.standard,
+                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == -1.2
+
+  # Highway gas-release handoff (e.g. 63 mph accelerating toward 75 mph) ramps smoothly at RAMP_JERK_HANDOFF
+  hw = CrvSmoothLaunch(_cp(), DT_MDL)
+  assert hw.step(target=1.0, prev_target=0.40, v_ego=28.0, v_cruise=33.5, personality=P.standard,
+                 standstill=False, should_stop=False, reset_state=False, gas_pressed=True, brake_pressed=False) == 1.0
+  hw_out = hw.step(target=1.0, prev_target=0.40, v_ego=28.0, v_cruise=33.5, personality=P.standard,
+                   standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
+  assert hw.handoff_active and hw_out == pytest.approx(0.40 + RAMP_JERK_HANDOFF * DT_MDL)
 
 
 def test_crv_follow_distance_cycles_and_resets_on_galaxy_personality_change(tmp_path):

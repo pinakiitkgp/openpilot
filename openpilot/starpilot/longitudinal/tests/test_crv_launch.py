@@ -103,35 +103,53 @@ def test_braking_stopping_override_and_exits():
   assert not shaper.launch_active
 
 
-def test_accel_boost_initial_aggressive_boost_flag():
-  from openpilot.selfdrive.controls.lib.accel_boost import ACCEL_BOOST_INITIAL, AccelBoost
-  from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame
+def test_crv_follow_distance_cycles_and_resets_on_galaxy_personality_change(tmp_path):
+  from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance, cycle_bar, read_bar
 
-  sm = Frame()
-  sm['selfdriveState'].enabled = True
-  sm['selfdriveState'].personality = P.aggressive
-  sm['carState'].vEgo = 15.0
+  store = str(tmp_path / "crv_follow_distance.json")
+  cp = _cp()
+  reader = CrvFollowDistance(cp, path=store)
+  assert reader.enabled
 
-  default_boost = AccelBoost()
-  default_boost.update(sm, 0.5, 1.0, 1.0)
-  assert default_boost.total_boost == pytest.approx(ACCEL_BOOST_INITIAL)
+  # Default matches Galaxy Standard (1 -> 1.45s)
+  assert read_bar(1, path=store) == 1
+  assert reader.follow_seconds(1) == pytest.approx(1.45)
 
-  disabled_boost = AccelBoost(initial_aggressive_boost=False)
-  disabled_boost.update(sm, 0.5, 1.0, 1.0)
-  assert disabled_boost.total_boost == 0.0
+  # Wheel Distance button cycles 1 -> 0 -> 2 -> 1 without touching personality
+  assert cycle_bar(1, -1, path=store) == 0
+  assert reader.bar(1) == 0 and reader.follow_seconds(1) == pytest.approx(1.25)
+  assert cycle_bar(1, -1, path=store) == 2
+  assert reader.bar(1) == 2 and reader.follow_seconds(1) == pytest.approx(1.75)
+  assert cycle_bar(1, -1, path=store) == 1
+  assert reader.bar(1) == 1 and reader.follow_seconds(1) == pytest.approx(1.45)
+
+  # Changing Galaxy personality (Standard 1 -> Aggressive 0) adopts 0 (1.25s),
+  # and cycling on the wheel then adjusts follow distance within Aggressive (0 -> 2)
+  assert cycle_bar(1, -1, path=store) == 0  # stale wheel selection from Standard
+  assert reader.bar(0) == 0 and reader.follow_seconds(0) == pytest.approx(1.25)
+  assert cycle_bar(0, -1, path=store) == 2
+  assert reader.bar(0) == 2 and reader.follow_seconds(0) == pytest.approx(1.75)
+
+  # Non-CR-V cars stay disabled and follow personality directly
+  other = CrvFollowDistance(_cp("HONDA_CIVIC_BOSCH", True), path=store)
+  assert not other.enabled and other.bar(1) == 1 and other.follow_seconds(1) == pytest.approx(1.45)
 
 
-def test_crv_5g_planner_personality_controls_follow_distance_only():
+def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressive(tmp_path):
   from opendbc.car import gen_empty_fingerprint
   from opendbc.car.honda.interface import CarInterface
   from opendbc.car.honda.values import CAR
+  from openpilot.selfdrive.controls.lib.accel_boost import ACCEL_BOOST_INITIAL
   from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+  from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance, cycle_bar
   from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import DRIVE, Frame, NOW
 
   cp = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+  store = str(tmp_path / "crv_follow_distance.json")
 
-  def run_launch_trajectory(personality):
+  def run_launch(personality):
     planner = LongitudinalPlanner(cp)
+    planner.crv_follow_distance = CrvFollowDistance(cp, path=store)
     outputs = []
     for tick in range(45):
       now = NOW + tick * 50_000_000
@@ -148,36 +166,28 @@ def test_crv_5g_planner_personality_controls_follow_distance_only():
       outputs.append(float(planner.output_a_target))
     return planner, outputs
 
-  p_agg, out_agg = run_launch_trajectory(P.aggressive)
-  p_std, out_std = run_launch_trajectory(P.standard)
-  p_rel, _ = run_launch_trajectory(P.relaxed)
+  # Galaxy Standard (1): wheel Close (0 -> 1.25s) vs wheel Far (2 -> 1.75s) keep identical Standard behavior
+  assert cycle_bar(1, -1, path=store) == 0
+  p_close, out_close = run_launch(P.standard)
+  assert cycle_bar(1, -1, path=store) == 2
+  p_far, out_far = run_launch(P.standard)
 
+  assert float(p_close.mpc.params[0, 4]) == pytest.approx(1.25)
+  assert float(p_far.mpc.params[0, 4]) == pytest.approx(1.75)
+  assert p_close.accel_boost.total_boost == 0.0 and p_far.accel_boost.total_boost == 0.0
+  assert p_close.mpc._cached_cost_weights == p_far.mpc._cached_cost_weights
+  assert out_close == pytest.approx(out_far, abs=1e-6)
+  assert max(out_close) <= 1.15 + 1e-6
+
+  # Switching Galaxy to Aggressive (0) enables native Aggressive behavior & adopts 1.25s default
+  p_agg, out_agg = run_launch(P.aggressive)
   assert float(p_agg.mpc.params[0, 4]) == pytest.approx(1.25)
-  assert float(p_std.mpc.params[0, 4]) == pytest.approx(1.45)
-  assert float(p_rel.mpc.params[0, 4]) == pytest.approx(1.75)
+  assert p_agg.accel_boost.total_boost == pytest.approx(ACCEL_BOOST_INITIAL)
+  assert p_agg.mpc._cached_cost_weights != p_close.mpc._cached_cost_weights
+  assert 1.15 < max(out_agg) <= 1.30 + 1e-6
 
-  assert p_agg.accel_boost.total_boost == 0.0
-  assert p_agg.mpc._cached_cost_weights == p_std.mpc._cached_cost_weights
-  assert out_agg == pytest.approx(out_std, abs=1e-6)
-  assert max(out_agg) <= 1.15 + 1e-6
-
-
-def test_crv_5g_follow_distance_alert_text():
-  from opendbc.car import gen_empty_fingerprint, structs
-  from opendbc.car.honda.interface import CarInterface
-  from opendbc.car.honda.values import CAR
-  from openpilot.selfdrive.selfdrived.events import personality_changed_alert
-  from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame
-
-  cp_crv = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
-  cp_civic = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
-  cs = structs.CarState().as_reader()
-  sm = Frame()
-
-  assert personality_changed_alert(cp_crv, cs, sm, False, 0, P.aggressive).alert_text_1 == "Follow Distance: Close (1.25s)"
-  assert personality_changed_alert(cp_crv, cs, sm, False, 0, "aggressive").alert_text_1 == "Follow Distance: Close (1.25s)"
-  assert personality_changed_alert(cp_crv, cs, sm, False, 0, P.standard).alert_text_1 == "Follow Distance: Medium (1.45s)"
-  assert personality_changed_alert(cp_crv, cs, sm, False, 0, "standard").alert_text_1 == "Follow Distance: Medium (1.45s)"
-  assert personality_changed_alert(cp_crv, cs, sm, False, 0, P.relaxed).alert_text_1 == "Follow Distance: Far (1.75s)"
-  assert personality_changed_alert(cp_crv, cs, sm, False, 0, "relaxed").alert_text_1 == "Follow Distance: Far (1.75s)"
-  assert personality_changed_alert(cp_civic, cs, sm, False, 0, "aggressive").alert_text_1 == "Driving Personality: Aggressive"
+  # Wheel adjustment while Galaxy is Aggressive changes t_follow to 1.75s while staying Aggressive
+  assert cycle_bar(0, -1, path=store) == 2
+  p_agg_far, out_agg_far = run_launch(P.aggressive)
+  assert float(p_agg_far.mpc.params[0, 4]) == pytest.approx(1.75)
+  assert out_agg_far == pytest.approx(out_agg, abs=1e-6)

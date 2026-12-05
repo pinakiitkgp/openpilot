@@ -201,6 +201,8 @@ class Controls:
 
     assist_enabled = self.vehicle_startup_preferences.turn_assist and model_turn_assist_supported(self.CP)
     self.turn_assist_enabled = lambda: assist_enabled
+    from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance
+    self.crv_follow_distance = CrvFollowDistance(self.CP)
 
   def _configure_route_tune(self, manual_status):
     from openpilot.starpilot.flm.offroad_runtime import configure
@@ -745,7 +747,8 @@ class Controls:
     hudControl.lanesVisible = CC.enabled
     hudControl.leadVisible = self.sm['longitudinalPlan'].hasLead
     hudControl.leadVisible = self.longitudinal_inputs.lead_visible(hudControl.leadVisible)
-    hudControl.leadDistanceBars = self.sm['selfdriveState'].personality.raw + 1
+    pers_raw = int(self.sm['selfdriveState'].personality.raw)
+    hudControl.leadDistanceBars = (self.crv_follow_distance.bar(pers_raw) if self.crv_follow_distance.enabled else pers_raw) + 1
     hudControl.visualAlert = self.sm['selfdriveState'].alertHudVisual
 
     hudControl.rightLaneVisible = True

@@ -387,13 +387,6 @@ def longitudinal_maneuver_alert(CP: car.CarParams, CS: car.CarState, sm: messagi
 
 
 def personality_changed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
-  if str(CP.carFingerprint) == 'HONDA_CRV_5G':
-    labels = {
-      'aggressive': 'Close (1.25s)', '0': 'Close (1.25s)',
-      'standard': 'Medium (1.45s)', '1': 'Medium (1.45s)',
-      'relaxed': 'Far (1.75s)', '2': 'Far (1.75s)',
-    }
-    return NormalPermanentAlert(f"Follow Distance: {labels.get(str(personality).lower(), str(personality).title())}", duration=1.5)
   personality = str(personality).title()
   return NormalPermanentAlert(f"Driving Personality: {personality}", duration=1.5)
 

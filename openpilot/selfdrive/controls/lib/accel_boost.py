@@ -37,11 +37,10 @@ def lead_slowing(sm, v_ego):
 
 
 class AccelBoost:
-  def __init__(self, lead_gate: bool = True, *, initial_aggressive_boost: bool = True):
+  def __init__(self, lead_gate: bool = True):
     # lead_gate: the planners pass bosch_a_toggles.vehicle_supported(CP) (Bosch-A Honda, radar on or vision-only; owner 2026-11-13).
     # The default keeps the gate on for tests and replay harnesses. Off: lead_scale stays 1.0 (the pre-gate behavior).
     self.lead_gate = lead_gate
-    self.initial_aggressive_boost = initial_aggressive_boost
     self.total_boost = 0.0
     self.boost_this_override = 0.0
     self.boost_eligible = False
@@ -51,9 +50,7 @@ class AccelBoost:
     enabled = sm['selfdriveState'].enabled
     gas_pressed = sm['carState'].gasPressed
     v_ego = sm['carState'].vEgo
-    initial_boost = (ACCEL_BOOST_INITIAL
-                     if (self.initial_aggressive_boost and sm['selfdriveState'].personality == log.LongitudinalPersonality.aggressive)
-                     else 0.0)
+    initial_boost = ACCEL_BOOST_INITIAL if sm['selfdriveState'].personality == log.LongitudinalPersonality.aggressive else 0.0
     self.total_boost = max(self.total_boost, initial_boost) if enabled else initial_boost
 
     speed_scale = np.interp(v_ego, [ACCEL_BOOST_MIN_SPEED, 2 * ACCEL_BOOST_MIN_SPEED], [0.0, 1.0])

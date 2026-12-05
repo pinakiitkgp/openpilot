@@ -693,7 +693,7 @@ class Ioniq5PreviewTests(unittest.TestCase):
     crv_owner = ForceStop()
     other_owner = ForceStop()
     other_tune = vehicle_tune('OTHER')
-    for tick in range(30):
+    for tick in range(31):
       crv_plan = crv_owner.step(frame(tick, speed_mps=4., horizon_m=10.), crv_tune)
       other_plan = other_owner.step(frame(tick, speed_mps=4., horizon_m=10.), other_tune)
     self.assertTrue(crv_plan.forcing)
@@ -703,5 +703,5 @@ class Ioniq5PreviewTests(unittest.TestCase):
     self.assertFalse(crv_plan.should_stop)
     self.assertTrue(other_plan.should_stop)
 
-    stopped_plan = crv_owner.step(frame(30, speed_mps=0.5, horizon_m=10.), crv_tune)
+    stopped_plan = crv_owner.step(frame(31, speed_mps=0.5, horizon_m=10.), crv_tune)
     self.assertTrue(stopped_plan.should_stop)

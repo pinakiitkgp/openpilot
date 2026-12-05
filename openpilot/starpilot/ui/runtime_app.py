@@ -568,12 +568,15 @@ class StarShellSession:
       if command is None or command.action == 0:
         continue
       authorized = (self._bookmark_authority() if command.action == 8 else
-                    self._favorite_authority(allow_personality_notice=command.action == 1))
+                    self._favorite_authority(allow_personality_notice=command.action in (1, 15)))
       if not authorized:
         continue
       actions = self._native_favorite_actions()
       try:
         if command.action == 1:
+          if self._wheel_personality is not None:
+            self._wheel_personality()
+        elif command.action == 15:
           if (ui_state.CP is not None and str(ui_state.CP.carFingerprint) == 'HONDA_CRV_5G' and
               ui_state.has_longitudinal_control and not ui_state.params.get_bool("SafeMode")):
             from openpilot.starpilot.longitudinal.crv_follow_distance import BAR_LABELS, cycle_bar
@@ -582,8 +585,6 @@ class StarShellSession:
             new_bar = cycle_bar(current_p, -1)
             self.notice = f"Follow Distance: {BAR_LABELS[new_bar]}"
             self.notice_until = time.monotonic() + 2.0
-          elif self._wheel_personality is not None:
-            self._wheel_personality()
         elif command.action in (5, 7, 8):
           key = {5: EXPERIMENTAL, 6: TRAFFIC, 7: SWITCHBACK, 8: BOOKMARK}[command.action]
           action = actions.get(key)

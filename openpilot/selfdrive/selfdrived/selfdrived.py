@@ -745,17 +745,19 @@ class SelfdriveD:
       if self.sm['modelV2'].frameDropPerc > 1 and not big_model_settling:
         self.events.add(EventName.modeldLagging)
 
-    # Decrement personality (or CR-V 5G follow distance only) on distance button press
+    # Decrement personality (or CR-V 5G follow distance when mapped to 15) on distance button press
     if self.CP.openpilotLongitudinalControl:
       for sample, _ in samples:
         if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in sample.buttonEvents):
           if str(self.CP.carFingerprint) == 'HONDA_CRV_5G':
-            from openpilot.starpilot.longitudinal.crv_follow_distance import cycle_bar
-            cycle_bar(int(self.personality), -1)
-          else:
-            self.personality = (self.personality - 1) % 3
-            self.params.put('LongitudinalPersonality', self.personality)
-            self.events.add(EventName.personalityChanged)
+            from openpilot.starpilot.saved_source import read_saved
+            if read_saved(self.params, 'DistanceButtonControl', 8) == (b'15', True):
+              from openpilot.starpilot.longitudinal.crv_follow_distance import cycle_bar
+              cycle_bar(int(self.personality), -1)
+              continue
+          self.personality = (self.personality - 1) % 3
+          self.params.put('LongitudinalPersonality', self.personality)
+          self.events.add(EventName.personalityChanged)
 
 
   def data_sample(self):

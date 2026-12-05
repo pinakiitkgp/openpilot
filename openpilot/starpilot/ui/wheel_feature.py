@@ -83,6 +83,8 @@ class WheelFeature:
     if self.owner.longitudinal_available():
       codes.update((1, 2, 5, 10, 14))
       codes.add(6)
+      if str(cp.carFingerprint) == 'HONDA_CRV_5G':
+        codes.add(15)
     if lateral_supported(cp):
       codes.add(7)
     if not policy.fixed_cruise_buttons and policy.settings_supported:
@@ -115,7 +117,7 @@ class WheelFeature:
       if not choices:
         continue
       raw, readable = read_saved(self.owner.params, key, 8)
-      number = DEFAULTS.get(key, 0) if raw is None else int(raw) if raw in tuple(str(i).encode() for i in range(15)) else -1
+      number = DEFAULTS.get(key, 0) if raw is None else int(raw) if raw in tuple(str(i).encode() for i in range(16)) else -1
       selected = next((name for name, code in ACTIONS.items() if code == number), None)
       implicit_toggle = False
       if cp.brand == 'hyundai' and policy.explicit_latch and key in KEYS[:2]:

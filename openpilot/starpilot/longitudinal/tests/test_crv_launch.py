@@ -191,3 +191,44 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
   p_agg_far, out_agg_far = run_launch(P.aggressive)
   assert float(p_agg_far.mpc.params[0, 4]) == pytest.approx(1.75)
   assert out_agg_far == pytest.approx(out_agg, abs=1e-6)
+
+
+def test_crv_wheel_feature_exposes_both_follow_distance_and_personality(tmp_path):
+  from opendbc.car import gen_empty_fingerprint
+  from opendbc.car.honda.interface import CarInterface
+  from opendbc.car.honda.values import CAR
+  from openpilot.common.params import Params
+  from openpilot.starpilot.controllers.wheel_actions import ACTIONS, DELIVERED_ACTIONS, capture
+  from openpilot.starpilot.ui.wheel_feature import WheelFeature
+
+  assert ACTIONS["Cycle personality"] == 1
+  assert ACTIONS["Cycle follow distance"] == 15
+  assert 15 in DELIVERED_ACTIONS
+
+  class FakeOwner:
+    def __init__(self, cp, params):
+      self._cp = cp
+      self.params = params
+    def vehicle_params(self): return self._cp
+    def configuration_vehicle(self): return False
+    def configuration_longitudinal(self): return True
+    def longitudinal_available(self): return True
+    def authority(self, _): return True
+
+  params = Params(str(tmp_path))
+  params.put("DistanceButtonControl", 15, block=True)
+  captured = capture(params)
+  assert captured is not None and captured["DistanceButtonControl"] == 15
+
+  cp_crv = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+  cp_civic = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+
+  wf_crv = WheelFeature(FakeOwner(cp_crv, params))
+  crv_choices = wf_crv.choices("DistanceButtonControl")
+  assert "Cycle personality" in crv_choices and "Cycle follow distance" in crv_choices
+  dist_row = next(r for r in wf_crv.rows() if r.key == "wheel:DistanceButtonControl")
+  assert dist_row.value == "Cycle follow distance"
+
+  wf_civic = WheelFeature(FakeOwner(cp_civic, params))
+  civic_choices = wf_civic.choices("DistanceButtonControl")
+  assert "Cycle personality" in civic_choices and "Cycle follow distance" not in civic_choices

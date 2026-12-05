@@ -224,7 +224,7 @@ def test_native_planner_limits_and_immediate_withdrawal(case):
       if case == 'slc':
         options['cruise_ceiling'] = CruiseCeiling(19., ACTIVE)
       if case == 'turn':
-        sm['carState'].steeringAngleDeg = 5.
+        sm['carState'].steeringAngleDeg = 20.
       if case == 'force':
         sm['controlsState'].forceDecel = True
       if case == 'throttle':

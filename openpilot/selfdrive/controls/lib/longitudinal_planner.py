@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import replace
 import numpy as np
 
+from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
@@ -131,7 +132,9 @@ class LongitudinalPlanner:
     self.clock_ns = clock_ns
     self.allow_throttle = True
     # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13: later braking without it)
-    self.accel_boost = AccelBoost(lead_gate=vehicle_supported(CP))
+    self.distance_only_personality = (str(CP.carFingerprint) == 'HONDA_CRV_5G')
+    self.accel_boost = AccelBoost(lead_gate=vehicle_supported(CP),
+                                  initial_aggressive_boost=not self.distance_only_personality)
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
     self.encouragement = Encouragement()
@@ -246,6 +249,7 @@ class LongitudinalPlanner:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
+    behavior_personality = log.LongitudinalPersonality.standard if self.distance_only_personality else sm['selfdriveState'].personality
     base_follow = self.last_profile.follow_seconds if self.last_profile is not None else get_T_FOLLOW(sm['selfdriveState'].personality)
     approach_follow = self.lead_approach.step(
       lead_approach_key, project_approach(sm, self.CP, sample_now_ns, lead_approach_key) if lead_approach_key is not None else None,
@@ -272,15 +276,15 @@ class LongitudinalPlanner:
         sm, sample_now_ns, active=profile_eligible and not reset_state, drive_id=drive_id,
         mode='blended' if sm['selfdriveState'].experimentalMode else 'acc',
         acceleration_factor=(self.last_profile.acceleration_jerk if accelerating else self.last_profile.deceleration_jerk)
-        if self.last_profile is not None else get_jerk_factor(sm['selfdriveState'].personality),
+        if self.last_profile is not None else get_jerk_factor(behavior_personality),
         speed_factor=(self.last_profile.speed_jerk if accelerating else self.last_profile.speed_decrease_jerk)
-        if self.last_profile is not None else get_jerk_factor(sm['selfdriveState'].personality),
-        danger_factor=self.last_profile.danger_jerk if self.last_profile is not None else get_jerk_factor(sm['selfdriveState'].personality),
+        if self.last_profile is not None else get_jerk_factor(behavior_personality),
+        danger_factor=self.last_profile.danger_jerk if self.last_profile is not None else get_jerk_factor(behavior_personality),
         stop_plan=self.force_stop_plan, follow_scale=follow_scale, prev_accel_constraint=prev_accel_constraint)
     if weights is not None:
       self.mpc.set_cost_weights(weights.stage, weights.constraints)
     else:
-      self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality,
+      self.mpc.set_weights(prev_accel_constraint, personality=behavior_personality,
                            acceleration_jerk=(self.last_profile.acceleration_jerk if accelerating else self.last_profile.deceleration_jerk)
                            if self.last_profile is not None else None,
                            speed_jerk=(self.last_profile.speed_jerk if accelerating else self.last_profile.speed_decrease_jerk)
@@ -301,15 +305,15 @@ class LongitudinalPlanner:
     # HumanAcceleration scales the planner's own max accel (profile, else the stock cruise curve).
     human_accel_base = acceleration_cap if acceleration_cap is not None else (
       ACCEL_MAX if sm['selfdriveState'].experimentalMode else get_max_accel(v_ego))
-    human_accel_on = self.human_driving and human_acceleration.applies(sm['selfdriveState'].personality)
+    human_accel_on = self.human_driving and human_acceleration.applies(behavior_personality)
     if human_accel_on:
       acceleration_cap = human_acceleration.cap(human_accel_base, v_cruise, v_ego)
     # D-080/implausible-drop (a2 seg 50): the MPC and the enhancement's stock-feel law read the same bounded leads.
     planner_radar_state = self.bosch_a_long.planner_radar_state(sm['radarState'], float(sm['carState'].aEgo),
                                                                  model_v2=sm['modelV2'])
-    self.mpc.update(planner_radar_state, personality=sm['selfdriveState'].personality,
+    self.mpc.update(planner_radar_state, personality=behavior_personality,
                     follow_seconds=follow if follow is not None else
-                    (self.last_profile.follow_seconds if self.last_profile is not None else None),
+                    (self.last_profile.follow_seconds if self.last_profile is not None else base_follow),
                     acceleration_max=acceleration_cap,
                     extra_stopped_gap_m=(selected_profiles.extra_stopped_gap_m if profile_eligible and selected_profiles is not None else 0.0),
                     stop_line_m=self.force_stop_plan.obstacle_m, modelV2=qualified_model_leads(sm, sample_now_ns, self.model_lead_history))
@@ -536,7 +540,7 @@ class LongitudinalPlanner:
       output_a_target = min(output_a_target, human_acceleration.cap(human_accel_base, v_cruise, v_ego))
     output_a_target = self.crv_launch.step(
       target=float(output_a_target), prev_target=float(a_prev), v_ego=float(v_ego),
-      v_cruise=float(v_cruise), personality=sm['selfdriveState'].personality,
+      v_cruise=float(v_cruise), personality=behavior_personality,
       standstill=bool(sm['carState'].standstill), should_stop=bool(self.output_should_stop),
       reset_state=bool(reset_state), gas_pressed=bool(sm['carState'].gasPressed),
       brake_pressed=bool(sm['carState'].brakePressed),

@@ -101,3 +101,83 @@ def test_braking_stopping_override_and_exits():
   assert shaper.step(target=1.8, prev_target=0.0, v_ego=4.0, v_cruise=18.0, personality=P.standard,
                      standstill=False, should_stop=False, reset_state=False, gas_pressed=True, brake_pressed=False) == 1.8
   assert not shaper.launch_active
+
+
+def test_accel_boost_initial_aggressive_boost_flag():
+  from openpilot.selfdrive.controls.lib.accel_boost import ACCEL_BOOST_INITIAL, AccelBoost
+  from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame
+
+  sm = Frame()
+  sm['selfdriveState'].enabled = True
+  sm['selfdriveState'].personality = P.aggressive
+  sm['carState'].vEgo = 15.0
+
+  default_boost = AccelBoost()
+  default_boost.update(sm, 0.5, 1.0, 1.0)
+  assert default_boost.total_boost == pytest.approx(ACCEL_BOOST_INITIAL)
+
+  disabled_boost = AccelBoost(initial_aggressive_boost=False)
+  disabled_boost.update(sm, 0.5, 1.0, 1.0)
+  assert disabled_boost.total_boost == 0.0
+
+
+def test_crv_5g_planner_personality_controls_follow_distance_only():
+  from opendbc.car import gen_empty_fingerprint
+  from opendbc.car.honda.interface import CarInterface
+  from opendbc.car.honda.values import CAR
+  from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+  from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import DRIVE, Frame, NOW
+
+  cp = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+
+  def run_launch_trajectory(personality):
+    planner = LongitudinalPlanner(cp)
+    outputs = []
+    for tick in range(45):
+      now = NOW + tick * 50_000_000
+      sm = Frame()
+      sm.logMonoTime = dict.fromkeys(sm, now - 5_000_000)
+      sm.recv_time = dict.fromkeys(sm, (now - 5_000_000) / 1e9)
+      sm['selfdriveState'].personality = personality
+      sm['selfdriveState'].experimentalMode = True
+      sm['carState'].standstill = tick < 2
+      sm['carState'].vEgo = min(10.0, max(0.0, (tick - 2) * 0.2))
+      sm['carState'].vCruise = 72.0
+      sm['modelV2'].action.desiredAcceleration = 2.0
+      planner.update(sm, now_ns=now, drive_id=DRIVE)
+      outputs.append(float(planner.output_a_target))
+    return planner, outputs
+
+  p_agg, out_agg = run_launch_trajectory(P.aggressive)
+  p_std, out_std = run_launch_trajectory(P.standard)
+  p_rel, _ = run_launch_trajectory(P.relaxed)
+
+  assert float(p_agg.mpc.params[0, 4]) == pytest.approx(1.25)
+  assert float(p_std.mpc.params[0, 4]) == pytest.approx(1.45)
+  assert float(p_rel.mpc.params[0, 4]) == pytest.approx(1.75)
+
+  assert p_agg.accel_boost.total_boost == 0.0
+  assert p_agg.mpc._cached_cost_weights == p_std.mpc._cached_cost_weights
+  assert out_agg == pytest.approx(out_std, abs=1e-6)
+  assert max(out_agg) <= 1.15 + 1e-6
+
+
+def test_crv_5g_follow_distance_alert_text():
+  from opendbc.car import gen_empty_fingerprint, structs
+  from opendbc.car.honda.interface import CarInterface
+  from opendbc.car.honda.values import CAR
+  from openpilot.selfdrive.selfdrived.events import personality_changed_alert
+  from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame
+
+  cp_crv = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+  cp_civic = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+  cs = structs.CarState().as_reader()
+  sm = Frame()
+
+  assert personality_changed_alert(cp_crv, cs, sm, False, 0, P.aggressive).alert_text_1 == "Follow Distance: Close (1.25s)"
+  assert personality_changed_alert(cp_crv, cs, sm, False, 0, "aggressive").alert_text_1 == "Follow Distance: Close (1.25s)"
+  assert personality_changed_alert(cp_crv, cs, sm, False, 0, P.standard).alert_text_1 == "Follow Distance: Medium (1.45s)"
+  assert personality_changed_alert(cp_crv, cs, sm, False, 0, "standard").alert_text_1 == "Follow Distance: Medium (1.45s)"
+  assert personality_changed_alert(cp_crv, cs, sm, False, 0, P.relaxed).alert_text_1 == "Follow Distance: Far (1.75s)"
+  assert personality_changed_alert(cp_crv, cs, sm, False, 0, "relaxed").alert_text_1 == "Follow Distance: Far (1.75s)"
+  assert personality_changed_alert(cp_civic, cs, sm, False, 0, "aggressive").alert_text_1 == "Driving Personality: Aggressive"

@@ -435,14 +435,21 @@ class LongitudinalPlanner:
     self.a_cruise = get_cruise_accel(*cruise_args, **cruise_kwargs)  # ty: ignore[invalid-argument-type]
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
+    boost_blocked = bool(experimental_speed_nudge is not True or reset_state or self.fcw or not self.allow_throttle or
+                         self.force_stop_plan.forcing or self.force_stop_plan.approach_distance_m > 0 or
+                         output_should_stop_mpc or cruise_should_stop or self.mpc.solution_status != 0 or
+                         curve.effective_mps is not None or traffic_mode is not False or
+                         (coast_plan is not None and (coast_plan.force_decel or coast_plan.pulse_coasting or
+                                                      coast_plan.brake_floor is not None)))
     encouraged_model = self.encouragement.update(
       sm, self.CP, now_ns=sample_now_ns, drive_id=drive_id, dt=self.dt, target_speed=v_cruise,
       model_accel=output_a_target_e2e, mpc_accel=output_a_target_mpc, cruise_accel=self.a_cruise,
       lateral_accel=(v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD / (self.CP.steerRatio * self.CP.wheelbase)
                      if self.CP.steerRatio > 0 and self.CP.wheelbase > 0 else math.inf),
-      blocked=bool(experimental_speed_nudge is not True or reset_state or self.fcw or not self.allow_throttle or self.force_stop_plan.forcing or
-                   output_should_stop_mpc or cruise_should_stop or self.mpc.solution_status != 0 or
-                   curve.effective_mps is not None or traffic_mode is not False))
+      blocked=boost_blocked, converge=not boost_blocked,
+      follow_seconds=float(self.mpc.params[0, 4]) if not boost_blocked else None,
+      uncapped=bool(ceiling.effective_mps is None and navigation_target is None and
+                    (coast_plan is None or coast_plan.speed_ceiling_mps is None)))
     # Stock Brake Feel depth cap and need floor shape the lead MPC candidate only, so e2e / cruise braking is never
     # let off by a calm far lead (d2 t1297.6 red-light let-off, 2026-11-15). Every other use of output_a_target_mpc is raw.
     lead_a = self.bosch_a_long.lead(

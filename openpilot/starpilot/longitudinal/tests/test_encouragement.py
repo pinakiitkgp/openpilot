@@ -13,7 +13,7 @@ from opendbc.car.toyota.interface import CarInterface as ToyotaInterface
 from opendbc.car.toyota.values import CAR as TOYOTA
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling
-from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement, MAX_BOOST, SOURCES, NudgePreferences
+from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement, MAX_BOOST, SOURCES, NudgePreferences, SETTLE_SECONDS
 from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame, NOW
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import ACTIVE
 
@@ -61,11 +61,11 @@ def test_minor_deficit_and_short_hesitation_do_not_trigger():
   owner = Encouragement()
   for tick in range(120):
     assert step(owner, tick, target_speed=20.8) == 0.
-  for tick in range(120, 170):
+  for tick in range(120, 140):
     assert step(owner, tick) == 0.
-  assert step(owner, 170, observed_accel=.4) == 0.
+  assert step(owner, 140, observed_accel=.7) == 0.
   assert owner.clear_seconds == owner.boost == 0.
-  for tick in range(171, 221):
+  for tick in range(141, 161):
     assert step(owner, tick) == 0.
 
 
@@ -102,7 +102,8 @@ def test_native_planner_normal_acceleration_is_unchanged(factory, car):
 def test_ramp_settling_bound_and_near_target_taper():
   owner = Encouragement()
   values = [step(owner, tick) for tick in range(250)]
-  assert values[:40] == [0.] * 40
+  settling_ticks = int(SETTLE_SECONDS / .05) - 1
+  assert values[:settling_ticks] == [0.] * settling_ticks
   assert values[-1] == pytest.approx(MAX_BOOST)
   assert all(0 <= b - a <= BOOST_RATE * .05 + 1e-9 for a, b in zip(values, values[1:], strict=False))
   assert step(owner, 250, target_speed=20.3) == pytest.approx(MAX_BOOST / 18.)
@@ -390,3 +391,88 @@ def test_plannerd_forwards_speed_nudge_choice_through_both_curve_paths(host):
   with patch('openpilot.selfdrive.controls.plannerd.confirm_curve_frame'):
     update_curve_frame(planner, sm, cp(), now, host=host, experimental_speed_nudge=False)
   assert planner.update.call_args.kwargs['experimental_speed_nudge'] is False
+
+
+@pytest.mark.parametrize('distance, lead_speed, lead_accel, secondary_close, eligible', [
+  (125., 16., 0., False, True),
+  (55., 16., 0., False, False),
+  (75., 12., 0., False, False),
+  (125., 0., 0., False, False),
+  (125., 16., -.4, False, False),
+  (125., 16., 0., True, False),
+])
+def test_distant_lead_does_not_cancel_speed_recovery(distance, lead_speed, lead_accel, secondary_close, eligible):
+  owner = Encouragement()
+  for tick in range(100):
+    sm, now = frame(tick)
+    sm['carState'].aEgo = .08
+    model = sm['modelV2']
+    model.velocity.x = [20.] * 33
+    model.orientationRate.z = [.001] * 33
+    lead = sm['radarState'].leadOne
+    lead.present, lead.dRel = True, distance
+    lead.vLead, lead.vLeadK, lead.vRel, lead.aLeadK = lead_speed, lead_speed, lead_speed - 20., lead_accel
+    if secondary_close:
+      other = sm['radarState'].leadTwo
+      other.present, other.dRel, other.vLead, other.vLeadK, other.vRel = True, 18., 18., 18., -2.
+    output = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=22.3,
+                          model_accel=-.06, mpc_accel=.45, cruise_accel=.5, lateral_accel=0.,
+                          blocked=False, converge=True, follow_seconds=1.5, uncapped=True)
+  assert output == pytest.approx(.45 if eligible else -.06)
+
+
+@pytest.mark.parametrize('gap, pitch, forecast_drop, clear_road, expect_boost', [
+  (.84, 0., 0., True, True),
+  (.6, 0., 0., True, False),
+  (4., .055, .7, True, True),
+  (4., 0., .7, True, False),
+  (4., .055, .7, False, False),
+])
+def test_extra_boost_recovers_small_speed_gaps_and_gentle_grade_coasting(gap, pitch, forecast_drop, clear_road, expect_boost):
+  owner = Encouragement()
+  for tick in range(100):
+    sm, now = frame(tick)
+    sm['carControl'].orientationNED = [0., pitch, 0.]
+    model = sm['modelV2']
+    model.velocity.x = [20. - min(i / 20, 1.) * forecast_drop for i in range(33)]
+    model.orientationRate.z = [.002 if clear_road else .05] * 33
+    target = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=20. + gap, model_accel=-.07,
+                          mpc_accel=.5, cruise_accel=.9, lateral_accel=.2, blocked=False, converge=True, uncapped=True)
+    assert target <= .5
+  assert (target > .08) is expect_boost
+
+
+@pytest.mark.parametrize('distance, lead_speed, expect_boost', [(70., 32.9, True), (59., 32.9, False), (70., 29., False)])
+def test_extra_boost_can_partially_recover_behind_a_distant_lead(distance, lead_speed, expect_boost):
+  owner = Encouragement()
+  for tick in range(100):
+    sm, now = frame(tick)
+    sm['carState'].vEgo = 33.
+    model = sm['modelV2']
+    model.velocity.x = [33.] * 33
+    model.orientationRate.z = [.002] * 33
+    lead = sm['radarState'].leadOne
+    lead.present, lead.dRel, lead.vLead, lead.vLeadK = True, distance, lead_speed, lead_speed
+    lead.vRel, lead.aLeadK = lead_speed - 33., 0.
+    output = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=35.5, model_accel=.02,
+                          mpc_accel=.4, cruise_accel=.9, lateral_accel=.2, blocked=False, converge=True,
+                          follow_seconds=1.25, uncapped=True)
+    assert output <= .4
+  assert (output > .08) is expect_boost
+
+
+def test_uncapped_clear_road_keeps_the_timer_but_yields_braking_through_a_short_forecast_dip():
+  owner = Encouragement()
+  for tick in range(88):
+    sm, now = frame(tick)
+    dipping = 80 <= tick < 85
+    model = sm['modelV2']
+    model.velocity.x = [20. - (i * .08 if dipping else 0.) for i in range(33)]
+    model.orientationRate.z = [.002] * 33
+    target = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=22.,
+                          model_accel=-.08, mpc_accel=.7, cruise_accel=.8, lateral_accel=.2,
+                          blocked=False, converge=True, uncapped=True)
+    if dipping:
+      assert target == -.08
+      assert owner.boost == 0.
+  assert owner.clear_seconds > 3.

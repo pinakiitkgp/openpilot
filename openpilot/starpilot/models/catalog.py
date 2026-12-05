@@ -11,6 +11,7 @@ DEFAULT_SMALL = "rdf43"
 DEFAULT_SMALL_SHA256 = "e23f65b3790a2092348024603966717506c2ad1fae10b4312bdfe1f2b932df61"
 DEFAULT_SMALL_SIZE = 125895084
 GENERATION = "v26"
+MANIFEST_VERSION = 27
 COMPILER_REVISION = "9d0446a4ba8a532c8b674fb6ad795af015cd9dcf"
 ARTIFACT_ABI = "tinygrad_single_v1_arena"
 CATALOG_PATH = Path(__file__).with_name("catalog-v26.json")
@@ -62,14 +63,14 @@ def _document_identity(path: Path) -> tuple:
 
 
 @lru_cache(maxsize=8)
-def _cached_entries(root: Path, identities: tuple) -> tuple[ModelEntry, ...]:
+def _cached_entries(root: Path, identities: tuple) -> dict[str, ModelEntry]:
   from openpilot.starpilot.models.manager import catalog
   entries = dict(BY_ID)
   for model_id, row in catalog(root).items():
     entries[model_id] = (replace(BY_ID[model_id], name=row["name"]) if model_id in BY_ID else
                          ModelEntry(model_id, row["name"], "", "", COMPILER_REVISION, ARTIFACT_ABI,
                                     True, row["version"], row.get("uses_external_gpu", False)))
-  return tuple(entries.values())
+  return entries
 
 
 def model_entries(root: Path | None = None) -> dict[str, ModelEntry]:
@@ -77,7 +78,7 @@ def model_entries(root: Path | None = None) -> dict[str, ModelEntry]:
   from openpilot.starpilot.models.manager import ROOT
   root = ROOT if root is None else root
   identities = (_document_identity(CATALOG_PATH), _document_identity(root / "catalog.json"))
-  return {entry.model_id: entry for entry in _cached_entries(root, identities)}
+  return _cached_entries(root, identities).copy()
 
 
 def resolve_selection(requested_id: str | None, *, root: Path | None = None) -> ModelEntry:

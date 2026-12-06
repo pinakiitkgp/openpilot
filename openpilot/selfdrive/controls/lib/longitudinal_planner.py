@@ -542,12 +542,14 @@ class LongitudinalPlanner:
     if human_accel_on:
       # Throttle side only: the cap is >= 0, so a braking target passes through.
       output_a_target = min(output_a_target, human_acceleration.cap(human_accel_base, v_cruise, v_ego))
+    crv_lat_accel = abs(v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD /
+                        max(self.CP.steerRatio * self.CP.wheelbase, 1e-3))
     output_a_target = self.crv_launch.step(
       target=float(output_a_target), prev_target=float(a_prev), v_ego=float(v_ego),
       v_cruise=float(v_cruise), personality=sm['selfdriveState'].personality,
       standstill=bool(sm['carState'].standstill), should_stop=bool(self.output_should_stop),
       reset_state=bool(reset_state), gas_pressed=bool(sm['carState'].gasPressed),
-      brake_pressed=bool(sm['carState'].brakePressed),
+      brake_pressed=bool(sm['carState'].brakePressed), lat_accel=float(crv_lat_accel),
     )
     if preap_acceleration_cap is not None:
       output_a_target = min(output_a_target, preap_acceleration_cap)

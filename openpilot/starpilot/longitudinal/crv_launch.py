@@ -1,22 +1,43 @@
-"""Smooth standstill launch, post-gas handoff, and stock-ACC highway throttle shaping for HONDA_CRV_5G."""
+"""Unified continuous all-speed S-curve throttle shaper for HONDA_CRV_5G."""
 
 from __future__ import annotations
 
-import numpy as np
+from dataclasses import dataclass
+import math
 
 from openpilot.cereal import log
 
-ARM_SPEED_MPS = 2.5
-EXIT_SPEED_MPS = 22.5
-EXIT_CRUISE_MARGIN_MPS = 0.8
-LAUNCH_BP_MPS = [0.0, 1.5, 5.0, 9.0, 14.0, 22.5]
-STANDARD_BP_MPS = [0.0, 1.5, 5.0, 9.0, 13.5, 25.0, 40.0]
-STANDARD_CAP_MPS2 = [1.05, 1.00, 0.90, 0.78, 0.65, 0.65, 0.55]
-AGGRESSIVE_CAP_MPS2 = [1.15, 1.30, 1.30, 1.20, 1.05, 1.00]
-RAMP_JERK_STANDARD = 0.65
-RAMP_JERK_CRUISE = 0.45
-RAMP_JERK_HANDOFF = RAMP_JERK_CRUISE
-RAMP_JERK_AGGRESSIVE = 0.90
+
+@dataclass(frozen=True)
+class _Profile:
+  a_zero: float
+  a_floor: float
+  a_hold: float
+  v_scale: float
+  j_zero: float
+  j_floor: float
+  v_j_scale: float
+  snap_up: float
+  snap_dn: float
+
+
+RELAXED_PROFILE = _Profile(
+  a_zero=1.00, a_floor=0.40, a_hold=0.30, v_scale=5.5,
+  j_zero=0.62, j_floor=0.30, v_j_scale=5.0, snap_up=1.6, snap_dn=1.4,
+)
+STANDARD_PROFILE = _Profile(
+  a_zero=1.05, a_floor=0.46, a_hold=0.35, v_scale=6.0,
+  j_zero=0.72, j_floor=0.35, v_j_scale=5.0, snap_up=2.0, snap_dn=1.6,
+)
+AGGRESSIVE_PROFILE = _Profile(
+  a_zero=1.30, a_floor=0.85, a_hold=0.45, v_scale=8.0,
+  j_zero=1.15, j_floor=0.65, v_j_scale=7.0, snap_up=3.2, snap_dn=2.4,
+)
+
+GAP_KNEE_MPS = 3.0
+STANDSTILL_GAP_BLEND_MPS = 0.5
+TURN_LAT_COMFORT_MPS2 = 1.6
+TURN_ACCEL_FLOOR = 0.45
 
 
 def eligible(cp) -> bool:
@@ -25,67 +46,80 @@ def eligible(cp) -> bool:
           not cp.passive and not cp.dashcamOnly and not cp.notCar)
 
 
+def select_profile(personality) -> _Profile:
+  """Map LongitudinalPersonality cleanly to one continuous physics profile."""
+  if personality == log.LongitudinalPersonality.relaxed:
+    return RELAXED_PROFILE
+  if personality == log.LongitudinalPersonality.aggressive:
+    return AGGRESSIVE_PROFILE
+  return STANDARD_PROFILE
+
+
+def comfort_accel(v_ego: float, profile: _Profile) -> float:
+  """Single C-infinity speed comfort ceiling from 0 to 90+ mph (no piecewise seams)."""
+  v = max(0.0, float(v_ego))
+  return profile.a_floor + (profile.a_zero - profile.a_floor) / (1.0 + v / profile.v_scale)
+
+
+def comfort_jerk(v_ego: float, profile: _Profile) -> float:
+  """Single C-infinity upward jerk ceiling from 0 to 90+ mph."""
+  v = max(0.0, float(v_ego))
+  return profile.j_floor + (profile.j_zero - profile.j_floor) / (1.0 + v / profile.v_j_scale)
+
+
+def turn_scale(lat_accel: float) -> float:
+  """Smoothly soften throttle demand during cornering and bloom out as steering unwinds."""
+  ay = abs(float(lat_accel)) if math.isfinite(lat_accel) else 0.0
+  return TURN_ACCEL_FLOOR + (1.0 - TURN_ACCEL_FLOOR) / (1.0 + (ay / TURN_LAT_COMFORT_MPS2) ** 2)
+
+
+def accel_envelope(v_ego: float, v_cruise: float, lat_accel: float, profile: _Profile) -> float:
+  """Combined continuous speed, set-speed gap, and turn comfort envelope."""
+  v = max(0.0, float(v_ego))
+  vc = max(0.0, float(v_cruise))
+  a_base = comfort_accel(v, profile)
+  dv = max(0.0, vc - v)
+  # Standstill keeps full breakaway headroom even at low target speeds; moving speeds feather gently into v_cruise.
+  w_gap = v / (v + STANDSTILL_GAP_BLEND_MPS)
+  a_gap = profile.a_hold + max(0.0, a_base - profile.a_hold) * math.tanh(dv / GAP_KNEE_MPS)
+  a_speed = (1.0 - w_gap) * a_base + w_gap * a_gap
+  return a_speed * turn_scale(lat_accel)
+
+
 class CrvSmoothLaunch:
-  """Shape standstill launch, post-gas handoff, and mid-speed Standard/Relaxed throttle for HONDA_CRV_5G without touching braking."""
+  """Unified continuous S-curve positive throttle shaper for HONDA_CRV_5G; never alters braking or throttle cuts."""
 
   def __init__(self, cp, dt: float):
     self.enabled = eligible(cp)
     self.dt = float(dt)
-    self.launch_active = False
-    self.handoff_active = False
-    self._was_gas_pressed = False
+    self._jerk = 0.0
 
   def step(self, *, target: float, prev_target: float, v_ego: float, v_cruise: float,
            personality, standstill: bool, should_stop: bool, reset_state: bool,
-           gas_pressed: bool, brake_pressed: bool) -> float:
-    if not self.enabled:
+           gas_pressed: bool, brake_pressed: bool, lat_accel: float = 0.0) -> float:
+    if not self.enabled or not math.isfinite(target):
       return target
-    if reset_state:
-      self.launch_active = False
-      self.handoff_active = False
-      self._was_gas_pressed = bool(gas_pressed)
-      return target
-    if gas_pressed:
-      self.launch_active = False
-      self.handoff_active = False
-      self._was_gas_pressed = True
+    if reset_state or gas_pressed or should_stop or brake_pressed or target <= 0.0:
+      self._jerk = 0.0
       return target
 
-    released_gas = self._was_gas_pressed
-    self._was_gas_pressed = False
-    aggressive = personality == log.LongitudinalPersonality.aggressive
-    cruise_exit = max(0.0, v_cruise - EXIT_CRUISE_MARGIN_MPS)
+    v = max(0.0, float(v_ego)) if math.isfinite(v_ego) else 0.0
+    vc = max(0.0, float(v_cruise)) if math.isfinite(v_cruise) else v
+    a_prev = max(0.0, float(prev_target)) if math.isfinite(prev_target) else 0.0
+    ay = abs(float(lat_accel)) if math.isfinite(lat_accel) else 0.0
+    profile = select_profile(personality)
 
-    if standstill or v_ego < ARM_SPEED_MPS:
-      self.launch_active = True
-      self.handoff_active = False
-    elif released_gas and not aggressive and v_ego < cruise_exit:
-      self.handoff_active = True
+    a_des = min(float(target), accel_envelope(v, vc, ay, profile))
+    if a_des <= a_prev:
+      self._jerk = 0.0
+      return a_des
 
-    if v_ego >= EXIT_SPEED_MPS:
-      self.launch_active = False
-    if v_ego >= cruise_exit:
-      self.launch_active = False
-      self.handoff_active = False
-
-    if should_stop or brake_pressed or target <= 0.0:
-      return target
-
-    if aggressive:
-      if not self.launch_active:
-        return target
-      cap = float(np.interp(v_ego, LAUNCH_BP_MPS, AGGRESSIVE_CAP_MPS2))
-      gap = max(0.0, v_cruise - v_ego)
-      ramp_off = float(np.interp(gap, [0.0, 1.0, 3.5], [0.0, 0.45, cap]))
-      cap = min(cap, ramp_off)
-      ramp_cap = max(0.0, prev_target) + RAMP_JERK_AGGRESSIVE * self.dt
-      return min(target, cap, ramp_cap)
-
-    cap = float(np.interp(v_ego, STANDARD_BP_MPS, STANDARD_CAP_MPS2))
-    if self.launch_active:
-      gap = max(0.0, v_cruise - v_ego)
-      ramp_off = float(np.interp(gap, [0.0, 1.0, 3.5], [0.0, 0.45, cap]))
-      cap = min(cap, ramp_off)
-    jerk = RAMP_JERK_STANDARD if self.launch_active else RAMP_JERK_CRUISE
-    ramp_cap = max(0.0, prev_target) + jerk * self.dt
-    return min(target, cap, ramp_cap)
+    # Critically damped 2nd-order S-curve: snap-bounded ease-in and square-root ease-out into a_des.
+    err = a_des - a_prev
+    j_max = comfort_jerk(v, profile)
+    j_brake = math.sqrt(2.0 * profile.snap_dn * err)
+    j_des = min(j_max, j_brake)
+    j_next = max(0.0, min(j_des, self._jerk + profile.snap_up * self.dt))
+    a_next = min(a_des, a_prev + j_next * self.dt)
+    self._jerk = j_next if a_next < a_des else 0.0
+    return a_next

@@ -152,7 +152,8 @@ def adjusted_limit(speed_mps: float, schedule: OffsetSchedule, *, minimum_target
   return min(max(value, V_CRUISE_MIN / 3.6), V_CRUISE_MAX / 3.6) if _number(value, positive=True) else None
 
 
-def set_speed_matches(target_mps: float, raw_kph: float, cluster_kph: float | None, is_metric: bool | None) -> bool:
+def set_speed_matches(target_mps: float, raw_kph: float, cluster_kph: float | None, is_metric: bool | None,
+                      floor_kph: float = V_CRUISE_MIN) -> bool:
   """Compare the SET values Card would actually write, including display-unit rounding."""
   if type(is_metric) is not bool or not all(_number(v, positive=True) for v in (target_mps, raw_kph, cluster_kph)):
     return False
@@ -161,7 +162,7 @@ def set_speed_matches(target_mps: float, raw_kph: float, cluster_kph: float | No
   assert cluster_kph is not None
   # Card receives targetMps as Float32; transport can move a half-unit rounding boundary.
   target_mps = struct.unpack('f', struct.pack('f', target_mps))[0]
-  target_kph = slc_target_kph(target_mps, is_metric)
+  target_kph = slc_target_kph(target_mps, is_metric, floor_kph)
   return (math.isclose(target_kph, raw_kph, rel_tol=0, abs_tol=0.001) and
           math.isclose(target_kph, cluster_kph, rel_tol=0, abs_tol=0.001))
 

@@ -4508,6 +4508,10 @@ public:
 
   inline  ::uint64_t getForceStopEpisodeMonoTime() const;
 
+  inline float getPlannerCruiseSpeed() const;
+
+  inline bool getPlannerCruiseSpeedValid() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -4556,6 +4560,12 @@ public:
 
   inline  ::uint64_t getForceStopEpisodeMonoTime();
   inline void setForceStopEpisodeMonoTime( ::uint64_t value);
+
+  inline float getPlannerCruiseSpeed();
+  inline void setPlannerCruiseSpeed(float value);
+
+  inline bool getPlannerCruiseSpeedValid();
+  inline void setPlannerCruiseSpeedValid(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -19696,6 +19706,34 @@ inline  ::uint64_t StarPilotLongitudinalPlan::Builder::getForceStopEpisodeMonoTi
 inline void StarPilotLongitudinalPlan::Builder::setForceStopEpisodeMonoTime( ::uint64_t value) {
   _builder.setDataField< ::uint64_t>(
       ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLongitudinalPlan::Reader::getPlannerCruiseSpeed() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLongitudinalPlan::Builder::getPlannerCruiseSpeed() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::Builder::setPlannerCruiseSpeed(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLongitudinalPlan::Reader::getPlannerCruiseSpeedValid() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLongitudinalPlan::Builder::getPlannerCruiseSpeedValid() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::Builder::setPlannerCruiseSpeedValid(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
 }
 
 inline bool SlcState::Reader::hasSlotId() const {

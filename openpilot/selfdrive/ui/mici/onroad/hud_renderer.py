@@ -10,6 +10,7 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.cereal import log
+from openpilot.starpilot.ui.long_state import LONG_LABELS, SET_SPEED_PERSISTENCE, icbm_on, long_state, max_box_mode, set_speed_scale
 
 EventName = log.OnroadEvent.EventName
 
@@ -17,8 +18,6 @@ EventName = log.OnroadEvent.EventName
 SET_SPEED_NA = 255
 KM_TO_MILE = 0.621371
 CRUISE_DISABLED_CHAR = '–'
-
-SET_SPEED_PERSISTENCE = 2.5  # seconds
 
 
 @dataclass(frozen=True)
@@ -107,6 +106,11 @@ class HudRenderer(Widget):
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
     self._engaged: bool = False
+    # ICBM: the MAX box stays up at 55% size (stock size for 2.5 s after a change); the label names the longitudinal state
+    self._icbm_holds: bool = False
+    self._long_kind: str | None = None
+    self._icbm_read_time: float = -1e9
+    self._max_scale: float = 1.0
 
     self._can_draw_top_icons = True
     self._show_wheel_critical = False
@@ -137,8 +141,8 @@ class HudRenderer(Widget):
     self._can_draw_top_icons = can_draw_top_icons
 
   def drawing_top_icons(self) -> bool:
-    # whether we're drawing any top icons currently
-    return bool(self._set_speed_alpha_filter.x > 1e-2)
+    # whether we're drawing any top icons currently (the small persistent ICBM MAX box leaves the top row free)
+    return bool(self._set_speed_alpha_filter.x > 1e-2 and self._max_scale == 1.0)
 
   def _update_state(self) -> None:
     """Update HUD state based on car state and controls state."""
@@ -160,6 +164,7 @@ class HudRenderer(Widget):
     if (set_speed != self.set_speed and engaged) or (engaged and not self._engaged):
       self._set_speed_changed_time = rl.get_time()
     self._engaged = engaged
+    self._update_long_state(engaged)
     self.set_speed = set_speed
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
     self.is_cruise_available = self.set_speed != -1
@@ -170,6 +175,26 @@ class HudRenderer(Widget):
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
 
+  def _update_long_state(self, engaged: bool) -> None:
+    CP = ui_state.CP
+    if CP is None:
+      self._icbm_holds, self._long_kind = False, None
+      return
+    now = rl.get_time()
+    if now - self._icbm_read_time > 1.0:  # the toggle is read at 1 Hz, not every frame
+      self._icbm_holds = icbm_on(CP, ui_state.params)
+      self._icbm_read_time = now
+    self._long_kind = long_state(CP, engaged, self._icbm_holds)
+
+  def _draw_long_label(self, rect: rl.Rectangle) -> None:
+    """Persistent 'Alpha Long' / 'Stock Long + ICBM' / 'Stock Long' while engaged; never over an alert."""
+    label = LONG_LABELS.get(self._long_kind)
+    if label is None or not self._can_draw_top_icons:
+      return
+    size = measure_text_cached(self._font_semi_bold, label, 30)
+    rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(rect.x + rect.width / 2 - size.x / 2, rect.y + 6), 30, 0,
+                    rl.Color(255, 255, 255, 200))
+
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
 
@@ -177,6 +202,7 @@ class HudRenderer(Widget):
 
     if self.is_cruise_set:
       self._draw_set_speed(rect)
+    self._draw_long_label(rect)
 
     self._draw_model_source(rect)
 
@@ -229,8 +255,11 @@ class HudRenderer(Widget):
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""
-    alpha = self._set_speed_alpha_filter.update(0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE and
-                                                self._can_draw_top_icons and self._engaged)
+    recently_changed = 0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE
+    # no speed-limit card in this view, so 'folded' never applies here; it shows as the box
+    mode = max_box_mode(self._icbm_holds, self._engaged, False, recently_changed)
+    alpha = self._set_speed_alpha_filter.update(mode != 'hidden' and self._can_draw_top_icons)
+    self._max_scale = k = set_speed_scale(self._icbm_holds, recently_changed)
     if alpha < 1e-2:
       return
 
@@ -238,7 +267,7 @@ class HudRenderer(Widget):
     y = rect.y
 
     # draw drop shadow
-    circle_radius = 162 // 2
+    circle_radius = round(162 // 2 * k)
     rl.draw_circle_gradient(rl.Vector2(x + circle_radius, y + circle_radius), circle_radius,
                             rl.Color(0, 0, 0, int(255 / 2 * alpha)), rl.BLANK)
 
@@ -253,8 +282,8 @@ class HudRenderer(Widget):
     rl.draw_text_ex(
       self._font_display,
       set_speed_text,
-      rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4),
-      FONT_SIZES.set_speed,
+      rl.Vector2(x + (13 + 4) * k, y + (3 - 8 - 3 + 4) * k),
+      round(FONT_SIZES.set_speed * k),
       0,
       set_speed_color,
     )
@@ -263,8 +292,8 @@ class HudRenderer(Widget):
     rl.draw_text_ex(
       self._font_semi_bold,
       max_text,
-      rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4),
-      FONT_SIZES.max_speed,
+      rl.Vector2(x + 25 * k, y + (FONT_SIZES.set_speed - 7 + 4) * k),
+      round(FONT_SIZES.max_speed * k),
       0,
       max_color,
     )

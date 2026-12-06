@@ -301,6 +301,8 @@ struct StarPilotLongitudinalPlan @0xda96579883444c35 {
   forceStopHolding @4 :Bool;
   forceStopBraking @5 :Bool;
   forceStopEpisodeMonoTime @6 :UInt64;
+  plannerCruiseSpeed @7 :Float32;  # m/s: planner final cruise target after every speed controller (vCruise incl. SLC, cruise ceiling, force stop, curve, navigation, coast; 0 on forceDecel)
+  plannerCruiseSpeedValid @8 :Bool;  # false from producers that do not fill @7 (old logs, other planners)
 }
 
 struct SlcState @0xa1680744031fdb2d {

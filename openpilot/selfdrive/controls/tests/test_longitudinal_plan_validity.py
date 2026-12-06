@@ -83,6 +83,18 @@ class LongitudinalPlanValidityTest(unittest.TestCase):
         self.assertFalse(published.message.valid)
         sources.valid[required] = True
 
+  def test_publishes_planner_cruise_speed_and_valid_flag(self):
+    cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
+    planner = LongitudinalPlanner(cp)
+    sources, published = Sources(), Capture()
+    planner.publish(sources, published)  # before any update(): nothing computed yet
+    self.assertFalse(published.companion.starpilotLongitudinalPlan.plannerCruiseSpeedValid)
+    planner.planner_cruise_speed, planner.planner_cruise_speed_valid = 12.5, True  # what update() assigns after the last v_cruise
+    planner.publish(sources, published)
+    hold = published.companion.starpilotLongitudinalPlan
+    self.assertTrue(hold.plannerCruiseSpeedValid)
+    self.assertAlmostEqual(hold.plannerCruiseSpeed, 12.5)
+
 
 if __name__ == '__main__':
   unittest.main()

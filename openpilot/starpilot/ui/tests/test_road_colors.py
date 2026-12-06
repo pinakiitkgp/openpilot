@@ -92,7 +92,9 @@ def test_custom_lane_colors_keep_blue_correction_and_compact_torque_warning(modu
   renderer.road_style = {'laneLines': '#AA22BB80', 'pathEdge': '#123456FF'}
   renderer._visual_status = lambda: UIStatus.ENGAGED
   renderer._torque_filter = NS(x=.9)
-  with patch.object(module, 'lane_centering_direction', return_value=1), patch.object(module, 'draw_polygon') as draw:
+  # mici draws lane lines through road_colors.draw_state_lane, which calls road_colors.draw_polygon
+  with patch.object(module, 'lane_centering_direction', return_value=1), patch.object(module, 'draw_polygon') as draw, \
+       patch('openpilot.starpilot.ui.road_colors.draw_polygon', draw):
     renderer._draw_lane_lines()
   colors = [rgba(call.args[2]) for call in draw.call_args_list]
   assert colors[2][:3] == BLUE

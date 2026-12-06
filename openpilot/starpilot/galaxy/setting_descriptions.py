@@ -109,6 +109,9 @@ DESCRIPTIONS = {
     'with cruise main on and cruise disengaged. Press the accelerator to release.'),
   'GMPedalLongitudinal': 'Uses a detected compatible pedal interceptor for StarPilot acceleration control.',
   'DisableOpenpilotLongitudinal': 'Turns off StarPilot acceleration and braking control for the supported Bolt configuration.',
+  'ICBM': ("ICBM: on stock ACC, openpilot presses the cruise +/- buttons so the set speed follows openpilot's planner " +
+           "(curves, stops, speed limits, leads), never above your set speed (except a speed limit raise, as on alpha long). " +
+           "Your set speed shows as MAX."),
   'VoltSNG': 'Assists automatic resume from a cruise-controlled stop when fresh lead and stopping information allow it.',
   'GMAutoHold': 'Holds the brakes at a stop with cruise main on. Press the accelerator or the supported regen paddle to release.',
   'VoltOnePedalMode': 'Slows and holds a Volt when you lift off the accelerator in Low or single-pedal mode, with cruise main on and cruise disengaged.',

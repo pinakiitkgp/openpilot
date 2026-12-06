@@ -9,7 +9,7 @@ import pytest
 
 from openpilot.selfdrive.ui.mici.onroad import augmented_road_view as native
 from openpilot.selfdrive.ui.mici.onroad import cameraview, model_renderer
-from openpilot.starpilot.ui import runtime_app
+from openpilot.starpilot.ui import road_colors, runtime_app
 from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
 from openpilot.starpilot.ui.tests import test_compact_settings_lifecycle
 from openpilot.system.ui.widgets import Widget
@@ -114,6 +114,7 @@ def test_covered_model_keeps_filters_geometry_leads_and_reveal_pixels(monkeypatc
   monkeypatch.setattr(module, 'lane_centering_direction', lambda *_: -1)
   draw = Mock()
   monkeypatch.setattr(module, 'draw_polygon', draw)
+  monkeypatch.setattr(road_colors, 'draw_polygon', draw)  # lane lines draw through road_colors.draw_state_lane
   monkeypatch.setattr(module.rl, 'draw_triangle_fan', Mock())
   for renderer in (visible, covered):
     renderer._rect = rl.Rectangle(0, 0, 476, 240)
@@ -154,6 +155,7 @@ def test_covered_model_keeps_filters_geometry_leads_and_reveal_pixels(monkeypatc
     output.append((points.tolist(), [tuple(getattr(c, k) for k in 'rgba') for c in colors],
                    None if gradient is None else (gradient.start, gradient.end, gradient.stops)))
   monkeypatch.setattr(module, 'draw_polygon', capture)
+  monkeypatch.setattr(road_colors, 'draw_polygon', capture)
   visible._render(visible._rect)
   expected = output.copy()
   output.clear()

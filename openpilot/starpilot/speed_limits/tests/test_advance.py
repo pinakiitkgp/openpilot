@@ -30,7 +30,7 @@ STEP = 50_000_000
 
 
 class Drive:
-  def __init__(self, *, confirm=False, higher=5, lower=5):
+  def __init__(self, *, confirm=False, higher=5, lower=5, icbm=False):
     self.sm, self.cp = replay_inputs()
     self.now = START
     self.sm['carState'].canValid = True
@@ -38,7 +38,7 @@ class Drive:
     settings = replace(parse({'SpeedLimitController': True, 'SLCPriority1': 'Maps',
       'SLCPriority2': 'Dashboard', 'SLCAdvanceHigherSeconds': higher, 'SLCAdvanceLowerSeconds': lower}),
       offsets=OffsetSchedule((OffsetBand(0., None, 2.),)))
-    self.runtime = Runtime(settings, session_id='drive', is_metric=True)
+    self.runtime = Runtime(settings, session_id='drive', is_metric=True, icbm=icbm)
     self.tick(target=0.)
     assert self.runtime.state.acceptance.accepted.candidate.speed_mps == 20.
     self.runtime.settings = replace(settings, acceptance=acc.Policy(confirm_lower=confirm, confirm_higher=confirm))

@@ -27,6 +27,12 @@ def main():
   params = Params()
   CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("plannerd got CarParams: %s", CP.brand)
+  from openpilot.starpilot.car.honda.icbm_planner import IcbmSubMaster, icbm_planner_active, planner_cp
+  # shortcut: card and plannerd each read ICBM once at start, a moment apart; a flip inside that window at ignition can leave them
+  # disagreeing until the next start. Upgrade if it is ever seen.
+  icbm_planner = icbm_planner_active(CP, params)  # stock-ACC Honda: plan as if op-long, ICBM walks the set speed
+  if icbm_planner:
+    CP = planner_cp(CP)
 
   ldw = LaneDepartureWarning()
   longitudinal_planner = LongitudinalPlanner(CP)
@@ -43,6 +49,8 @@ def main():
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if optional else []))
   sm = messaging.SubMaster(native_inputs + optional, poll='modelV2',
                            ignore_alive=optional, ignore_valid=optional, ignore_avg_freq=optional)
+  if icbm_planner:
+    sm = IcbmSubMaster(sm)
   cruise_sock = messaging.sub_sock('slcCruiseEvent', conflate=False) if optional else None
   action_sock = messaging.sub_sock('slcAction', conflate=False) if optional else None
   pending_actions, pending_cruise = deque(maxlen=64), deque(maxlen=64)

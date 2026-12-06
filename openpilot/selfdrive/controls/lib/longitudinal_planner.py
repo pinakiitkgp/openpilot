@@ -138,6 +138,7 @@ class LongitudinalPlanner:
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
     self.encouragement = Encouragement()
     self.plan_drive_id = 0
+    self.planner_cruise_speed, self.planner_cruise_speed_valid = 0.0, False  # final v_cruise of the last update()
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
     self.force_stop_distance_braking = distance_braking_eligible(CP)
@@ -358,6 +359,8 @@ class LongitudinalPlanner:
         v_cruise = min(v_cruise, coast_plan.speed_ceiling_mps)
     if sm['controlsState'].forceDecel or coast_plan is not None and coast_plan.force_decel:
       v_cruise = 0.0
+    self.planner_cruise_speed = float(v_cruise)  # last assignment of v_cruise: every speed controller has run
+    self.planner_cruise_speed_valid = math.isfinite(self.planner_cruise_speed)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -617,6 +620,8 @@ class LongitudinalPlanner:
     hold.forceStopBraking = bool(self.force_stop_distance_braking and self.force_stop_plan.forcing and
                                 self.force_stop_plan.should_stop)
     hold.forceStopEpisodeMonoTime = self.force_stop_plan.episode_ns
+    hold.plannerCruiseSpeed = self.planner_cruise_speed
+    hold.plannerCruiseSpeedValid = self.planner_cruise_speed_valid
     pm.send('longitudinalPlan', plan_send)
     pm.send('starpilotLongitudinalPlan', companion)
 

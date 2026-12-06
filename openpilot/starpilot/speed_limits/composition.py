@@ -38,6 +38,7 @@ class Frame:
   adopt: acc.AdoptRequest | None = None
   classified_cruise: arb.Result | None = None
   is_metric: bool | None = None
+  floor_kph: float = sd.V_CRUISE_MIN  # lowest set speed the car can hold (ICBM: Honda dash floor)
   adoption_observations: Mapping[sel.Source, acc.Observation] | None = None
   confirmation_started_ns: int | None = None
   pedal_override: PedalOverride = PedalOverride.OFF
@@ -172,7 +173,7 @@ def step(state: State, frame: Frame) -> Result:
     target = sd.adjusted_limit(candidate.speed_mps, frame.offset_schedule,
                                minimum_target_mps=max(0.0, ego.cluster_mps - ego.raw_mps))
     matches_set = target is not None and sd.set_speed_matches(
-      target, host.driver_v_cruise_kph, host.selected_cluster_kph, frame.is_metric)
+      target, host.driver_v_cruise_kph, host.selected_cluster_kph, frame.is_metric, frame.floor_kph)
   acceptance = acc.step(base.acceptance, selected.observation, frame.authority, frame.acceptance_policy,
                         now_ns=frame.now_ns, action=frame.action, adopt=frame.adopt, set_speed_matches=matches_set,
                         confirmation_started_ns=frame.confirmation_started_ns,

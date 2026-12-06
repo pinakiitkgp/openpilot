@@ -321,6 +321,12 @@ def starpilot_main():
   params = Params()
   CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("plannerd got CarParams: %s", CP.brand)
+  from openpilot.starpilot.car.honda.icbm_planner import IcbmSubMaster, icbm_planner_active, planner_cp
+  # shortcut: card and plannerd each read ICBM once at start, a moment apart; a flip inside that window at ignition can leave them
+  # disagreeing until the next start. Upgrade if it is ever seen.
+  icbm_planner = icbm_planner_active(CP, params)  # stock-ACC Honda: plan as if op-long, ICBM walks the set speed
+  if icbm_planner:
+    CP = planner_cp(CP)
 
   ldw = LaneDepartureWarning()
   longitudinal_planner = LongitudinalPlanner(CP)
@@ -358,7 +364,7 @@ def starpilot_main():
   pending_modes = deque(maxlen=8)
   pending_switchback = deque(maxlen=8)
   mode_settings = ConditionalSettingsOwner(params) if mode_owner is not None else None
-  slc_lifecycle = SavedSlcLifecycle(params, CP, os.environ)
+  slc_lifecycle = SavedSlcLifecycle(params, CP, os.environ, icbm=icbm_planner)
   slc_lifecycle.refresh(0)
   slc_action_sock = (messaging.sub_sock("slcAction", conflate=False)
                      if slc_available or conditional_host is not None or mode_owner is not None else None)
@@ -393,6 +399,8 @@ def starpilot_main():
   sm = messaging.SubMaster(subscribed_services, poll='modelV2',
                            ignore_alive=optional_conditional, ignore_valid=optional_conditional,
                            ignore_avg_freq=optional_conditional)
+  if icbm_planner:
+    sm = IcbmSubMaster(sm)
 
   set_core_affinity([3, 5])
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
-from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX
+from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX, min_set_speed_kph
 from openpilot.starpilot.aol.runtime import current_axis
 from openpilot.starpilot.controllers.wheel_actions import LIFETIME_NS as WHEEL_ACTION_MAX_AGE_NS
 from openpilot.starpilot.speed_limits import acceptance as acc
@@ -120,11 +120,12 @@ class Runtime:
 
   def __init__(self, settings: Settings, *, session_id: str | None = None, vision_enabled: bool = False,
                vision_control_qualified: bool = False, vision_display_qualified: bool = False, is_metric: bool = False,
-               previous_limit: acc.AcceptedLimit | None = None):
+               previous_limit: acc.AcceptedLimit | None = None, icbm: bool = False):
     if type(is_metric) is not bool:
       raise ValueError('SLC display units must be Boolean')
     self.settings = settings
     self.is_metric = is_metric
+    self.icbm = icbm  # ICBM cars cannot hold a set speed below the Honda dash floor
     self.map_source = MapSource()
     self.advance = Advance()
     self.vision_enabled = vision_enabled
@@ -374,6 +375,7 @@ class Runtime:
                       sd.DomainStatus.VALID if car_fresh and selected_cluster is not None else sd.DomainStatus.STALE,
                       ego, bool(car_state.gasPressed) if car_fresh else False, host, action=action, adopt=adopt,
                       classified_cruise=classified, is_metric=self.is_metric, pedal_override=self.settings.pedal_override,
+                      floor_kph=min_set_speed_kph(self.icbm, self.is_metric),
                       wheel_override_enabled=wheel_enabled, wheel_override_blocked=wheel_blocked)
     maps_selected = self._maps_selected
     encounter = self.advance.encounter

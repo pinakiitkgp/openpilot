@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from openpilot.common.params import Params
 from openpilot.starpilot.ui.appearance_preferences import format_lead_info
 from openpilot.starpilot.ui.rainbow_path import RainbowPath
-from openpilot.starpilot.ui.road_colors import lane_color, path_mode, solid_gradient
+from openpilot.starpilot.ui.road_colors import draw_state_lane, lane_color, path_mode, solid_gradient
+from openpilot.starpilot.ui.long_state import lane_style_from_sm
 from openpilot.starpilot.ui.onroad_customization import ROAD_COLORS
 from openpilot.starpilot.lateral.lane_feedback import BLUE, direction as lane_centering_direction
 from openpilot.starpilot.ui.blendful_renderer import BlendfulRenderer
@@ -417,6 +418,7 @@ class ModelRenderer(ModelGeometry, Widget):
     if not getattr(self, '_paint', True):
       return
 
+    style = lane_style_from_sm(ui_state.sm, getattr(ui_state, "CP", None))
     for i, lane_line in enumerate(self._lane_lines):
       if lane_line.projected_points.size == 0:
         continue
@@ -424,7 +426,7 @@ class ModelRenderer(ModelGeometry, Widget):
       color = self._get_ll_color(float(self._lane_line_probs[i]), i in (1, 2), i in (0, 1))
       if (i == 1 and self._lane_centering_direction < 0) or (i == 2 and self._lane_centering_direction > 0):
         color = rl.Color(*BLUE, int(np.clip(self._lane_line_probs[i], 0.0, 0.7) * 255))
-      draw_polygon(self._rect, lane_line.projected_points + offset, color)
+      draw_state_lane(self._rect, lane_line.projected_points + offset, color, style)
 
     for i, road_edge in enumerate(self._road_edges):
       if road_edge.projected_points.size == 0:

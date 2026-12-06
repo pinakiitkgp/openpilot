@@ -85,6 +85,11 @@ class CarState(CarStateBase):
     self.dynamic_v_cruise_units = bool(self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_ALT_RADAR | HondaFlags.BOSCH_CANFD))
     self.cruise_setting = 0
     self.scm_ambient_light = 0
+    self.scm_buttons_counter = -1
+    # ICBM outputs, written in-process by starpilot/car/honda/icbm_caller.py
+    self.icbm_send_button = 0
+    self.icbm_counter_sync = False
+    self.icbm_v_target = 0.0
     self.v_cruise_pcm_prev = 0
     self.dashboard_limit = LimitTracker()
 
@@ -111,6 +116,8 @@ class CarState(CarStateBase):
     prev_cruise_setting = self.cruise_setting
     self.cruise_setting = cp.vl["SCM_BUTTONS"]["CRUISE_SETTING"]
     self.cruise_buttons = cp.vl["SCM_BUTTONS"]["CRUISE_BUTTONS"]
+    if "COUNTER" in cp.vl["SCM_BUTTONS"]:
+      self.scm_buttons_counter = int(cp.vl["SCM_BUTTONS"]["COUNTER"])
     if self.CP.carFingerprint == CAR.HONDA_ACCORD_11G:
       self.scm_ambient_light = cp.vl["SCM_BUTTONS"]["AMBIENT_LIGHT_MAYBE"]
 

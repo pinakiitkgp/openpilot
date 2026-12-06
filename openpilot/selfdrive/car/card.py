@@ -163,6 +163,7 @@ def alpha_long_requested(params, *, is_release: bool) -> bool:
 
 
 class Car:
+  icbm_on = False  # __init__ sets the real value; instances built without __init__ (tests, replay) stay stock
   CI: CarInterfaceBase
   RI: RadarInterfaceBase
   CP: car.CarParams
@@ -183,13 +184,20 @@ class Car:
     subscribed_services = ['pandaStates', 'carControl', 'onroadEvents', 'deviceState', 'autoSteeringLearning']
     if self.params.get_bool('SubaruRedneckCruise') or self.params.get_bool('SubaruSNG'):
       subscribed_services.extend(('longitudinalPlan', 'selfdriveState'))
+    from openpilot.starpilot.car.honda import icbm_caller
+    self.icbm_requested = icbm_caller.requested(self.params)
+    icbm_ignored = []
+    if self.icbm_requested:
+      subscribed_services.extend(s for s in icbm_caller.SERVICES if s not in subscribed_services)
+      icbm_ignored = ['starpilotLongitudinalPlan']  # optional cap: no existing alive/valid/freq check may see it
     if self.aol_replay:
       subscribed_services.extend(service for service in ('aolSafetyWire', 'managerState', 'aolAxisState', 'selfdriveState')
                                  if service not in subscribed_services)
     if self.slc_replay:
       subscribed_services.append('slcState')
-    self.sm = messaging.SubMaster(subscribed_services, ignore_alive=['autoSteeringLearning'],
-                                  ignore_valid=['autoSteeringLearning'], ignore_avg_freq=['autoSteeringLearning'])
+    self.sm = messaging.SubMaster(subscribed_services, ignore_alive=['autoSteeringLearning'] + icbm_ignored,
+                                  ignore_valid=['autoSteeringLearning'] + icbm_ignored,
+                                  ignore_avg_freq=['autoSteeringLearning'] + icbm_ignored)
     self.slc_cruise_event_id = 0
     self.slc_producer_session = uuid.uuid4().hex
     self.slc_receipts: list[tuple[str, object, float, float, int]] = []
@@ -424,6 +432,8 @@ class Car:
     if isinstance(self.CI, GMInterface) and self.CI.CC is not None and self.CI.CC.volt_sng_plan_input is not None:
       self.CI.CC.volt_sng_plan_input.boottime = self.volt_startup_keepalive()
 
+    # ICBM is read once, here: on only for Honda Bosch with radar on stock ACC.
+    self.icbm_on = self.icbm_requested and icbm_caller.eligible(self.CP)
     # Reserve optional transport from finalized capability, not saved admission.
     self.slc_transport_available = slc_transport_capable(self.CP, os.environ)
     if self.slc_transport_available:
@@ -464,7 +474,7 @@ class Car:
 
     self.controller_cruise_consumer = CruiseActionConsumer()
     self.controller_cruise_sock = messaging.sub_sock('slcAction', conflate=False) if cruise_action_eligible(self.CP) else None
-    self.v_cruise_helper = VCruiseHelper(self.CP)
+    self.v_cruise_helper = VCruiseHelper(self.CP, icbm=self.icbm_on)
     self.v_cruise_helper.intervals = read_cruise_intervals(self.params, self.CP)
 
     self.experimental_mode = self.params.get_bool("ExperimentalMode")
@@ -478,9 +488,12 @@ class Car:
     self.ioniq6_init_complete = True
 
   def read_slc_configuration(self):
-    settings = slc_runtime_settings(self.params, self.CP, os.environ)
+    # Under ICBM, SLC admission sees the same op-long CP copy plannerd uses (never written back).
+    from openpilot.starpilot.car.honda.icbm_planner import planner_cp
+    cp = planner_cp(self.CP) if self.icbm_on else self.CP
+    settings = slc_runtime_settings(self.params, cp, os.environ)
     admitted = (self.slc_transport_available and not settings.errors and
-                feature_enabled(self.params, self.CP, 'slc', os.environ))
+                feature_enabled(self.params, cp, 'slc', os.environ))
     return bool(admitted), settings
 
   def read_slc_match_on_engage(self) -> bool:
@@ -586,10 +599,11 @@ class Car:
       self.sm.valid['carControl'] and self.sm.alive['carControl'] and
       0 < control_log_ns <= now_ns and now_ns - control_log_ns <= slc_physical.STATE_MAX_AGE_NS and
       self.sm['carControl'].enabled)
-    host_control_enabled = bool(self.CP.openpilotLongitudinalControl and not self.CP.pcmCruise and host_enabled)
-    host_long_active = bool(self.CP.openpilotLongitudinalControl and host_enabled and self.sm['carControl'].longActive)
-    slc_long_active = bool(getattr(self, 'slc_control_enabled', self.slc_replay) and self.CP.openpilotLongitudinalControl and
-                           host_enabled and (self.sm['carControl'].longActive or CS.gasPressed))
+    cc_long = self.cc_long_active(CS)
+    host_control_enabled = bool(((self.CP.openpilotLongitudinalControl and not self.CP.pcmCruise) or self.icbm_on) and host_enabled)
+    host_long_active = bool((self.CP.openpilotLongitudinalControl or self.icbm_on) and host_enabled and cc_long)
+    slc_long_active = bool(getattr(self, 'slc_control_enabled', self.slc_replay) and (self.CP.openpilotLongitudinalControl or self.icbm_on) and
+                           host_enabled and (cc_long or CS.gasPressed))
     pending = None
     if self.slc_replay:
       pending = slc_physical.pending_confirmation(
@@ -853,6 +867,12 @@ class Car:
       self.slc_wheel_adopt = None
       helper.apply_slc_target(target, self.is_metric)
 
+  def cc_long_active(self, CS) -> bool:
+    # controlsd's real CP has olc False under ICBM, so its longActive is False; mirror IcbmSubMaster's definition.
+    if self.icbm_on:
+      return bool(CS.cruiseState.enabled and not CS.brakePressed)
+    return bool(self.sm['carControl'].longActive)
+
   def update_cruise_speed(self, CS, pending=None, *, wheel_context: SlcWheelContext | None = None):
     self.v_cruise_helper.update_v_cruise(CS, self.sm['carControl'].enabled, self.is_metric, pending,
                                        slc_enabled=getattr(self, 'slc_control_enabled', getattr(self, 'slc_replay', False)),
@@ -861,12 +881,12 @@ class Car:
       target, initial = None, None
       now_ns = int(self.can_log_mono_time) if REPLAY and hasattr(self, 'can_log_mono_time') else time.monotonic_ns()
       if (getattr(self, 'slc_match_on_engage', False) and getattr(self, 'slc_control_enabled', False) and
-          not self.CP.pcmCruise and self.CP.openpilotLongitudinalControl and
+          ((not self.CP.pcmCruise and self.CP.openpilotLongitudinalControl) or self.icbm_on) and
           CS.canValid and not CS.canTimeout and CS.cruiseState.available and
           self.sm.valid['carControl'] and self.sm.alive['carControl'] and
           0 < int(self.sm.logMonoTime['carControl']) <= now_ns and
           now_ns - int(self.sm.logMonoTime['carControl']) <= slc_physical.STATE_MAX_AGE_NS):
-        long_requested = self.sm['carControl'].longActive or CS.gasPressed
+        long_requested = self.cc_long_active(CS) or CS.gasPressed
         if not long_requested and 'aolAxisState' in self.sm.logMonoTime:
           # AOL can acknowledge the request before longitudinal actuators become active.
           axis = current_axis(self.sm, now_ns=now_ns)
@@ -1866,6 +1886,9 @@ class Car:
         update_subaru_sng(self, CS, CC, now_nanos)
         from openpilot.starpilot.car.subaru.stop_start_caller import update as update_subaru_startup
         update_subaru_startup(self, now_nanos)
+      if self.icbm_on:
+        from openpilot.starpilot.car.honda.icbm_caller import update as update_icbm
+        update_icbm(self, CS, CC, now_nanos)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       self.publish_sendcan(can_sends, valid=CS.canValid)
       if learning_snapshot is not None and self.learning_send_committed_mono_ns:

@@ -21,8 +21,8 @@ SLC_CRUISE_EVENTS = ('driverChange', 'confirmationAccept', 'confirmationReject',
 class SavedSlcLifecycle:
   """Refresh saved admission; offsets and display units preserve driver choices."""
 
-  def __init__(self, params, cp, environment):
-    self.params, self.cp, self.environment = params, cp, dict(environment)
+  def __init__(self, params, cp, environment, icbm=False):
+    self.params, self.cp, self.environment, self.icbm = params, cp, dict(environment), icbm
     self.runtime = None
     self.configuration = None
     self.last_refresh_ns = None
@@ -83,7 +83,7 @@ class SavedSlcLifecycle:
       self.runtime = (SlcRuntime(settings, vision_enabled=vision,
                                  vision_control_qualified=configuration[3],
                                  vision_display_qualified=configuration[4], is_metric=configuration[5],
-                                 session_id=session_id, previous_limit=history.decode(saved_history, session_id=session_id))
+                                 icbm=self.icbm, session_id=session_id, previous_limit=history.decode(saved_history, session_id=session_id))
                       if configuration[0] else None)
     self.configuration = configuration
     if pending_actions is not None and not timing_only:

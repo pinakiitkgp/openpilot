@@ -7,8 +7,8 @@
     "plannerd.py": {
       "upstream_path": "openpilot/selfdrive/controls/plannerd.py",
       "upstream_sha256": "9c1591c78522e0f89794eb7301113fc616ec6ac079e576a3c9f9ebec64bcbfde",
-      "adapted_sha256": "c0a305cd934673706aa29166ba3b08ae82894b1d7ee41e5348c4b995ee9a4db2",
-      "adaptation": "Redirected planner imports and connected independent conditional mode and shared SLC through bounded event transport and a shared status publisher. BOSCH-A HOOK: none (owner 2026-11-13: no toggles); LongitudinalPlanner(CP) builds the Bosch-A parts, each gated by bosch_a_toggles (long_tuning_active, or vehicle_supported for HumanFollowing/HumanAcceleration and release smoothing)"
+      "adapted_sha256": "12d43e06dd9d063f18d5262ce4888bf2ec574f8b5ce0f8d84bda6fbd3e0f33e0",
+      "adaptation": "Redirected planner imports and connected independent conditional mode and shared SLC through bounded event transport and a shared status publisher. BOSCH-A HOOK: none (owner 2026-11-13: no toggles); LongitudinalPlanner(CP) builds the Bosch-A parts, each gated by bosch_a_toggles (long_tuning_active, or vehicle_supported for HumanFollowing/HumanAcceleration and release smoothing). ICBM HOOK (2026-11-28): when icbm_planner_active, CP is replaced by planner_cp (olc True copy) and sm is wrapped in IcbmSubMaster; planner/MPC arithmetic unchanged"
     },
     "planner.py": {
       "upstream_path": "openpilot/selfdrive/controls/lib/longitudinal_planner.py",

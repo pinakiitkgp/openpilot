@@ -210,24 +210,27 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
   cp = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
   store = str(tmp_path / "crv_follow_distance.json")
 
+  from openpilot.common.prefix import OpenpilotPrefix
+
   def run_launch(personality):
-    planner = LongitudinalPlanner(cp)
-    planner.crv_follow_distance = CrvFollowDistance(cp, path=store)
-    outputs = []
-    for tick in range(45):
-      now = NOW + tick * 50_000_000
-      sm = Frame()
-      sm.logMonoTime = dict.fromkeys(sm, now - 5_000_000)
-      sm.recv_time = dict.fromkeys(sm, (now - 5_000_000) / 1e9)
-      sm['selfdriveState'].personality = personality
-      sm['selfdriveState'].experimentalMode = True
-      sm['carState'].standstill = tick < 2
-      sm['carState'].vEgo = min(10.0, max(0.0, (tick - 2) * 0.2))
-      sm['carState'].vCruise = 72.0
-      sm['modelV2'].action.desiredAcceleration = 2.0
-      planner.update(sm, now_ns=now, drive_id=DRIVE)
-      outputs.append(float(planner.output_a_target))
-    return planner, outputs
+    with OpenpilotPrefix():
+      planner = LongitudinalPlanner(cp)
+      planner.crv_follow_distance = CrvFollowDistance(cp, path=store)
+      outputs = []
+      for tick in range(45):
+        now = NOW + tick * 50_000_000
+        sm = Frame()
+        sm.logMonoTime = dict.fromkeys(sm, now - 5_000_000)
+        sm.recv_time = dict.fromkeys(sm, (now - 5_000_000) / 1e9)
+        sm['selfdriveState'].personality = personality
+        sm['selfdriveState'].experimentalMode = True
+        sm['carState'].standstill = tick < 2
+        sm['carState'].vEgo = min(10.0, max(0.0, (tick - 2) * 0.2))
+        sm['carState'].vCruise = 72.0
+        sm['modelV2'].action.desiredAcceleration = 2.0
+        planner.update(sm, now_ns=now, drive_id=DRIVE)
+        outputs.append(float(planner.output_a_target))
+      return planner, outputs
 
   # Galaxy Standard (1): wheel Close (0 -> 1.25s) vs wheel Far (2 -> 1.75s) keep identical Standard behavior
   assert cycle_bar(1, -1, path=store) == 0

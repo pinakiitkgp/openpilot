@@ -157,12 +157,13 @@ def test_braking_override_throttle_drop_and_edge_inputs():
   assert handoff_1 == pytest.approx(0.35 + STANDARD_PROFILE.snap_up * DT_MDL ** 2)
 
   # Malformed edge inputs (negative v_ego, NaN lat_accel, NaN prev_target, NaN target) never crash
-  assert shaper.step(target=1.0, prev_target=float("nan"), v_ego=-0.01, v_cruise=15.0, personality=P.standard,
-                     standstill=True, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False,
-                     lat_accel=float("nan")) == pytest.approx(STANDARD_PROFILE.snap_up * DT_MDL ** 2)
+  edge = CrvSmoothLaunch(_cp(), DT_MDL)
+  assert edge.step(target=1.0, prev_target=float("nan"), v_ego=-0.01, v_cruise=15.0, personality=P.standard,
+                   standstill=True, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False,
+                   lat_accel=float("nan")) == pytest.approx(STANDARD_PROFILE.snap_up * DT_MDL ** 2)
   import math
-  assert math.isnan(shaper.step(target=float("nan"), prev_target=0.0, v_ego=10.0, v_cruise=15.0, personality=P.standard,
-                                standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False))
+  assert math.isnan(edge.step(target=float("nan"), prev_target=0.0, v_ego=10.0, v_cruise=15.0, personality=P.standard,
+                              standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False))
 
 
 def test_crv_follow_distance_cycles_and_resets_on_galaxy_personality_change(tmp_path):

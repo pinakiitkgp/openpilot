@@ -49,9 +49,9 @@ def test_continuous_all_speed_comfort_curves_strictly_smooth_0_to_90mph():
   agg_a = [comfort_accel(v, AGGRESSIVE_PROFILE) for v in speeds]
 
   # Strictly monotonically decreasing and C1-smooth (no piecewise jump discontinuities)
-  assert all(b < a for a, b in zip(std_a, std_a[1:], strict=True))
-  assert all(b < a for a, b in zip(std_j, std_j[1:], strict=True))
-  assert max(a - b for a, b in zip(std_a, std_a[1:], strict=True)) < 0.05
+  assert all(b < a for a, b in zip(std_a[:-1], std_a[1:], strict=True))
+  assert all(b < a for a, b in zip(std_j[:-1], std_j[1:], strict=True))
+  assert max(a - b for a, b in zip(std_a[:-1], std_a[1:], strict=True)) < 0.05
 
   for v, ra, sa, aa in zip(speeds, rel_a, std_a, agg_a, strict=True):
     assert sa <= float(get_max_accel(v)) + 1e-6
@@ -103,7 +103,7 @@ def test_steady_cruise_holding_and_gap_feathering_never_starves_speed():
 
   # Envelope rises monotonically as gap dv grows
   envs = [accel_envelope(12.0, 12.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 3.0, 10.0)]
-  assert all(b > a for a, b in zip(envs, envs[1:], strict=True))
+  assert all(b > a for a, b in zip(envs[:-1], envs[1:], strict=True))
 
 
 def test_turn_lateral_accel_softens_mid_corner_and_blooms_on_exit():

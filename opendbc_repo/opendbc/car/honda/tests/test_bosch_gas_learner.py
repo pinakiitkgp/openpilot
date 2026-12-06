@@ -5,6 +5,7 @@ import pytest
 
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, gen_empty_fingerprint, structs
 from opendbc.car.honda import bosch_gas_learner as gl
+from opendbc.car.honda import crv_gas_learner as crv_gl
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, CarControllerParams
@@ -32,13 +33,18 @@ def drive(controller, accels, measured, pitch=FLAT, speed=20.0):
 
 
 def test_only_civic_bosch_and_crv_get_the_lagged_learner():
-  for car in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G):
-    c = owner(car)
-    assert c.civic_learner is not None and c.learner_version == gl.LEARN_VERSION
-  assert owner(CAR.HONDA_CRV_5G).civic_learner.pitch_bias == gl.CRV_PITCH_BIAS
+  civic = owner(CAR.HONDA_CIVIC_BOSCH)
+  assert civic.civic_learner is not None and civic.crv_learner is None
+  assert civic.learner_version == gl.LEARN_VERSION
+
+  crv = owner(CAR.HONDA_CRV_5G)
+  assert crv.crv_learner is not None and crv.civic_learner is None
+  assert crv.learner_version == crv_gl.CRV_LEARN_VERSION
+  assert crv.crv_learner.pitch_bias == crv_gl.CRV_PITCH_BIAS
+
   for car in (CAR.HONDA_ACCORD, CAR.HONDA_INSIGHT):
     other = owner(car)
-    assert other.civic_learner is None and other.learner_version is None
+    assert other.civic_learner is None and other.crv_learner is None and other.learner_version is None
     other.set_factors(0.01, 5.0)  # the shared learner keeps its own range
     assert (other.bosch_gas_factor, other.bosch_wind_factor) == (0.01, 5.0)
 
@@ -153,10 +159,10 @@ def test_other_cars_never_reset_saved_factors(tmp_path):
 
 def test_crv_5g_gas_table_and_pitch_bias_compensation():
   c = owner(CAR.HONDA_CRV_5G)
-  assert c.params.BOSCH_GAS_LOOKUP_BP == [-0.2, -0.07, 0.05, 1.07, 2.0]
-  assert c.params.BOSCH_GAS_LOOKUP_V == [0, 0, 100, 600, 1300]
+  assert c.params.BOSCH_GAS_LOOKUP_BP == [-0.20, -0.07, 0.05, 0.25, 0.75, 1.05, 2.00]
+  assert c.params.BOSCH_GAS_LOOKUP_V == [0, 0, 128, 178, 480, 600, 1250]
 
-  c.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
+  c.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS, 0.0))
   cc, cs = inputs(speed=15.0, measured=0.0)
 
   # Light coast (-0.15) on flat road at mount pitch bias emits 0 gas and no brake request
@@ -167,25 +173,26 @@ def test_crv_5g_gas_table_and_pitch_bias_compensation():
   _, _, _, braking_decel = c.update(cc, cs, -0.45)
   assert braking_decel
 
-  # Steady cruise (0.0) at 15.6 m/s (35 mph) matches empirical CR-V steady gas (~60..115)
+  # Steady cruise (0.0) at 15.6 m/s (35 mph) matches empirical 7-point CR-V steady gas (~115..150)
   c_cruise = owner(CAR.HONDA_CRV_5G)
-  c_cruise.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
+  c_cruise.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS, 0.0))
   cc_c, cs_c = inputs(speed=15.6, measured=0.0)
-  _, gas_cruise, _, braking_cruise = c_cruise.update(cc_c, cs_c, 0.0)
-  assert not braking_cruise and 60.0 <= gas_cruise <= 115.0
+  for _ in range(5):
+    _, gas_cruise, _, braking_cruise = c_cruise.update(cc_c, cs_c, 0.0)
+  assert not braking_cruise and 115.0 <= gas_cruise <= 150.0
 
-  # Mid-accel (+1.07 m/s^2) on flat road at 10 m/s stays near ~600..620 rather than over-fueling (>770)
+  # Mid-accel (+1.05 m/s^2) on flat road at 10 m/s stays near ~600..645 rather than over-fueling (>770)
   c_mid = owner(CAR.HONDA_CRV_5G)
-  c_mid.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
-  cc_m, cs_m = inputs(speed=10.0, measured=1.07)
+  c_mid.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS, 0.0))
+  cc_m, cs_m = inputs(speed=10.0, measured=1.05)
   for _ in range(40):
-    _, gas_mid, _, braking_mid = c_mid.update(cc_m, cs_m, 1.07)
-  assert not braking_mid and 595.0 <= gas_mid <= 630.0
+    _, gas_mid, _, braking_mid = c_mid.update(cc_m, cs_m, 1.05)
+  assert not braking_mid and 595.0 <= gas_mid <= 645.0
 
-  # gas_on_accel still anchors at -0.07 so gas <= 0 when gas_pedal_force <= -0.07 even at high gasfactor
+  # gas_on_accel still anchors at -0.07 so gas <= 0 when gas_pedal_force <= -0.07 even at max gasfactor
   c_hi = owner(CAR.HONDA_CRV_5G)
-  c_hi.set_factors(1.6, 1.0)
-  c_hi.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
+  c_hi.set_factors(crv_gl.CRV_GAS_HARD_HI, 1.0)
+  c_hi.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS, 0.0))
   cc_h, cs_h = inputs(speed=15.0, measured=-0.10)
   _, gas_edge, _, _ = c_hi.update(cc_h, cs_h, -0.15)
   assert gas_edge == 0.0
@@ -201,27 +208,27 @@ def test_crv_5g_gas_monotonic_on_uphill_decel_and_zero_on_downhill_brake():
       _, gas, _, braking = c.update(cc, cs, accel)
     return gas, braking
 
-  uphill = gl.CRV_PITCH_BIAS + math.radians(5.0)
-  g_lo, b_lo = eval_point(-0.6, uphill, 0.6)
+  uphill = crv_gl.CRV_PITCH_BIAS + math.radians(5.0)
+  g_lo, b_lo = eval_point(-0.6, uphill, crv_gl.CRV_GAS_HARD_LO)
   g_mid, b_mid = eval_point(-0.6, uphill, 1.0)
-  g_hi, b_hi = eval_point(-0.6, uphill, 1.6)
+  g_hi, b_hi = eval_point(-0.6, uphill, crv_gl.CRV_GAS_HARD_HI)
   assert not b_lo and not b_mid and not b_hi
   assert g_lo < g_mid < g_hi
 
-  downhill = gl.CRV_PITCH_BIAS - math.radians(5.0)
-  g_dn, b_dn = eval_point(0.5, downhill, 1.6)
+  downhill = crv_gl.CRV_PITCH_BIAS - math.radians(5.0)
+  g_dn, b_dn = eval_point(0.5, downhill, crv_gl.CRV_GAS_HARD_HI)
   assert b_dn and g_dn == 0.0
 
 
 def test_crv_5g_learner_skips_bosch_brake_hold():
   c = owner(CAR.HONDA_CRV_5G)
-  c.observe_orientation((0.0, gl.CRV_PITCH_BIAS, 0.0))
+  c.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS, 0.0))
   cc, cs = inputs(speed=15.0, measured=-0.3)
   assert c.update(cc, cs, -0.4)[3]
   for _ in range(30):
     _, _, _, braking = c.update(cc, cs, 0.10)
     assert braking
-    assert not c.civic_learner.learning
+    assert not c.crv_learner.learning
   assert c.bosch_gas_factor == 1.0
 
 
@@ -234,14 +241,57 @@ def test_crv_5g_standstill_launch_gas_cap_and_hill_headroom():
       _, gas, _, braking = c.update(cc, cs, 1.5)
     return gas, braking
 
-  gas_flat, brk_flat = run_launch(0.0, gl.CRV_PITCH_BIAS)
+  gas_flat, brk_flat = run_launch(0.0, crv_gl.CRV_PITCH_BIAS)
   assert not brk_flat and gas_flat == pytest.approx(480.0)
 
-  gas_hill, brk_hill = run_launch(0.0, gl.CRV_PITCH_BIAS + math.radians(6.0))
+  gas_hill, brk_hill = run_launch(0.0, crv_gl.CRV_PITCH_BIAS + math.radians(6.0))
   assert not brk_hill and gas_hill > 1000.0
 
-  gas_moving, brk_moving = run_launch(2.0, gl.CRV_PITCH_BIAS)
+  gas_moving, brk_moving = run_launch(2.0, crv_gl.CRV_PITCH_BIAS)
   assert not brk_moving and gas_moving > 800.0
+
+
+def test_crv_learner_decouples_steady_cruise_from_gasfactor():
+  c = owner(CAR.HONDA_CRV_5G)
+  drive(c, [0.05] * 200, measured=0.0, pitch=crv_gl.CRV_PITCH_BIAS, speed=20.0)
+  assert c.crv_learner.learning
+  assert c.bosch_gas_factor == 1.0
+  assert c.bosch_wind_factor > 1.0
+
+  low_speed = owner(CAR.HONDA_CRV_5G)
+  drive(low_speed, [0.05] * 200, measured=0.0, pitch=crv_gl.CRV_PITCH_BIAS, speed=5.0)
+  assert low_speed.bosch_gas_factor == 1.0
+  assert low_speed.bosch_wind_factor == 1.0
+
+
+def test_crv_learner_learns_gasfactor_slowly_on_accel_and_clamps_tightly():
+  c = owner(CAR.HONDA_CRV_5G)
+  drive(c, [0.60] * 120, measured=0.35, pitch=crv_gl.CRV_PITCH_BIAS, speed=15.0)
+  assert c.crv_learner.learning
+  assert 1.0 < c.crv_learner.gasfactor < c.bosch_gas_factor <= crv_gl.CRV_GAS_HARD_HI
+
+  c.set_factors(3.0, 0.1)
+  assert (c.bosch_gas_factor, c.bosch_wind_factor) == (crv_gl.CRV_GAS_HARD_HI, crv_gl.CRV_WIND_HARD_LO)
+  assert c.crv_learner.gasfactor == crv_gl.CRV_GAS_HARD_HI
+  c.set_factors(float("nan"), float("inf"))
+  assert (c.bosch_gas_factor, c.bosch_wind_factor) == (1.0, 1.0)
+
+
+def test_crv_learner_version_4_resets_v3_saved_factors(tmp_path):
+  import json
+  from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+
+  meta = tmp_path / "meta.json"
+  meta.write_text(json.dumps({"version": 3}))
+  saved = FakeParams(1.15, 1.23)
+  first = BoschLearningParams(saved, owner(CAR.HONDA_CRV_5G), meta_path=str(meta))
+  assert (first.owner.bosch_gas_factor, first.owner.bosch_wind_factor) == (1.0, 1.0)
+  assert saved.values == {"HondaGasFactorParams": 1.0, "HondaWindFactorParams": 1.0}
+  assert json.loads(meta.read_text()) == {"version": crv_gl.CRV_LEARN_VERSION}
+
+  saved.values = {"HondaGasFactorParams": 1.04, "HondaWindFactorParams": 1.15}
+  second = BoschLearningParams(saved, owner(CAR.HONDA_CRV_5G), meta_path=str(meta))
+  assert (second.owner.bosch_gas_factor, second.owner.bosch_wind_factor) == (1.04, 1.15)
 
 
 def test_crv_5g_wheel_speed_scaling_above_6ms():

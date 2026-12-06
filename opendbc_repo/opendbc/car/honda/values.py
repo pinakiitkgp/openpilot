@@ -67,11 +67,12 @@ class CarControllerParams:
     if CP.carFingerprint == CAR.HONDA_ACCORD_11G:
       self.BOSCH_GAS_LOOKUP_BP = [0.0, 2.0]
     elif CP.carFingerprint == CAR.HONDA_CRV_5G:
-      # Empirically fitted from 71 segments / 12,546 CR-V 5G lagged pairs (routes 0000002c/49/4a/52):
-      # coast deadband [-0.20, -0.07] emits 0 gas; piecewise linear matches steady cruise (~100 @ +0.05),
-      # mid-accel (~600 @ +1.07), and high-accel (~1300 @ +2.00) so CivicGasLearner stays near 1.0.
-      self.BOSCH_GAS_LOOKUP_BP = [-0.2, -0.07, 0.05, 1.07, 2.0]
-      self.BOSCH_GAS_LOOKUP_V = [0, 0, 100, 600, 1300]
+      # Empirically fitted from 124 segments / 14,881 CR-V 5G lagged pairs (routes 00000049..00000058):
+      # coast deadband [-0.20, -0.07] emits 0 gas; 7-point piecewise curve matches steady cruise (~128 @ +0.05),
+      # light accel (~178 @ +0.25), mid accel (~480 @ +0.75, ~600 @ +1.05), and high accel (~1250 @ +2.00)
+      # so CrvGasLearner stays near 1.0 across all speeds without steady-cruise drift.
+      self.BOSCH_GAS_LOOKUP_BP = [-0.20, -0.07, 0.05, 0.25, 0.75, 1.05, 2.00]
+      self.BOSCH_GAS_LOOKUP_V = [0, 0, 128, 178, 480, 600, 1250]
     if CP.carFingerprint in (CAR.HONDA_CRV, CAR.HONDA_CRV_EU, CAR.HONDA_CRV_SA, CAR.ACURA_RDX):
       self.STEER_MAX = 1000  # TODO: determine if there is a dead zone at the top end
     elif CP.carFingerprint in (CAR.ACURA_ILX, CAR.HONDA_CRV_5G, CAR.ACURA_RDX_3G, CAR.ACURA_TLX_2G_MMR, CAR.ACURA_MDX_4G):

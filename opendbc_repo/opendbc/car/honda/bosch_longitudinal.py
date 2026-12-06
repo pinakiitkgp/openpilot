@@ -7,10 +7,14 @@ from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda.bosch_gas_learner import (
-  CRV_PITCH_BIAS,
   LEARN_VERSION,
   CivicGasLearner,
   gas_lookup_accel,
+)
+from opendbc.car.honda.crv_gas_learner import (
+  CRV_LEARN_VERSION,
+  CRV_PITCH_BIAS,
+  CrvGasLearner,
 )
 from opendbc.car.honda.values import CAR, HondaFlags
 
@@ -160,14 +164,16 @@ class BoschLongitudinal:
     self.gas = 0.0
     self.bosch_braking = False
     self.bosch_last_gas = 0.0
-    # Civic Bosch and CR-V 5G run the lagged/filtered gas learner; every other car keeps the shared learner below.
+    # Civic Bosch and CR-V 5G run dedicated lagged/filtered gas learners; every other car keeps the shared learner below.
+    self.civic_learner = None
+    self.crv_learner = None
+    self.learner_version = None
     if cp.carFingerprint == CAR.HONDA_CIVIC_BOSCH:
       self.civic_learner = CivicGasLearner()
+      self.learner_version = LEARN_VERSION
     elif cp.carFingerprint == CAR.HONDA_CRV_5G:
-      self.civic_learner = CivicGasLearner(pitch_bias=CRV_PITCH_BIAS)
-    else:
-      self.civic_learner = None
-    self.learner_version = LEARN_VERSION if self.civic_learner is not None else None
+      self.crv_learner = CrvGasLearner()
+      self.learner_version = CRV_LEARN_VERSION
     # Bosch-A harness cars only (owner 2026-10-24). The brake_onset.py fit and the edge numbers are from the Civic;
     # on the CR-V 5G they are static only. update() runs every other control frame.
     bosch_a = bosch_a_harness(cp)
@@ -177,6 +183,11 @@ class BoschLongitudinal:
     self.set_factors(1.0, 1.0)
 
   def set_factors(self, gas, wind):
+    if self.crv_learner is not None:
+      self.crv_learner.load(gas, wind)
+      self.bosch_gas_factor = self.crv_learner.raw_gasfactor
+      self.bosch_wind_factor = self.crv_learner.raw_windfactor
+      return
     if self.civic_learner is not None:
       self.civic_learner.load(gas, wind)
       self.bosch_gas_factor = self.civic_learner.raw_gasfactor
@@ -211,6 +222,8 @@ class BoschLongitudinal:
                     not CS.out.gasPressed and not CS.out.brakePressed),
         stopping=lcs == LongCtrlState.stopping)
       self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+    if self.crv_learner is not None:
+      return self._update_crv(CC, CS, hill_brake, wind_brake_mps2)
     if self.civic_learner is not None:
       return self._update_civic(CC, CS, hill_brake, wind_brake_mps2, min_gas)
     gas_pedal_force = self.accel + hill_brake
@@ -249,8 +262,34 @@ class BoschLongitudinal:
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = actuators.longControlState == LongCtrlState.stopping
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
-    if (self.CP.carFingerprint == CAR.HONDA_CRV_5G and CC.longActive and not self.bosch_braking and
-        CS.out.vEgo < CRV_LAUNCH_BLEND_HI_MPS):
+    self.bosch_last_gas = self.gas
+    return self.accel, self.gas, gas_pedal_force, self.bosch_braking
+
+  def _update_crv(self, CC, CS, hill_brake, wind_brake_mps2):
+    actuators = CC.actuators
+    learner = self.crv_learner
+    eff_hill = (hill_brake - math.sin(CRV_PITCH_BIAS) * ACCELERATION_DUE_TO_GRAVITY) if self._has_orientation else hill_brake
+    gas_on_accel = next(
+      (bp for bp, v in reversed(list(zip(self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V, strict=True))) if v <= 0),
+      self.params.BOSCH_GAS_LOOKUP_BP[0],
+    )
+    gas_pedal_force = self.accel + eff_hill + wind_brake_mps2 * learner.windfactor
+    learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
+                   engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid,
+                   gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed or self.bosch_braking,
+                   v_ego=CS.out.vEgo, pitch=self.pitch,
+                   at_accel_max=gas_pedal_force >= self.params.BOSCH_ACCEL_MAX)
+    # Saved values are the learned factors; the applied ones trail them through the filter.
+    self.bosch_gas_factor = learner.raw_gasfactor
+    self.bosch_wind_factor = learner.raw_windfactor
+    # Scale total demand above the gas-on threshold so gas stays strictly monotonic in gasfactor on uphill decel
+    # and stays 0.0 whenever gas_pedal_force <= gas_on_accel (including downhill braking at high gasfactor).
+    lookup = gas_on_accel + (gas_pedal_force - gas_on_accel) * learner.gasfactor
+    self.gas = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
+    self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
+    stopping = actuators.longControlState == LongCtrlState.stopping
+    self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
+    if CC.longActive and not self.bosch_braking and CS.out.vEgo < CRV_LAUNCH_BLEND_HI_MPS:
       standstill_cap = CRV_LAUNCH_GAS_CAP + max(0.0, eff_hill) * CRV_LAUNCH_HILL_GAS_GAIN
       launch_cap = float(np.interp(CS.out.vEgo, [CRV_LAUNCH_BLEND_LO_MPS, CRV_LAUNCH_BLEND_HI_MPS],
                                    [standstill_cap, self.params.BOSCH_GAS_LOOKUP_V[-1]]))
@@ -261,44 +300,19 @@ class BoschLongitudinal:
   def _update_civic(self, CC, CS, hill_brake, wind_brake_mps2, min_gas):
     actuators = CC.actuators
     learner = self.civic_learner
-    eff_hill = hill_brake
-    if self.CP.carFingerprint == CAR.HONDA_CRV_5G:
-      eff_hill = (hill_brake - math.sin(CRV_PITCH_BIAS) * ACCELERATION_DUE_TO_GRAVITY) if self._has_orientation else hill_brake
-      gas_on_accel = next(
-        (bp for bp, v in reversed(list(zip(self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V, strict=True))) if v <= 0),
-        self.params.BOSCH_GAS_LOOKUP_BP[0],
-      )
-      gas_pedal_force = self.accel + eff_hill + wind_brake_mps2 * learner.windfactor
-      learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
-                     engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid,
-                     gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed or self.bosch_braking,
-                     v_ego=CS.out.vEgo, pitch=self.pitch,
-                     at_accel_max=gas_pedal_force >= self.params.BOSCH_ACCEL_MAX)
-      self.bosch_gas_factor = learner.raw_gasfactor
-      self.bosch_wind_factor = learner.raw_windfactor
-      # Scale total demand above the gas-on threshold so gas stays strictly monotonic in gasfactor on uphill decel
-      # and stays 0.0 whenever gas_pedal_force <= gas_on_accel (including downhill braking at high gasfactor).
-      lookup = gas_on_accel + (gas_pedal_force - gas_on_accel) * learner.gasfactor
-    else:
-      gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor
-      learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
-                     engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid,
-                     gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
-                     pitch=self.pitch, at_accel_max=gas_pedal_force >= self.params.BOSCH_ACCEL_MAX)
-      # Saved values are the learned factors; the applied ones trail them through the filter.
-      self.bosch_gas_factor = learner.raw_gasfactor
-      self.bosch_wind_factor = learner.raw_windfactor
-      lookup = gas_lookup_accel(gas_pedal_force, hill_brake, learner.gasfactor, min_gas)
+    gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor
+    learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
+                   engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid,
+                   gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
+                   pitch=self.pitch, at_accel_max=gas_pedal_force >= self.params.BOSCH_ACCEL_MAX)
+    # Saved values are the learned factors; the applied ones trail them through the filter.
+    self.bosch_gas_factor = learner.raw_gasfactor
+    self.bosch_wind_factor = learner.raw_windfactor
+    lookup = gas_lookup_accel(gas_pedal_force, hill_brake, learner.gasfactor, min_gas)
     self.gas = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = actuators.longControlState == LongCtrlState.stopping
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
-    if (self.CP.carFingerprint == CAR.HONDA_CRV_5G and CC.longActive and not self.bosch_braking and
-        CS.out.vEgo < CRV_LAUNCH_BLEND_HI_MPS):
-      standstill_cap = CRV_LAUNCH_GAS_CAP + max(0.0, eff_hill) * CRV_LAUNCH_HILL_GAS_GAIN
-      launch_cap = float(np.interp(CS.out.vEgo, [CRV_LAUNCH_BLEND_LO_MPS, CRV_LAUNCH_BLEND_HI_MPS],
-                                   [standstill_cap, self.params.BOSCH_GAS_LOOKUP_V[-1]]))
-      self.gas = min(self.gas, launch_cap)
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 

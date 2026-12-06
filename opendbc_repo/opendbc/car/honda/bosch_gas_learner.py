@@ -38,7 +38,6 @@ FACTOR_FILTER_ALPHA = LEARNER_DT / (FACTOR_FILTER_RC + LEARNER_DT)
 PITCH_DEADBAND = 0.02  # rad
 CIVIC_PITCH_BIAS = 0.013  # rad; this device mount, 18/18 ns routes
 CIVIC_HILL_GAS_GAIN = 1.1  # ns: offline fit said 1.2, shipped 1.1 after the hill sim doubled crest overshoot at 1.2
-CRV_PITCH_BIAS = 0.0095  # rad; round-trip flat-road median across CR-V 5G routes 00000054 (+0.0089) & 00000055 (+0.0102)
 CIVIC_GAS_LEARN_SPEED = 150.0  # the Civic gas pedal reacts slowly
 WIND_LEARN_SPEED = 1000.0
 

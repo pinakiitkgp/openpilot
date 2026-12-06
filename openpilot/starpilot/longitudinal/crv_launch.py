@@ -10,11 +10,12 @@ ARM_SPEED_MPS = 2.5
 EXIT_SPEED_MPS = 22.5
 EXIT_CRUISE_MARGIN_MPS = 0.8
 LAUNCH_BP_MPS = [0.0, 1.5, 5.0, 9.0, 14.0, 22.5]
-STANDARD_BP_MPS = [0.0, 1.5, 5.0, 9.0, 14.0, 25.0, 40.0]
-STANDARD_CAP_MPS2 = [1.05, 1.05, 1.00, 0.85, 0.80, 0.80, 0.60]
+STANDARD_BP_MPS = [0.0, 1.5, 5.0, 9.0, 13.5, 25.0, 40.0]
+STANDARD_CAP_MPS2 = [1.05, 1.00, 0.90, 0.78, 0.65, 0.65, 0.55]
 AGGRESSIVE_CAP_MPS2 = [1.15, 1.30, 1.30, 1.20, 1.05, 1.00]
-RAMP_JERK_STANDARD = 0.75
-RAMP_JERK_HANDOFF = 0.60
+RAMP_JERK_STANDARD = 0.65
+RAMP_JERK_CRUISE = 0.45
+RAMP_JERK_HANDOFF = RAMP_JERK_CRUISE
 RAMP_JERK_AGGRESSIVE = 0.90
 
 
@@ -85,9 +86,6 @@ class CrvSmoothLaunch:
       gap = max(0.0, v_cruise - v_ego)
       ramp_off = float(np.interp(gap, [0.0, 1.0, 3.5], [0.0, 0.45, cap]))
       cap = min(cap, ramp_off)
-    out = min(target, cap)
-    if self.launch_active:
-      out = min(out, max(0.0, prev_target) + RAMP_JERK_STANDARD * self.dt)
-    elif self.handoff_active:
-      out = min(out, max(0.0, prev_target) + RAMP_JERK_HANDOFF * self.dt)
-    return out
+    jerk = RAMP_JERK_STANDARD if self.launch_active else RAMP_JERK_CRUISE
+    ramp_cap = max(0.0, prev_target) + jerk * self.dt
+    return min(target, cap, ramp_cap)

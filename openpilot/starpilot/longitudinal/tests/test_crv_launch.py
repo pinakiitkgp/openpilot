@@ -99,7 +99,8 @@ def test_steady_cruise_holding_and_gap_feathering_never_starves_speed():
     assert shaper.step(target=0.30, prev_target=0.30, v_ego=v, v_cruise=v, personality=P.standard,
                        standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 0.30
     assert shaper.step(target=1.5, prev_target=1.5, v_ego=v, v_cruise=v, personality=P.standard,
-                       standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == pytest.approx(STANDARD_PROFILE.a_hold)
+                       standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == pytest.approx(
+      accel_envelope(v, v, 0.0, STANDARD_PROFILE))
 
   # Envelope rises monotonically as gap dv grows
   envs = [accel_envelope(12.0, 12.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 3.0, 10.0)]

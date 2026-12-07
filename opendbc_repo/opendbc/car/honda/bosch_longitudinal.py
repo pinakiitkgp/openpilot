@@ -47,7 +47,8 @@ BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
-CRV_LAUNCH_GAS_CAP = 480.0          # empirical CR-V 5G brake-hold breakaway (route 00000049 seg 6 broke at ~441-466)
+CRV_LAUNCH_GAS_RAMP_S = 0.25        # faster CR-V 5G brake-release gas ramp from standstill
+CRV_LAUNCH_GAS_CAP = 540.0          # empirical CR-V 5G brake-hold breakaway (route 00000049 seg 6 broke at ~441-466)
 CRV_LAUNCH_HILL_GAS_GAIN = 700.0    # extra gas headroom per m/s^2 of uphill grade so steep launches never roll back
 CRV_LAUNCH_BLEND_LO_MPS = 0.2       # m/s; full standstill breakaway cap below this speed
 CRV_LAUNCH_BLEND_HI_MPS = 1.5       # m/s (~3.4 mph); cap blends cleanly out to full gas table by this speed
@@ -94,8 +95,9 @@ def update_honda_bosch_braking(braking: bool, gas_pedal_force: float, stopping: 
 
 class BoschABrakeEdge:
   """Bosch-A harness brake request with a deeper on threshold, a minimum hold and a gas ramp after release."""
-  def __init__(self, dt: float):
+  def __init__(self, dt: float, launch_gas_ramp_s: float = BOSCH_A_LAUNCH_GAS_RAMP_S):
     self.dt = dt
+    self.launch_gas_ramp_s = launch_gas_ramp_s
     self.reset()
 
   def reset(self):
@@ -125,7 +127,7 @@ class BoschABrakeEdge:
     else:
       if was_braking:
         self.release_s = 0.0
-        self.ramp_s = BOSCH_A_LAUNCH_GAS_RAMP_S if was_stopping else BOSCH_A_RELEASE_GAS_RAMP_S
+        self.ramp_s = self.launch_gas_ramp_s if was_stopping else BOSCH_A_RELEASE_GAS_RAMP_S
       else:
         self.release_s += self.dt
     return self.braking
@@ -177,8 +179,9 @@ class BoschLongitudinal:
     # Bosch-A harness cars only (owner 2026-10-24). The brake_onset.py fit and the edge numbers are from the Civic;
     # on the CR-V 5G they are static only. update() runs every other control frame.
     bosch_a = bosch_a_harness(cp)
+    launch_ramp = CRV_LAUNCH_GAS_RAMP_S if cp.carFingerprint == CAR.HONDA_CRV_5G else BOSCH_A_LAUNCH_GAS_RAMP_S
     self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
-    self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
+    self.brake_edge = BoschABrakeEdge(2 * DT_CTRL, launch_gas_ramp_s=launch_ramp) if bosch_a else None
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
     self.set_factors(1.0, 1.0)
 

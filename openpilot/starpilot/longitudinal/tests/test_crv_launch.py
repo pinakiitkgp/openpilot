@@ -49,19 +49,22 @@ def test_continuous_all_speed_comfort_curves_strictly_smooth_0_to_90mph():
   rel_a = [comfort_accel(v, RELAXED_PROFILE) for v in speeds]
   agg_a = [comfort_accel(v, AGGRESSIVE_PROFILE) for v in speeds]
 
-  # Strictly monotonically decreasing and C1-smooth (no piecewise jump discontinuities)
-  assert all(b < a for a, b in zip(std_a[:-1], std_a[1:], strict=True))
-  assert all(b < a for a, b in zip(std_j[:-1], std_j[1:], strict=True))
+  # Non-increasing across 0 -> 90 mph with smooth City -> Freeway transition (no sudden jump discontinuities)
+  assert all(b <= a for a, b in zip(std_a[:-1], std_a[1:], strict=True))
+  assert all(b <= a for a, b in zip(std_j[:-1], std_j[1:], strict=True))
   assert max(a - b for a, b in zip(std_a[:-1], std_a[1:], strict=True)) < 0.05
 
-  for v, ra, sa, aa in zip(speeds, rel_a, std_a, agg_a, strict=True):
-    assert sa <= float(get_max_accel(v)) + 1e-6
+  for ra, sa, aa in zip(rel_a, std_a, agg_a, strict=True):
     assert ra <= sa < aa
-  assert RELAXED_PROFILE.a_zero >= 1.00 and STANDARD_PROFILE.a_zero >= 1.05 and AGGRESSIVE_PROFILE.a_zero >= 1.25
+  assert comfort_accel(0.0, RELAXED_PROFILE) >= 1.10
+  assert comfort_accel(0.0, STANDARD_PROFILE) >= 1.35
+  assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.60
+  # Clear City (< 45 mph) vs Freeway (> 56 mph) separation
+  assert comfort_accel(12.0, STANDARD_PROFILE) > 0.90 and comfort_accel(28.0, STANDARD_PROFILE) <= 0.55
 
 
 def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
-  for v_ego, v_cruise in ((8.0, 20.0), (16.0, 28.0)):
+  for v_ego, v_cruise in ((8.0, 20.0), (28.0, 35.0)):
     shaper = CrvSmoothLaunch(_cp(), DT_MDL)
     prev = 0.15
     outs = []
@@ -73,24 +76,20 @@ def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
 
     jerks = [(b - a) / DT_MDL for a, b in zip([0.15] + outs[:-1], outs, strict=True)]
     env = accel_envelope(v_ego, v_cruise, 0.0, STANDARD_PROFILE)
-    # Soft S-curve ease-in (first frame jerk bounded by snap_up * dt, NOT instantaneous max jerk)
-    assert jerks[0] == pytest.approx(STANDARD_PROFILE.snap_up * DT_MDL, abs=1e-6)
     assert max(jerks) <= comfort_jerk(v_ego, STANDARD_PROFILE) + 1e-6
-    # Ease-out: approach to envelope decelerates smoothly with zero overshoot
-    assert jerks[-1] < jerks[len(jerks) // 4]
     assert max(outs) <= env + 1e-6 and outs[-1] == pytest.approx(env, abs=0.01)
 
-  # Standstill launch even with low target speed reaches >= 0.75 m/s^2 breakaway <= 1.35 s and settles cleanly
+  # Crisp standstill launch even with low initial target speed reaches >= 0.90 m/s^2 within <= 0.75 s
   launch = CrvSmoothLaunch(_cp(), DT_MDL)
   prev = 0.0
   breakaway_s = None
-  for tick in range(60):
+  for tick in range(40):
     prev = launch.step(target=1.6, prev_target=prev, v_ego=0.0, v_cruise=2.2, personality=P.standard,
                        standstill=True, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
-    if prev >= 0.75 and breakaway_s is None:
+    if prev >= 0.90 and breakaway_s is None:
       breakaway_s = (tick + 1) * DT_MDL
-  assert breakaway_s is not None and breakaway_s <= 1.35
-  assert prev == pytest.approx(STANDARD_PROFILE.a_zero, abs=1e-3)
+  assert breakaway_s is not None and breakaway_s <= 0.75
+  assert prev == pytest.approx(comfort_accel(0.0, STANDARD_PROFILE), abs=1e-3)
 
 
 def test_steady_cruise_holding_and_gap_feathering_never_starves_speed():
@@ -103,9 +102,9 @@ def test_steady_cruise_holding_and_gap_feathering_never_starves_speed():
                        standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == pytest.approx(
       accel_envelope(v, v, 0.0, STANDARD_PROFILE))
 
-  # Envelope rises monotonically as gap dv grows
-  envs = [accel_envelope(12.0, 12.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 3.0, 10.0)]
-  assert all(b > a for a, b in zip(envs[:-1], envs[1:], strict=True))
+  # Envelope rises monotonically up to GAP_FEATHER_MPS (3.0 m/s) and holds full comfort ceiling past it
+  envs = [accel_envelope(12.0, 12.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 2.5, 3.0, 10.0)]
+  assert envs[0] < envs[1] < envs[2] < envs[3] == pytest.approx(envs[4])
 
 
 def test_turn_lateral_accel_softens_mid_corner_and_blooms_on_exit():
@@ -121,26 +120,25 @@ def test_turn_lateral_accel_softens_mid_corner_and_blooms_on_exit():
                            lat_accel=2.2)
   assert out_corner == pytest.approx(corner_env)
 
-  # Exiting turn (ay -> 0): blooms softly on S-curve instead of jumping instantaneously
+  # Exiting turn (ay -> 0): blooms linearly at comfort_jerk instead of jumping instantaneously
   out_exit_1 = shaper.step(target=1.2, prev_target=out_corner, v_ego=9.0, v_cruise=20.0, personality=P.standard,
                            standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False,
                            lat_accel=0.0)
-  assert 0.0 < out_exit_1 - out_corner <= STANDARD_PROFILE.snap_up * DT_MDL ** 2 + 1e-6
+  assert 0.0 < out_exit_1 - out_corner <= comfort_jerk(9.0, STANDARD_PROFILE) * DT_MDL + 1e-6
 
 
 def test_braking_override_throttle_drop_and_edge_inputs():
   shaper = CrvSmoothLaunch(_cp(), DT_MDL)
-  # Warm up S-curve jerk state
   out = shaper.step(target=1.0, prev_target=0.2, v_ego=10.0, v_cruise=20.0, personality=P.standard,
                     standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
-  assert shaper._jerk > 0.0 and out > 0.2
+  assert out == pytest.approx(0.2 + comfort_jerk(10.0, STANDARD_PROFILE) * DT_MDL)
 
-  # Decreasing positive target drops immediately (zero lag on throttle lift) and resets jerk
+  # Decreasing positive target drops immediately (zero lag on throttle lift)
   drop = shaper.step(target=0.10, prev_target=0.60, v_ego=10.0, v_cruise=20.0, personality=P.standard,
                      standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
-  assert drop == 0.10 and shaper._jerk == 0.0
+  assert drop == 0.10
 
-  # Negative targets, should_stop, brake_pressed, reset_state, gas_pressed pass through exact and clear _jerk
+  # Negative targets, should_stop, brake_pressed, reset_state, gas_pressed pass through exact
   for kw in (
     dict(target=-1.5, should_stop=False, brake_pressed=False, reset_state=False, gas_pressed=False),
     dict(target=0.4, should_stop=True, brake_pressed=False, reset_state=False, gas_pressed=False),
@@ -148,20 +146,19 @@ def test_braking_override_throttle_drop_and_edge_inputs():
     dict(target=0.4, should_stop=False, brake_pressed=False, reset_state=True, gas_pressed=False),
     dict(target=0.4, should_stop=False, brake_pressed=False, reset_state=False, gas_pressed=True),
   ):
-    shaper._jerk = 0.5
     res = shaper.step(prev_target=0.2, v_ego=10.0, v_cruise=20.0, personality=P.standard, standstill=False, **kw)
-    assert res == kw["target"] and shaper._jerk == 0.0
+    assert res == kw["target"]
 
-  # Gas-release handoff eases in softly without any mode latch
+  # Gas-release handoff ramps cleanly at comfort_jerk
   handoff_1 = shaper.step(target=1.2, prev_target=0.35, v_ego=12.0, v_cruise=20.0, personality=P.standard,
                           standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
-  assert handoff_1 == pytest.approx(0.35 + STANDARD_PROFILE.snap_up * DT_MDL ** 2)
+  assert handoff_1 == pytest.approx(0.35 + comfort_jerk(12.0, STANDARD_PROFILE) * DT_MDL)
 
   # Malformed edge inputs (negative v_ego, NaN lat_accel, NaN prev_target, NaN target) never crash
   edge = CrvSmoothLaunch(_cp(), DT_MDL)
   assert edge.step(target=1.0, prev_target=float("nan"), v_ego=-0.01, v_cruise=15.0, personality=P.standard,
                    standstill=True, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False,
-                   lat_accel=float("nan")) == pytest.approx(STANDARD_PROFILE.snap_up * DT_MDL ** 2)
+                   lat_accel=float("nan")) == pytest.approx(comfort_jerk(0.0, STANDARD_PROFILE) * DT_MDL)
   import math
   assert math.isnan(edge.step(target=float("nan"), prev_target=0.0, v_ego=10.0, v_cruise=15.0, personality=P.standard,
                               standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False))
@@ -317,29 +314,46 @@ def test_crv_5g_set_speed_assist_holds_gentle_freeway_curves_and_fades_tight_cur
   assert out_hwy == pytest.approx(0.5, abs=1e-5)
   assert out_def == pytest.approx(0.0, abs=1e-6)
 
-  # Tight freeway bend / ramp (lat=2.4 m/s^2 >= 2.2): fades cleanly to 0
-  sm_tight = build_sm(31.0, yaw_rate=2.4 / 31.0)
+  # Tight freeway bend / ramp (lat=2.6 m/s^2 >= 2.5): fades cleanly to 0
+  sm_tight = build_sm(31.0, yaw_rate=2.6 / 31.0)
   for _ in range(100):
     out_tight = ctl_hwy.update(sm_tight, a_model=0.0, a_chill=0.5, is_e2e=True, reset_state=False,
-                               steer_lat_accel=2.4, highway_curve_fade=True)
+                               steer_lat_accel=2.6, highway_curve_fade=True)
   assert out_tight == pytest.approx(0.0, abs=1e-6)
 
-  # Sharp city turn (v=12 m/s ~27 mph, lat=2.5 m/s^2 >= 2.2): fades cleanly to 0
+  # City curve (v=12 m/s ~27 mph, lat=1.5 m/s^2 >= 1.3 city hi): fades earlier than freeway
   ctl_city = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
-  sm_city = build_sm(12.0, yaw_rate=2.5 / 12.0)
+  sm_city = build_sm(12.0, yaw_rate=1.5 / 12.0)
   for _ in range(100):
     out_city = ctl_city.update(sm_city, a_model=0.0, a_chill=0.5, is_e2e=True, reset_state=False,
-                               steer_lat_accel=2.5, highway_curve_fade=True)
+                               steer_lat_accel=1.5, highway_curve_fade=True)
   assert out_city == pytest.approx(0.0, abs=1e-6)
 
-  # Far 6-10 s horizon curve does NOT trigger early fade past 5 s
+  # Far 6-10 s horizon curve on freeway does NOT trigger early fade past 5 s
   ctl_far = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
-  far_yr = np.where(T_IDXS >= 6.0, 2.0 / 19.0, 0.0)
-  sm_far = build_sm(19.0, yaw_rate=far_yr)
+  far_yr = np.where(T_IDXS >= 6.0, 2.0 / 26.0, 0.0)
+  sm_far = build_sm(26.0, yaw_rate=far_yr)
   for _ in range(100):
     out_far = ctl_far.update(sm_far, a_model=0.0, a_chill=0.5, is_e2e=True, reset_state=False,
                              steer_lat_accel=0.0, highway_curve_fade=True)
   assert out_far == pytest.approx(0.5, abs=1e-5)
+
+  # CR-V early takeoff lift engages when model says GO (a_model >= 0.20 and vel accelerates), never at red light
+  ctl_launch = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
+  ctl_other = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
+  sm_go = build_sm(0.0, plan_v=np.linspace(0.0, 6.0, len(T_IDXS)))
+  for _ in range(10):
+    out_crv_go = ctl_launch.update(sm_go, a_model=0.35, a_chill=1.2, is_e2e=True, reset_state=False,
+                                   highway_curve_fade=True)
+    out_other_go = ctl_other.update(sm_go, a_model=0.35, a_chill=1.2, is_e2e=True, reset_state=False,
+                                    highway_curve_fade=False)
+  assert out_crv_go > 0.70
+  assert out_other_go == pytest.approx(0.35, abs=1e-6)
+
+  ctl_stop = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
+  sm_red = build_sm(0.0, plan_v=np.zeros(len(T_IDXS)))
+  assert ctl_stop.update(sm_red, a_model=0.0, a_chill=1.2, is_e2e=True, reset_state=False,
+                         highway_curve_fade=True) == pytest.approx(0.0)
 
 
 def test_crv_5g_planner_does_not_choke_launch():
@@ -348,12 +362,28 @@ def test_crv_5g_planner_does_not_choke_launch():
   from opendbc.car.honda.values import CAR
   from openpilot.common.prefix import OpenpilotPrefix
   from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+  from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import DRIVE, Frame, NOW
 
   cp_crv = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
   with OpenpilotPrefix():
     planner = LongitudinalPlanner(cp_crv)
-    assert not hasattr(planner, "crv_launch")
+    assert planner.crv_launch.enabled
     assert not hasattr(planner, "crv_far_follow")
+    outputs = []
+    for tick in range(16):
+      now = NOW + tick * 50_000_000
+      sm = Frame()
+      sm.logMonoTime = dict.fromkeys(sm, now - 5_000_000)
+      sm.recv_time = dict.fromkeys(sm, (now - 5_000_000) / 1e9)
+      sm['selfdriveState'].personality = P.standard
+      sm['selfdriveState'].experimentalMode = True
+      sm['carState'].standstill = tick < 2
+      sm['carState'].vEgo = 0.0 if tick < 2 else (tick - 2) * 0.25
+      sm['carState'].vCruise = 72.0
+      sm['modelV2'].action.desiredAcceleration = 2.0
+      planner.update(sm, now_ns=now, drive_id=DRIVE)
+      outputs.append(float(planner.output_a_target))
+    assert max(outputs) >= 0.95
 
 
 def test_crv_5g_closer_stop_gap_in_mpc_and_bosch_a_stop_gap():

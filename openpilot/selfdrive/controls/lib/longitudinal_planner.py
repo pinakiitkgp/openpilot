@@ -46,6 +46,7 @@ from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApp
 from openpilot.starpilot.longitudinal import human_acceleration, human_following
 from openpilot.starpilot.longitudinal.crv_follow_distance import (CRV_CLUSTER_CENTERING_MPH, CRV_STOP_DISTANCE_REDUCTION_M,
                                                                  CrvFollowDistance)
+from openpilot.starpilot.longitudinal.crv_launch import CrvSmoothLaunch
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import HondaBoschALongEnhancement
 from openpilot.starpilot.longitudinal.bosch_a_release import BoschARelease
 from openpilot.starpilot.longitudinal.bosch_a_turnoff import raw_track_y
@@ -133,6 +134,7 @@ class LongitudinalPlanner:
     self.allow_throttle = True
     # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13: later braking without it)
     self.crv_follow_distance = CrvFollowDistance(CP)
+    self.crv_launch = CrvSmoothLaunch(CP, dt)
     self.accel_boost = AccelBoost(lead_gate=vehicle_supported(CP))
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
@@ -585,6 +587,13 @@ class LongitudinalPlanner:
       output_a_target, self.output_should_stop = self.ford_stop_approach.sample(
         sm, now_ns=sample_now_ns, drive_id=drive_id, target=float(output_a_target),
         stopping=self.output_should_stop, accel_min=ACCEL_MIN, active=profile_eligible and not reset_state)
+    lat_accel = v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD / max(self.CP.steerRatio * self.CP.wheelbase, 1e-3)
+    output_a_target = self.crv_launch.step(
+      target=float(output_a_target), prev_target=float(a_prev), v_ego=float(v_ego), v_cruise=float(v_cruise),
+      personality=sm['selfdriveState'].personality, standstill=bool(sm['carState'].standstill),
+      should_stop=bool(self.output_should_stop), reset_state=bool(reset_state),
+      gas_pressed=bool(sm['carState'].gasPressed), brake_pressed=bool(sm['carState'].brakePressed),
+      lat_accel=lat_accel)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0

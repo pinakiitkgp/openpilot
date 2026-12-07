@@ -83,9 +83,18 @@ GAIN_BP = [-0.3, -0.1]  # m/s^2
 # No lift where the road ahead bends harder than this at the current speed.
 FADE_LAT_BP = [0.6, 1.0]  # m/s^2
 HORIZON = 10.0  # s
-# Simple CR-V 5G curve fade: holds gentle freeway bends up to 1.5 m/s^2 over 5 s, fades cleanly by 2.2 m/s^2.
-CRV_CURVE_FADE_LAT_BP = [1.5, 2.2]  # m/s^2
-CRV_CURVE_FADE_HORIZON = 5.0        # s
+# CR-V 5G City (<= 45 mph) vs. Freeway (>= 56 mph) curve fade and low-speed launch lift.
+CRV_CURVE_SPEED_BP = [20.0, 25.0]  # m/s (~45-56 mph, centered on 50 mph)
+CRV_CURVE_FADE_LAT_LO = [0.8, 1.8]  # m/s^2
+CRV_CURVE_FADE_LAT_HI = [1.3, 2.5]  # m/s^2
+CRV_CITY_CURVE_HORIZON = 6.0  # s
+CRV_HWY_CURVE_HORIZON = 5.0   # s
+
+CRV_LAUNCH_MODEL_ACCEL = 0.20   # m/s^2 (model must clearly be accelerating; never overrides stops/noise)
+CRV_LAUNCH_PLAN_DELTA = 1.5     # m/s (model trajectory must plan to speed up by >= 3.4 mph)
+CRV_LAUNCH_FULL_SPEED = 2.5     # m/s (~5.6 mph)
+CRV_LAUNCH_START_GAIN = 0.55    # start lifting right off standstill once model says GO
+CRV_LAUNCH_REENGAGE_JERK = 1.0  # m/s^3 below 15 mph (6.7 m/s), blending back to self.reengage_jerk by 15.0 m/s
 # The planned slowdown, read through GAIN_BP as its mean over HORIZON: the plan ending 1-3 m/s under
 # the current speed (its far end flickers by about 1 m/s on a straight road), or a lead closing this
 # fast. A lead counts in full under 15 s to contact and not at all past 25 s.
@@ -117,7 +126,8 @@ LEAD_GATE_FADE_IN_S = 2.0
 
 T_IDXS = np.asarray(ModelConstants.T_IDXS)
 HORIZON_MASK = T_IDXS <= HORIZON
-CRV_CURVE_FADE_MASK = T_IDXS <= CRV_CURVE_FADE_HORIZON
+CRV_CITY_CURVE_MASK = T_IDXS <= CRV_CITY_CURVE_HORIZON
+CRV_HWY_CURVE_MASK = T_IDXS <= CRV_HWY_CURVE_HORIZON
 
 
 def planned_slowdown(v_ego: float, plan_v: np.ndarray, lead) -> float:
@@ -210,9 +220,15 @@ class SetSpeedAssistController:
     # the road's geometry at the current speed, not the plan's speeds, which flicker. The path
     # reads a sustained bend 10-20% low, so the measured one counts too
     if highway_curve_fade:
-      kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[CRV_CURVE_FADE_MASK]))
+      w_hwy = float(np.interp(v_ego, CRV_CURVE_SPEED_BP, [0., 1.]))
+      lat_lo = float(np.interp(v_ego, CRV_CURVE_SPEED_BP, CRV_CURVE_FADE_LAT_LO))
+      lat_hi = float(np.interp(v_ego, CRV_CURVE_SPEED_BP, CRV_CURVE_FADE_LAT_HI))
+      kappa_arr = np.abs(yaw_rate) / np.maximum(vel, 1.)
+      kappa_city = float(np.max(kappa_arr[CRV_CITY_CURVE_MASK]))
+      kappa_hwy = float(np.max(kappa_arr[CRV_HWY_CURVE_MASK]))
+      kappa_ahead = (1. - w_hwy) * kappa_city + w_hwy * kappa_hwy
       lat_ahead = max(abs(steer_lat_accel), kappa_ahead * v_ego ** 2)
-      fade = float(np.interp(lat_ahead, CRV_CURVE_FADE_LAT_BP, [1., 0.]))
+      fade = float(np.interp(lat_ahead, [lat_lo, lat_hi], [1., 0.]))
     else:
       kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[HORIZON_MASK]))
       lat_ahead = max(abs(steer_lat_accel), kappa_ahead * v_ego ** 2)
@@ -221,9 +237,16 @@ class SetSpeedAssistController:
     self.floor = a_chill
     # the model's decision, now and over its plan: a gentle coast toward a stop still lets go
     self.plan_fade = float(np.interp(-planned_slowdown(v_ego, vel, sm['radarState'].leadOne) / HORIZON, GAIN_BP, [0., 1.]))
-    # stop-and-go stays the model's: the gain fades in above walking pace
-    self.gain = (min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) *
-                 float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.])))
+    # stop-and-go stays the model's: the gain fades in above walking pace (unless CR-V launch clearly says GO)
+    launch_go = (highway_curve_fade and a_model >= CRV_LAUNCH_MODEL_ACCEL and self.plan_fade > 0.5 and
+                 float(np.max(vel[HORIZON_MASK])) >= v_ego + CRV_LAUNCH_PLAN_DELTA)
+    if launch_go:
+      speed_gain = float(np.interp(v_ego, [0., CRV_LAUNCH_FULL_SPEED], [CRV_LAUNCH_START_GAIN, 1.]))
+      reengage_jerk = float(np.interp(v_ego, [6.7, 15.0], [CRV_LAUNCH_REENGAGE_JERK, self.reengage_jerk]))
+    else:
+      speed_gain = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
+      reengage_jerk = self.reengage_jerk
+    self.gain = min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) * speed_gain
     gap = max(0., self.floor - a_model)
     fade_step = self.fade_jerk * self.dt / max(gap, MIN_GAP)
     self.fade = fade if self._fresh else float(np.clip(fade, self.fade - fade_step, self.fade + fade_step))
@@ -243,7 +266,7 @@ class SetSpeedAssistController:
     else:
       self.lead_scale = 1.
     authority = self.gain * self.fade * self.lead_scale if self.inhibit == Inhibit.none else 0.
-    self.authority = min(authority, self.authority + self.reengage_jerk * self.dt / max(gap, MIN_GAP))
+    self.authority = min(authority, self.authority + reengage_jerk * self.dt / max(gap, MIN_GAP))
     target = self.authority * gap
     # Normally the lift eases off at LIFT_FALL. When the model starts to brake the gain drops, and
     # the lift may drop with it in one frame, so at gain 0 the model's braking is not delayed.

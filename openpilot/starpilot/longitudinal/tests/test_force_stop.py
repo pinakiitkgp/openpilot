@@ -2,7 +2,7 @@ from dataclasses import replace
 import math
 import unittest
 
-from openpilot.starpilot.longitudinal.force_stop import ForceStop, StopFrame, vehicle_tune
+from openpilot.starpilot.longitudinal.force_stop import ForceStop, StopFrame, StopTune, vehicle_tune
 
 
 BASE = 100_000_000_000
@@ -706,30 +706,28 @@ class Ioniq5PreviewTests(unittest.TestCase):
     stopped_plan = crv_owner.step(frame(31, speed_mps=0.5, horizon_m=10.), crv_tune)
     self.assertTrue(stopped_plan.should_stop)
 
-  def test_crv_5g_ignores_far_precommit_approach_above_activation_horizon(self):
+  def test_crv_5g_starts_early_precommit_approach_for_high_speed_stops(self):
     crv_tune = vehicle_tune('HONDA_CRV_5G')
-    other_tune = vehicle_tune('OTHER')
-    self.assertTrue(crv_tune.approach_requires_active)
-    self.assertFalse(other_tune.approach_requires_active)
+    gated_tune = StopTune(should_stop_max_speed_mps=0.6, approach_requires_active=True)
+    self.assertFalse(crv_tune.approach_requires_active)
 
     crv_owner = ForceStop()
-    other_owner = ForceStop()
+    gated_owner = ForceStop()
     for tick in range(20):
-      crv_plan = crv_owner.step(frame(tick, speed_mps=19.5, horizon_m=155.0, light=True), crv_tune)
-      other_plan = other_owner.step(frame(tick, speed_mps=19.5, horizon_m=155.0, light=True), other_tune)
-      self.assertFalse(crv_plan.forcing)
-      self.assertIsNone(crv_plan.speed_ceiling_mps)
-      self.assertIsNone(crv_plan.obstacle_m)
-      self.assertEqual(crv_plan.approach_distance_m, 0.0)
-      self.assertIsNotNone(other_plan.speed_ceiling_mps)
-      self.assertEqual(other_plan.approach_distance_m, 155.0)
+      crv_plan = crv_owner.step(frame(tick, speed_mps=24.5, horizon_m=155.0, sign=True), crv_tune)
+      gated_plan = gated_owner.step(frame(tick, speed_mps=24.5, horizon_m=155.0, sign=True), gated_tune)
+      self.assertIsNotNone(crv_plan.speed_ceiling_mps)
+      self.assertEqual(crv_plan.approach_distance_m, 155.0)
+      self.assertFalse(gated_plan.forcing)
+      self.assertIsNone(gated_plan.speed_ceiling_mps)
+      self.assertEqual(gated_plan.approach_distance_m, 0.0)
 
     for tick in range(20, 35):
-      crv_plan = crv_owner.step(frame(tick, speed_mps=15.0, horizon_m=80.0, light=True), crv_tune)
+      gated_plan = gated_owner.step(frame(tick, speed_mps=15.0, horizon_m=80.0, sign=True), gated_tune)
       if tick == 20:
-        self.assertFalse(crv_plan.forcing)
-        self.assertEqual(crv_plan.approach_distance_m, 80.0)
-        self.assertIsNotNone(crv_plan.speed_ceiling_mps)
-        self.assertIsNotNone(crv_plan.obstacle_m)
-    self.assertTrue(crv_plan.forcing)
-    self.assertIsNotNone(crv_plan.speed_ceiling_mps)
+        self.assertFalse(gated_plan.forcing)
+        self.assertEqual(gated_plan.approach_distance_m, 80.0)
+        self.assertIsNotNone(gated_plan.speed_ceiling_mps)
+        self.assertIsNotNone(gated_plan.obstacle_m)
+    self.assertTrue(gated_plan.forcing)
+    self.assertIsNotNone(gated_plan.speed_ceiling_mps)

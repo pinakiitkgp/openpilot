@@ -1,43 +1,44 @@
-"""Unified continuous all-speed S-curve throttle shaper for HONDA_CRV_5G."""
+"""Clean City (< 50 mph) vs. Freeway (> 50 mph) positive throttle shaper for HONDA_CRV_5G."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
 
+import numpy as np
+
 from openpilot.cereal import log
+
+# Speed breakpoints in m/s: 0, 15, 45, 56, 78 mph (City/Freeway transition centered on 50 mph = 22.35 m/s).
+V_BP = (0.0, 6.7, 20.0, 25.0, 35.0)
+TURN_LAT_BP = (1.0, 2.5)
+TURN_ACCEL_FLOOR = 0.50
+GAP_FEATHER_MPS = 3.0
+STANDSTILL_GAP_SPEED_BP = (0.5, 2.0)
 
 
 @dataclass(frozen=True)
 class _Profile:
-  a_zero: float
-  a_floor: float
+  a_vals: tuple[float, ...]
+  j_vals: tuple[float, ...]
   a_hold: float
-  v_scale: float
-  j_zero: float
-  j_floor: float
-  v_j_scale: float
-  snap_up: float
-  snap_dn: float
 
 
 RELAXED_PROFILE = _Profile(
-  a_zero=1.00, a_floor=0.40, a_hold=0.30, v_scale=5.5,
-  j_zero=0.62, j_floor=0.30, v_j_scale=5.0, snap_up=1.6, snap_dn=1.4,
+  a_vals=(1.10, 0.95, 0.70, 0.45, 0.38),
+  j_vals=(1.10, 0.72, 0.55, 0.35, 0.30),
+  a_hold=0.30,
 )
 STANDARD_PROFILE = _Profile(
-  a_zero=1.05, a_floor=0.46, a_hold=0.35, v_scale=6.0,
-  j_zero=0.72, j_floor=0.35, v_j_scale=5.0, snap_up=2.0, snap_dn=1.6,
+  a_vals=(1.35, 1.15, 0.85, 0.55, 0.45),
+  j_vals=(1.35, 0.90, 0.70, 0.42, 0.35),
+  a_hold=0.35,
 )
 AGGRESSIVE_PROFILE = _Profile(
-  a_zero=1.30, a_floor=0.85, a_hold=0.45, v_scale=8.0,
-  j_zero=1.15, j_floor=0.65, v_j_scale=7.0, snap_up=3.2, snap_dn=2.4,
+  a_vals=(1.60, 1.40, 1.10, 0.75, 0.65),
+  j_vals=(1.60, 1.15, 0.90, 0.60, 0.50),
+  a_hold=0.45,
 )
-
-GAP_KNEE_MPS = 3.0
-STANDSTILL_GAP_BLEND_MPS = 0.5
-TURN_LAT_COMFORT_MPS2 = 1.6
-TURN_ACCEL_FLOOR = 0.45
 
 
 def eligible(cp) -> bool:
@@ -47,7 +48,7 @@ def eligible(cp) -> bool:
 
 
 def select_profile(personality) -> _Profile:
-  """Map LongitudinalPersonality cleanly to one continuous physics profile."""
+  """Map LongitudinalPersonality cleanly to a City/Freeway table profile."""
   if personality == log.LongitudinalPersonality.relaxed:
     return RELAXED_PROFILE
   if personality == log.LongitudinalPersonality.aggressive:
@@ -56,51 +57,44 @@ def select_profile(personality) -> _Profile:
 
 
 def comfort_accel(v_ego: float, profile: _Profile) -> float:
-  """Single C-infinity speed comfort ceiling from 0 to 90+ mph (no piecewise seams)."""
-  v = max(0.0, float(v_ego))
-  return profile.a_floor + (profile.a_zero - profile.a_floor) / (1.0 + v / profile.v_scale)
+  """Piecewise-linear positive acceleration ceiling by speed."""
+  return float(np.interp(max(0.0, float(v_ego)), V_BP, profile.a_vals))
 
 
 def comfort_jerk(v_ego: float, profile: _Profile) -> float:
-  """Single C-infinity upward jerk ceiling from 0 to 90+ mph."""
-  v = max(0.0, float(v_ego))
-  return profile.j_floor + (profile.j_zero - profile.j_floor) / (1.0 + v / profile.v_j_scale)
+  """Piecewise-linear positive jerk ceiling by speed."""
+  return float(np.interp(max(0.0, float(v_ego)), V_BP, profile.j_vals))
 
 
 def turn_scale(lat_accel: float) -> float:
-  """Smoothly soften throttle demand during cornering and bloom out as steering unwinds."""
+  """Soften positive throttle ceiling during sharper turns."""
   ay = abs(float(lat_accel)) if math.isfinite(lat_accel) else 0.0
-  return TURN_ACCEL_FLOOR + (1.0 - TURN_ACCEL_FLOOR) / (1.0 + (ay / TURN_LAT_COMFORT_MPS2) ** 2)
+  return float(np.interp(ay, TURN_LAT_BP, (1.0, TURN_ACCEL_FLOOR)))
 
 
 def accel_envelope(v_ego: float, v_cruise: float, lat_accel: float, profile: _Profile) -> float:
-  """Combined continuous speed, set-speed gap, and turn comfort envelope."""
+  """Combined City/Freeway speed ceiling, cruise-gap feathering, and turn comfort envelope."""
   v = max(0.0, float(v_ego))
   vc = max(0.0, float(v_cruise))
   a_base = comfort_accel(v, profile)
   dv = max(0.0, vc - v)
-  # Standstill keeps full breakaway headroom even at low target speeds; moving speeds feather gently into v_cruise.
-  w_gap = v / (v + STANDSTILL_GAP_BLEND_MPS)
-  a_gap = profile.a_hold + max(0.0, a_base - profile.a_hold) * math.tanh(dv / GAP_KNEE_MPS)
-  a_speed = (1.0 - w_gap) * a_base + w_gap * a_gap
-  return a_speed * turn_scale(lat_accel)
+  w_gap = float(np.interp(v, STANDSTILL_GAP_SPEED_BP, (0.0, 1.0)))
+  a_gap = float(np.interp(dv, (0.0, GAP_FEATHER_MPS), (profile.a_hold, a_base)))
+  return ((1.0 - w_gap) * a_base + w_gap * a_gap) * turn_scale(lat_accel)
 
 
 class CrvSmoothLaunch:
-  """Unified continuous S-curve positive throttle shaper for HONDA_CRV_5G; never alters braking or throttle cuts."""
+  """Simple 1st-order City/Freeway positive throttle shaper for HONDA_CRV_5G; never alters braking or throttle cuts."""
 
   def __init__(self, cp, dt: float):
     self.enabled = eligible(cp)
     self.dt = float(dt)
-    self._jerk = 0.0
 
   def step(self, *, target: float, prev_target: float, v_ego: float, v_cruise: float,
            personality, standstill: bool, should_stop: bool, reset_state: bool,
            gas_pressed: bool, brake_pressed: bool, lat_accel: float = 0.0) -> float:
-    if not self.enabled or not math.isfinite(target):
-      return target
-    if reset_state or gas_pressed or should_stop or brake_pressed or target <= 0.0:
-      self._jerk = 0.0
+    if (not self.enabled or not math.isfinite(target) or reset_state or gas_pressed or
+        should_stop or brake_pressed or target <= 0.0):
       return target
 
     v = max(0.0, float(v_ego)) if math.isfinite(v_ego) else 0.0
@@ -111,15 +105,5 @@ class CrvSmoothLaunch:
 
     a_des = min(float(target), accel_envelope(v, vc, ay, profile))
     if a_des <= a_prev:
-      self._jerk = 0.0
       return a_des
-
-    # Critically damped 2nd-order S-curve: snap-bounded ease-in and square-root ease-out into a_des.
-    err = a_des - a_prev
-    j_max = comfort_jerk(v, profile)
-    j_brake = math.sqrt(2.0 * profile.snap_dn * err)
-    j_des = min(j_max, j_brake)
-    j_next = max(0.0, min(j_des, self._jerk + profile.snap_up * self.dt))
-    a_next = min(a_des, a_prev + j_next * self.dt)
-    self._jerk = j_next if a_next < a_des else 0.0
-    return a_next
+    return min(a_des, a_prev + comfort_jerk(v, profile) * self.dt)

@@ -18,17 +18,17 @@ def owner(identity=CAR.HONDA_CIVIC_BOSCH):
   return BoschLongitudinal(cp, CarControllerParams(cp))
 
 
-def inputs(speed=20.0, measured=0.0, active=True, state="pid", gas=False, brake=False):
+def inputs(speed=20.0, measured=0.0, active=True, state="pid", gas=False, brake=False, steer=0.0):
   cc = structs.CarControl(longActive=active)
   cc.actuators.longControlState = state
-  cs = SimpleNamespace(out=SimpleNamespace(vEgo=speed, aEgo=measured, gasPressed=gas, brakePressed=brake))
+  cs = SimpleNamespace(out=SimpleNamespace(vEgo=speed, aEgo=measured, gasPressed=gas, brakePressed=brake, steeringAngleDeg=steer))
   return cc, cs
 
 
-def drive(controller, accels, measured, pitch=FLAT, speed=20.0):
+def drive(controller, accels, measured, pitch=FLAT, speed=20.0, steer=0.0):
   controller.pitch = pitch
   for a in accels:
-    cc, cs = inputs(speed=speed, measured=measured)
+    cc, cs = inputs(speed=speed, measured=measured, steer=steer)
     controller.update(cc, cs, a)
 
 
@@ -311,3 +311,31 @@ def test_crv_5g_wheel_speed_scaling_above_6ms():
   raw_mps = 72.0 * CV.KPH_TO_MS
   assert sample_v_ego_raw(CAR.HONDA_CRV_5G, 72.0) == pytest.approx(raw_mps * 1.025, rel=1e-6)
   assert sample_v_ego_raw(CAR.HONDA_CIVIC_BOSCH, 72.0) == pytest.approx(raw_mps, rel=1e-6)
+
+
+def test_crv_learner_deadband_prevents_noise_drift_and_windfactor_is_proportional():
+  # Sub-deadband noise (+/-0.02 m/s^2 <= 0.03) moves neither factor
+  c_noise = owner(CAR.HONDA_CRV_5G)
+  c_noise.pitch = crv_gl.CRV_PITCH_BIAS
+  for i in range(120):
+    cc, cs = inputs(speed=30.0, measured=(0.03 if i % 2 == 0 else 0.07))
+    c_noise.update(cc, cs, 0.05)
+  assert c_noise.crv_learner.learning
+  assert c_noise.bosch_gas_factor == pytest.approx(1.0)
+  assert c_noise.bosch_wind_factor == pytest.approx(1.0)
+
+  # Larger positive error (+0.25) moves windfactor proportionally further than small error (+0.06)
+  c_small = owner(CAR.HONDA_CRV_5G)
+  c_large = owner(CAR.HONDA_CRV_5G)
+  drive(c_small, [0.06] * 120, measured=0.0, pitch=crv_gl.CRV_PITCH_BIAS, speed=30.0)
+  drive(c_large, [0.25] * 120, measured=0.0, pitch=crv_gl.CRV_PITCH_BIAS, speed=30.0)
+  assert c_small.bosch_wind_factor > 1.0
+  assert c_large.bosch_wind_factor > c_small.bosch_wind_factor
+
+
+def test_crv_learner_pauses_in_corners():
+  # High steering angle at 20 m/s (> 0.8 m/s^2 lateral accel) pauses learning completely
+  c = owner(CAR.HONDA_CRV_5G)
+  drive(c, [0.10] * 120, measured=0.0, pitch=crv_gl.CRV_PITCH_BIAS, speed=20.0, steer=25.0)
+  assert not c.crv_learner.learning
+  assert c.bosch_gas_factor == 1.0 and c.bosch_wind_factor == 1.0

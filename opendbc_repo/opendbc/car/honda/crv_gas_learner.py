@@ -22,6 +22,8 @@ CRV_LAG_TICKS = 30  # 0.60 s at 50 Hz
 CRV_ACCEL_RATE_THRESH = 0.25  # m/s^3 quasi-steady command gate
 CRV_PITCH_BIAS = 0.011  # rad; 5-route flat-road median across CR-V 5G routes 00000052/54/55/57/58
 CRV_PITCH_DEADBAND = 0.018  # rad
+CRV_ERROR_DEADBAND = 0.03  # m/s^2; ignore IMU/grade micro-noise below this
+CRV_LAT_ACCEL_MAX = 0.8    # m/s^2; pause learning during turns so tire scrub drag doesn't bias windfactor
 
 CRV_GAS_ACCEL_MIN = 0.25  # m/s^2; steady cruise never moves raw_gasfactor
 CRV_GAS_FORCE_MIN = 0.30  # m/s^2
@@ -33,6 +35,8 @@ CRV_GAS_SOFT_HI = 1.06
 
 CRV_WIND_MIN_SPEED = 10.0  # m/s (~22 mph)
 CRV_WIND_LEARN_SPEED = 1200.0
+CRV_WIND_ERR_CLAMP = 0.50
+CRV_WIND_LEARN_SPEED_PROP = 400.0
 CRV_WIND_HARD_LO = 0.70
 CRV_WIND_HARD_HI = 1.40
 CRV_WIND_SOFT_LO = 0.85
@@ -79,7 +83,8 @@ class CrvGasLearner:
     self._accel_deque.extend([accel_cmd] * (CRV_LAG_TICKS + 1))
 
   def update(self, accel_cmd: float, a_ego: float, gas_pedal_force: float, wind_brake_ms2: float, engaged: bool,
-             gas_pressed: bool, brake_pressed: bool, v_ego: float, pitch: float, at_accel_max: bool):
+             gas_pressed: bool, brake_pressed: bool, v_ego: float, pitch: float, at_accel_max: bool,
+             lat_accel: float = 0.0):
     self.learning = False
     if (engaged and not self._was_engaged) or gas_pressed:
       self._reset_deque(accel_cmd)
@@ -89,20 +94,23 @@ class CrvGasLearner:
     if engaged and not gas_pressed and not brake_pressed and v_ego > 0.0 and len(self._accel_deque) == CRV_LAG_TICKS + 1:
       lagged = self._accel_deque[0]
       quasi_steady = abs(self._accel_deque[-1] - lagged) / (CRV_LAG_TICKS * LEARNER_DT) < CRV_ACCEL_RATE_THRESH
-      if quasi_steady and abs(pitch - self.pitch_bias) < CRV_PITCH_DEADBAND:
+      straight = math.isfinite(lat_accel) and abs(lat_accel) <= CRV_LAT_ACCEL_MAX
+      if quasi_steady and straight and abs(pitch - self.pitch_bias) < CRV_PITCH_DEADBAND:
         self.learning = True
         gas_error = lagged - a_ego
         self.last_gas_error = float(gas_error)
-        if gas_error != 0.0 and lagged >= CRV_GAS_ACCEL_MIN and gas_pedal_force >= CRV_GAS_FORCE_MIN:
+        eff_error = 0.0 if abs(gas_error) <= CRV_ERROR_DEADBAND else math.copysign(abs(gas_error) - CRV_ERROR_DEADBAND, gas_error)
+        if eff_error != 0.0 and lagged >= CRV_GAS_ACCEL_MIN and gas_pedal_force >= CRV_GAS_FORCE_MIN:
           self.raw_gasfactor = safe_clamp_crv(
-            self.raw_gasfactor + gas_error / CRV_GAS_LEARN_SPEED * gas_pedal_force,
+            self.raw_gasfactor + eff_error / CRV_GAS_LEARN_SPEED * gas_pedal_force,
             CRV_GAS_HARD_LO,
             CRV_GAS_HARD_HI,
           )
-        if gas_error != 0.0 and v_ego >= CRV_WIND_MIN_SPEED and wind_brake_ms2 > 0.01:
-          wind_adjust = 1.0 + wind_brake_ms2 / CRV_WIND_LEARN_SPEED
+        if eff_error != 0.0 and v_ego >= CRV_WIND_MIN_SPEED and wind_brake_ms2 > 0.01:
+          wind_err = float(np.clip(eff_error, -CRV_WIND_ERR_CLAMP, CRV_WIND_ERR_CLAMP))
+          wind_delta = (wind_err * wind_brake_ms2) / CRV_WIND_LEARN_SPEED_PROP
           self.raw_windfactor = safe_clamp_crv(
-            self.raw_windfactor * (wind_adjust if gas_error > 0.0 else 1.0 / wind_adjust),
+            self.raw_windfactor * (1.0 + wind_delta),
             CRV_WIND_HARD_LO,
             CRV_WIND_HARD_HI,
           )

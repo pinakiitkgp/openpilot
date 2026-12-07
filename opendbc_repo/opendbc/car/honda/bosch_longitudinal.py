@@ -274,11 +274,14 @@ class BoschLongitudinal:
       self.params.BOSCH_GAS_LOOKUP_BP[0],
     )
     gas_pedal_force = self.accel + eff_hill + wind_brake_mps2 * learner.windfactor
+    steer_deg = float(getattr(CS.out, 'steeringAngleDeg', 0.0))
+    lat_accel = CS.out.vEgo ** 2 * math.radians(steer_deg) / max(self.CP.steerRatio * self.CP.wheelbase, 1e-3)
     learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
                    engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid,
                    gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed or self.bosch_braking,
                    v_ego=CS.out.vEgo, pitch=self.pitch,
-                   at_accel_max=gas_pedal_force >= self.params.BOSCH_ACCEL_MAX)
+                   at_accel_max=gas_pedal_force >= self.params.BOSCH_ACCEL_MAX,
+                   lat_accel=lat_accel)
     # Saved values are the learned factors; the applied ones trail them through the filter.
     self.bosch_gas_factor = learner.raw_gasfactor
     self.bosch_wind_factor = learner.raw_windfactor

@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from openpilot.cereal import log
@@ -330,6 +331,34 @@ def test_crv_5g_set_speed_assist_holds_gentle_freeway_curves_and_fades_city_and_
     out_city = ctl_city.update(sm_city, a_model=0.0, a_chill=0.5, is_e2e=True, reset_state=False,
                                steer_lat_accel=1.0, highway_curve_fade=True)
   assert out_city == pytest.approx(0.0, abs=1e-6)
+
+
+def test_crv_5g_kinematic_curve_fade_physics_properties():
+  from openpilot.starpilot.longitudinal.set_speed_assist.controller import HORIZON_MASK, T_IDXS, curve_comfort_speed, kinematic_curve_fade
+
+  pos_x_70 = 31.0 * T_IDXS[HORIZON_MASK]
+  t_h = T_IDXS[HORIZON_MASK]
+
+  # 1. Early off-ramp lookahead past 5 s: tight ramp (R=70 m, kappa=1/70) >= 6 s (~186 m) ahead fades to 0.0
+  kappa_ramp = np.where(t_h >= 6.0, 1.0 / 70.0, 0.0)
+  assert kinematic_curve_fade(31.0, kappa_ramp, pos_x_70, kappa_now=0.0) == pytest.approx(0.0, abs=1e-9)
+
+  # 2. No mid-ramp surging: sustained R=200 m bend (v_comf ~ 15.8 m/s) at v_ego=15.0 m/s stays damped (< 0.6)
+  kappa_mid_ramp = np.full_like(t_h, 0.005)
+  vc_ramp = float(curve_comfort_speed(0.005))
+  assert 15.0 < vc_ramp < 17.0
+  fade_mid = kinematic_curve_fade(15.0, kappa_mid_ramp, 15.0 * t_h, kappa_now=0.005)
+  assert 0.0 < fade_mid < 0.6
+
+  # 3. Single-point vision noise immunity: one isolated curvature spike on a straight 70 mph road stays at 1.0
+  kappa_spike = np.zeros_like(t_h)
+  kappa_spike[len(t_h) // 2] = 4.0 / (31.0 * 31.0)
+  assert kinematic_curve_fade(31.0, kappa_spike, pos_x_70, kappa_now=0.0) == pytest.approx(1.0, abs=1e-9)
+
+  # 4. Monotonicity at far horizon: gentle curve (lat=1.5 m/s^2 at 31 m/s) 300 m ahead keeps fade == 1.0
+  kappa_gentle_far = np.full_like(t_h, 1.5 / (31.0 * 31.0))
+  pos_far = pos_x_70 + 300.0
+  assert kinematic_curve_fade(31.0, kappa_gentle_far, pos_far, kappa_now=0.0) == pytest.approx(1.0, abs=1e-9)
 
 
 def test_crv_5g_closer_stop_gap_in_mpc_and_bosch_a_stop_gap():

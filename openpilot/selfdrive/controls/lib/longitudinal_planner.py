@@ -45,8 +45,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.longitudinal import human_acceleration, human_following
 from openpilot.starpilot.longitudinal.crv_follow_distance import (CRV_CLUSTER_CENTERING_MPH, CRV_STOP_DISTANCE_REDUCTION_M,
-                                                                 CrvFarFollowSmoother, CrvFollowDistance)
-from openpilot.starpilot.longitudinal.crv_launch import CrvSmoothLaunch
+                                                                 CrvFollowDistance)
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import HondaBoschALongEnhancement
 from openpilot.starpilot.longitudinal.bosch_a_release import BoschARelease
 from openpilot.starpilot.longitudinal.bosch_a_turnoff import raw_track_y
@@ -168,8 +167,6 @@ class LongitudinalPlanner:
     self.vision_stop_buffer = vision_stop_owner(CP)
     self.ford_stop_approach = ford_stop_owner(CP, STOP_DISTANCE - .5) or vw_stop_owner(CP, STOP_DISTANCE - .5)
     self.preap_adaptive = preap_adaptive_owner(CP)
-    self.crv_launch = CrvSmoothLaunch(CP, dt)
-    self.crv_far_follow = CrvFarFollowSmoother(CP, dt)
     is_metric = False
     if self.crv_follow_distance.enabled:
       try:
@@ -549,17 +546,6 @@ class LongitudinalPlanner:
         target=float(output_a_target), previous_target=float(a_prev), follow_seconds=float(self.mpc.params[0, 4]),
         blocked=bool(self.output_should_stop or self.fcw or self.force_stop_plan.forcing or
                      self.force_stop_plan.approach_distance_m > 0 or self.mpc.solution_status != 0))
-    if self.crv_far_follow.enabled:
-      output_a_target = self.crv_far_follow.step(
-        lead_one=planner_radar_state.leadOne, lead_two=planner_radar_state.leadTwo,
-        v_ego=float(v_ego), target=float(output_a_target), prev_target=float(a_prev),
-        follow_seconds=float(self.mpc.params[0, 4]),
-        active=bool(not reset_state and not sm['carState'].standstill and not sm['carState'].gasPressed and
-                    not sm['carState'].brakePressed and not sm['controlsState'].forceDecel and
-                    not self.output_should_stop and not self.fcw and not self.force_stop_plan.forcing and
-                    self.force_stop_plan.approach_distance_m <= 0 and self.mpc.solution_status == 0 and
-                    sm['selfdriveState'].enabled and sm['carControl'].longActive),
-      )
     if self.vision_stop_buffer is not None:
       output_a_target, self.output_should_stop = self.vision_stop_buffer.sample(
         sm, now_ns=sample_now_ns, drive_id=drive_id, target=float(output_a_target),
@@ -568,15 +554,6 @@ class LongitudinalPlanner:
     if human_accel_on:
       # Throttle side only: the cap is >= 0, so a braking target passes through.
       output_a_target = min(output_a_target, human_acceleration.cap(human_accel_base, v_cruise, v_ego))
-    crv_lat_accel = abs(v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD /
-                        max(self.CP.steerRatio * self.CP.wheelbase, 1e-3))
-    output_a_target = self.crv_launch.step(
-      target=float(output_a_target), prev_target=float(a_prev), v_ego=float(v_ego),
-      v_cruise=float(v_cruise), personality=sm['selfdriveState'].personality,
-      standstill=bool(sm['carState'].standstill), should_stop=bool(self.output_should_stop),
-      reset_state=bool(reset_state), gas_pressed=bool(sm['carState'].gasPressed),
-      brake_pressed=bool(sm['carState'].brakePressed), lat_accel=float(crv_lat_accel),
-    )
     if preap_acceleration_cap is not None:
       output_a_target = min(output_a_target, preap_acceleration_cap)
     if self.bosch_a_long.stock_feel and reset_state:

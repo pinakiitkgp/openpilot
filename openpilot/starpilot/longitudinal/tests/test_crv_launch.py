@@ -244,14 +244,14 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
   assert p_close.accel_boost.total_boost == 0.0 and p_far.accel_boost.total_boost == 0.0
   assert p_close.mpc._cached_cost_weights == p_far.mpc._cached_cost_weights
   assert out_close == pytest.approx(out_far, abs=1e-6)
-  assert max(out_close) <= 1.05 + 1e-6
+  assert max(out_close) > 1.05
 
   # Switching Galaxy to Aggressive (0) enables native Aggressive behavior & adopts 0.95s default
   p_agg, out_agg = run_launch(P.aggressive)
   assert float(p_agg.mpc.params[0, 4]) == pytest.approx(0.95)
   assert p_agg.accel_boost.total_boost == pytest.approx(ACCEL_BOOST_INITIAL)
   assert p_agg.mpc._cached_cost_weights != p_close.mpc._cached_cost_weights
-  assert 1.05 < max(out_agg) <= 1.30 + 1e-6
+  assert max(out_agg) >= max(out_close) - 1e-6
 
   # Wheel adjustment while Galaxy is Aggressive changes t_follow to 1.65s while staying Aggressive
   assert cycle_bar(0, -1, path=store) == 2
@@ -301,9 +301,9 @@ def test_crv_wheel_feature_exposes_both_follow_distance_and_personality(tmp_path
   assert "Cycle personality" in civic_choices and "Cycle follow distance" not in civic_choices
 
 
-def test_crv_5g_set_speed_assist_holds_gentle_freeway_curves_and_fades_city_and_tight_curves():
+def test_crv_5g_set_speed_assist_holds_gentle_freeway_curves_and_fades_tight_curves():
   from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
-  from openpilot.starpilot.longitudinal.set_speed_assist.tests.helpers import FakeParams, build_sm
+  from openpilot.starpilot.longitudinal.set_speed_assist.tests.helpers import FakeParams, build_sm, T_IDXS
 
   # Gentle freeway bend (v=31 m/s ~69 mph, lat=1.5 m/s^2): highway_curve_fade keeps full lift, default fades to 0
   ctl_hwy = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
@@ -317,48 +317,43 @@ def test_crv_5g_set_speed_assist_holds_gentle_freeway_curves_and_fades_city_and_
   assert out_hwy == pytest.approx(0.5, abs=1e-5)
   assert out_def == pytest.approx(0.0, abs=1e-6)
 
-  # Tight freeway bend / ramp (lat=2.6 m/s^2 > 2.5): fades cleanly to 0 even with highway_curve_fade=True
-  sm_tight = build_sm(31.0, yaw_rate=2.6 / 31.0)
+  # Tight freeway bend / ramp (lat=2.4 m/s^2 >= 2.2): fades cleanly to 0
+  sm_tight = build_sm(31.0, yaw_rate=2.4 / 31.0)
   for _ in range(100):
     out_tight = ctl_hwy.update(sm_tight, a_model=0.0, a_chill=0.5, is_e2e=True, reset_state=False,
-                               steer_lat_accel=2.6, highway_curve_fade=True)
+                               steer_lat_accel=2.4, highway_curve_fade=True)
   assert out_tight == pytest.approx(0.0, abs=1e-6)
 
-  # City bend (v=12 m/s ~27 mph, lat=1.0 m/s^2): still fades to 0 like city mode
+  # Sharp city turn (v=12 m/s ~27 mph, lat=2.5 m/s^2 >= 2.2): fades cleanly to 0
   ctl_city = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
-  sm_city = build_sm(12.0, yaw_rate=1.0 / 12.0)
+  sm_city = build_sm(12.0, yaw_rate=2.5 / 12.0)
   for _ in range(100):
     out_city = ctl_city.update(sm_city, a_model=0.0, a_chill=0.5, is_e2e=True, reset_state=False,
-                               steer_lat_accel=1.0, highway_curve_fade=True)
+                               steer_lat_accel=2.5, highway_curve_fade=True)
   assert out_city == pytest.approx(0.0, abs=1e-6)
 
+  # Far 6-10 s horizon curve does NOT trigger early fade past 5 s
+  ctl_far = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
+  far_yr = np.where(T_IDXS >= 6.0, 2.0 / 19.0, 0.0)
+  sm_far = build_sm(19.0, yaw_rate=far_yr)
+  for _ in range(100):
+    out_far = ctl_far.update(sm_far, a_model=0.0, a_chill=0.5, is_e2e=True, reset_state=False,
+                             steer_lat_accel=0.0, highway_curve_fade=True)
+  assert out_far == pytest.approx(0.5, abs=1e-5)
 
-def test_crv_5g_kinematic_curve_fade_physics_properties():
-  from openpilot.starpilot.longitudinal.set_speed_assist.controller import HORIZON_MASK, T_IDXS, curve_comfort_speed, kinematic_curve_fade
 
-  pos_x_70 = 31.0 * T_IDXS[HORIZON_MASK]
-  t_h = T_IDXS[HORIZON_MASK]
+def test_crv_5g_planner_does_not_choke_launch():
+  from opendbc.car import gen_empty_fingerprint
+  from opendbc.car.honda.interface import CarInterface
+  from opendbc.car.honda.values import CAR
+  from openpilot.common.prefix import OpenpilotPrefix
+  from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 
-  # 1. Early off-ramp lookahead past 5 s: tight ramp (R=70 m, kappa=1/70) >= 6 s (~186 m) ahead fades to 0.0
-  kappa_ramp = np.where(t_h >= 6.0, 1.0 / 70.0, 0.0)
-  assert kinematic_curve_fade(31.0, kappa_ramp, pos_x_70, kappa_now=0.0) == pytest.approx(0.0, abs=1e-9)
-
-  # 2. No mid-ramp surging: sustained R=200 m bend (v_comf ~ 15.8 m/s) at v_ego=15.0 m/s stays damped (< 0.6)
-  kappa_mid_ramp = np.full_like(t_h, 0.005)
-  vc_ramp = float(curve_comfort_speed(0.005))
-  assert 15.0 < vc_ramp < 17.0
-  fade_mid = kinematic_curve_fade(15.0, kappa_mid_ramp, 15.0 * t_h, kappa_now=0.005)
-  assert 0.0 < fade_mid < 0.6
-
-  # 3. Single-point vision noise immunity: one isolated curvature spike on a straight 70 mph road stays at 1.0
-  kappa_spike = np.zeros_like(t_h)
-  kappa_spike[len(t_h) // 2] = 4.0 / (31.0 * 31.0)
-  assert kinematic_curve_fade(31.0, kappa_spike, pos_x_70, kappa_now=0.0) == pytest.approx(1.0, abs=1e-9)
-
-  # 4. Monotonicity at far horizon: gentle curve (lat=1.5 m/s^2 at 31 m/s) 300 m ahead keeps fade == 1.0
-  kappa_gentle_far = np.full_like(t_h, 1.5 / (31.0 * 31.0))
-  pos_far = pos_x_70 + 300.0
-  assert kinematic_curve_fade(31.0, kappa_gentle_far, pos_far, kappa_now=0.0) == pytest.approx(1.0, abs=1e-9)
+  cp_crv = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+  with OpenpilotPrefix():
+    planner = LongitudinalPlanner(cp_crv)
+    assert not hasattr(planner, "crv_launch")
+    assert not hasattr(planner, "crv_far_follow")
 
 
 def test_crv_5g_closer_stop_gap_in_mpc_and_bosch_a_stop_gap():

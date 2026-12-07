@@ -83,14 +83,9 @@ GAIN_BP = [-0.3, -0.1]  # m/s^2
 # No lift where the road ahead bends harder than this at the current speed.
 FADE_LAT_BP = [0.6, 1.0]  # m/s^2
 HORIZON = 10.0  # s
-# Continuous physics curve fade (Option 2 — L4 comfort envelope + signed kinematic headroom):
-# Comfort speed v_comf(kappa) solves (kappa * v^2 / A0)^4 + (kappa * v / W0)^4 = 1.
-# Signed headroom a_kin = (v_comf^2 - v_ego^2) / denom; fade = 0 at a_kin <= 0, 1 at a_kin >= 0.8 m/s^2.
-CURVE_COMF_LAT_ACCEL = 2.60     # m/s^2 asymptotic highway geometric lateral comfort ceiling
-CURVE_COMF_YAW_RATE = 0.080     # rad/s (~4.6 deg/s) low/mid-speed yaw-rate comfort ceiling
-CURVE_HEADROOM_TAU = 2.0        # s speed-invariant reaction / speed-shedding horizon (d_0 = max(v * tau, 5 m))
-CURVE_HEADROOM_D_MIN = 5.0      # m minimum regularization distance near low speeds
-CURVE_HEADROOM_BP = [0.0, 0.8]  # m/s^2 signed acceleration headroom -> fade [0, 1]
+# Simple CR-V 5G curve fade: holds gentle freeway bends up to 1.5 m/s^2 over 5 s, fades cleanly by 2.2 m/s^2.
+CRV_CURVE_FADE_LAT_BP = [1.5, 2.2]  # m/s^2
+CRV_CURVE_FADE_HORIZON = 5.0        # s
 # The planned slowdown, read through GAIN_BP as its mean over HORIZON: the plan ending 1-3 m/s under
 # the current speed (its far end flickers by about 1 m/s on a straight road), or a lead closing this
 # fast. A lead counts in full under 15 s to contact and not at all past 25 s.
@@ -122,37 +117,7 @@ LEAD_GATE_FADE_IN_S = 2.0
 
 T_IDXS = np.asarray(ModelConstants.T_IDXS)
 HORIZON_MASK = T_IDXS <= HORIZON
-
-
-def curve_comfort_speed(kappa, a0: float = CURVE_COMF_LAT_ACCEL, w0: float = CURVE_COMF_YAW_RATE):
-  """Comfort speed v_comf(kappa) solving (kappa * v^2 / a0)^4 + (kappa * v / w0)^4 = 1."""
-  k = np.maximum(np.abs(kappa), 1e-6)
-  k2 = k * k
-  term = k2 / (w0 ** 4)
-  u = 2.0 / (k2 * (term + np.sqrt(term * term + 4.0 / (a0 ** 4))))
-  return u ** 0.25
-
-
-def _median3(arr: np.ndarray) -> np.ndarray:
-  """3-point edge-padded spatial median along the path to reject single-sample vision spikes."""
-  pad = np.pad(arr, (1, 1), mode='edge')
-  return np.median(np.stack((pad[:-2], pad[1:-1], pad[2:]), axis=0), axis=0)
-
-
-def kinematic_curve_fade(v_ego: float, kappa_path: np.ndarray, pos_x: np.ndarray, kappa_now: float) -> float:
-  """Continuous speed-band-free curve fade from signed kinematic headroom to v_comf(kappa)."""
-  ks = _median3(np.abs(kappa_path))
-  vc_path = curve_comfort_speed(ks)
-  vc_now = float(curve_comfort_speed(abs(kappa_now)))
-  d_reg = max(v_ego * CURVE_HEADROOM_TAU, CURVE_HEADROOM_D_MIN)
-  dv2 = vc_path * vc_path - v_ego * v_ego
-  # Negative dv2 (must slow before curve ahead): divide by 2*(x + d_reg) (true braking kinematics).
-  # Non-negative dv2 (comfortable headroom): divide by 2*d_reg so distant gentle curves never falsely shrink headroom.
-  denom = np.where(dv2 < 0., 2. * (np.maximum(pos_x, 0.) + d_reg), 2. * d_reg)
-  a_kin_path = dv2 / denom
-  a_kin_now = (vc_now * vc_now - v_ego * v_ego) / (2. * d_reg)
-  a_kin = min(float(np.min(a_kin_path)), a_kin_now)
-  return float(np.interp(a_kin, CURVE_HEADROOM_BP, [0., 1.]))
+CRV_CURVE_FADE_MASK = T_IDXS <= CRV_CURVE_FADE_HORIZON
 
 
 def planned_slowdown(v_ego: float, plan_v: np.ndarray, lead) -> float:
@@ -245,14 +210,9 @@ class SetSpeedAssistController:
     # the road's geometry at the current speed, not the plan's speeds, which flicker. The path
     # reads a sustained bend 10-20% low, so the measured one counts too
     if highway_curve_fade:
-      kappa_path = (np.abs(yaw_rate) / np.maximum(vel, 1.))[HORIZON_MASK]
-      pos_x = np.asarray(md.position.x, dtype=float)
-      if len(pos_x) == ModelConstants.IDX_N and np.isfinite(pos_x).all():
-        xs = pos_x[HORIZON_MASK]
-      else:
-        xs = np.maximum(vel[HORIZON_MASK], 0.) * T_IDXS[HORIZON_MASK]
-      kappa_now = abs(steer_lat_accel) / max(v_ego * v_ego, 1.0)
-      fade = kinematic_curve_fade(v_ego, kappa_path, xs, kappa_now)
+      kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[CRV_CURVE_FADE_MASK]))
+      lat_ahead = max(abs(steer_lat_accel), kappa_ahead * v_ego ** 2)
+      fade = float(np.interp(lat_ahead, CRV_CURVE_FADE_LAT_BP, [1., 0.]))
     else:
       kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[HORIZON_MASK]))
       lat_ahead = max(abs(steer_lat_accel), kappa_ahead * v_ego ** 2)

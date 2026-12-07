@@ -83,6 +83,11 @@ GAIN_BP = [-0.3, -0.1]  # m/s^2
 # No lift where the road ahead bends harder than this at the current speed.
 FADE_LAT_BP = [0.6, 1.0]  # m/s^2
 HORIZON = 10.0  # s
+# Optional speed-aware highway curve fade (city stays [0.6, 1.0] over 10 s; freeway allows gentle bends up to 1.8-2.5 m/s^2 over 5 s).
+HWY_CURVE_SPEED_BP = [15.0, 25.0]  # m/s (~34 to 56 mph)
+HWY_FADE_LAT_LO = [0.6, 1.8]       # m/s^2
+HWY_FADE_LAT_HI = [1.0, 2.5]       # m/s^2
+HWY_CURVE_HORIZON_V = [10.0, 5.0]  # s
 # The planned slowdown, read through GAIN_BP as its mean over HORIZON: the plan ending 1-3 m/s under
 # the current speed (its far end flickers by about 1 m/s on a straight road), or a lead closing this
 # fast. A lead counts in full under 15 s to contact and not at all past 25 s.
@@ -176,7 +181,7 @@ class SetSpeedAssistController:
     return self.enabled or self.lift != 0.
 
   def update(self, sm, a_model: float, a_chill: float, is_e2e: bool, reset_state: bool,
-             steer_lat_accel: float = 0., lead_gate: bool = False) -> float:
+             steer_lat_accel: float = 0., lead_gate: bool = False, highway_curve_fade: bool = False) -> float:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle.
@@ -205,7 +210,16 @@ class SetSpeedAssistController:
 
     # the road's geometry at the current speed, not the plan's speeds, which flicker. The path
     # reads a sustained bend 10-20% low, so the measured one counts too
-    kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[HORIZON_MASK]))
+    if highway_curve_fade:
+      curve_horizon = float(np.interp(v_ego, HWY_CURVE_SPEED_BP, HWY_CURVE_HORIZON_V))
+      curve_mask = T_IDXS <= curve_horizon
+      kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[curve_mask]))
+      fade_lo = float(np.interp(v_ego, HWY_CURVE_SPEED_BP, HWY_FADE_LAT_LO))
+      fade_hi = float(np.interp(v_ego, HWY_CURVE_SPEED_BP, HWY_FADE_LAT_HI))
+      fade_bp = [fade_lo, fade_hi]
+    else:
+      kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[HORIZON_MASK]))
+      fade_bp = FADE_LAT_BP
     lat_ahead = max(abs(steer_lat_accel), kappa_ahead * v_ego ** 2)
 
     self.floor = a_chill
@@ -215,7 +229,7 @@ class SetSpeedAssistController:
     self.gain = (min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) *
                  float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.])))
     gap = max(0., self.floor - a_model)
-    fade = float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.]))
+    fade = float(np.interp(lat_ahead, fade_bp, [1., 0.]))
     fade_step = self.fade_jerk * self.dt / max(gap, MIN_GAP)
     self.fade = fade if self._fresh else float(np.clip(fade, self.fade - fade_step, self.fade + fade_step))
     self._fresh = False

@@ -21,7 +21,7 @@ def raw_personality(personality) -> int:
 
 def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model: float, a_mpc: float,
                   a_cruise_prev: float, a_cruise: float, v_target: float, is_e2e: bool,
-                  reset_state: bool) -> tuple[float, bool]:
+                  reset_state: bool, highway_curve_fade: bool = False) -> tuple[float, bool]:
   """The e2e candidate acceleration, and whether Set Speed Assist owns it this frame.
 
   a_model: the raw model acceleration Accel Boost would have boosted.
@@ -46,4 +46,5 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
                 approach_accel(v_ego, v_target, raw_personality(sm['selfdriveState'].personality)))
   # the planner's Accel Boost lead gate (Bosch-A Honda) also gates the lift
   lead_gate = bool(getattr(accel_boost, 'lead_gate', False))
-  return assist.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, lead_gate), True
+  return assist.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, lead_gate,
+                       highway_curve_fade=highway_curve_fade), True

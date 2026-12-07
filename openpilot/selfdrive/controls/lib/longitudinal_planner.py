@@ -44,7 +44,8 @@ from openpilot.starpilot.car.volkswagen.stopped_lead import owner_for as vw_stop
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.longitudinal import human_acceleration, human_following
-from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance
+from openpilot.starpilot.longitudinal.crv_follow_distance import (CRV_CLUSTER_CENTERING_MPH, CRV_STOP_DISTANCE_REDUCTION_M,
+                                                                 CrvFarFollowSmoother, CrvFollowDistance)
 from openpilot.starpilot.longitudinal.crv_launch import CrvSmoothLaunch
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import HondaBoschALongEnhancement
 from openpilot.starpilot.longitudinal.bosch_a_release import BoschARelease
@@ -168,6 +169,15 @@ class LongitudinalPlanner:
     self.ford_stop_approach = ford_stop_owner(CP, STOP_DISTANCE - .5) or vw_stop_owner(CP, STOP_DISTANCE - .5)
     self.preap_adaptive = preap_adaptive_owner(CP)
     self.crv_launch = CrvSmoothLaunch(CP, dt)
+    self.crv_far_follow = CrvFarFollowSmoother(CP, dt)
+    is_metric = False
+    if self.crv_follow_distance.enabled:
+      try:
+        from openpilot.common.params import Params
+        is_metric = bool(Params().get_bool("IsMetric"))
+      except Exception:
+        is_metric = False
+    self.crv_imperial_cluster_center = self.crv_follow_distance.enabled and not is_metric
 
   def update(self, sm, *, cruise_ceiling: CruiseCeiling | None = None,
              profile_tuning: ProfileTuning | None = None, curve_ceiling: CurveCeiling | None = None,
@@ -194,6 +204,9 @@ class LongitudinalPlanner:
     v_ego = sm['carState'].vEgo
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
+    if self.crv_imperial_cluster_center and v_cruise_kph != V_CRUISE_UNSET and v_cruise_kph >= 15.0:
+      display_mph = round(v_cruise_kph * CV.KPH_TO_MPH)
+      v_cruise = max(0.0, (display_mph - CRV_CLUSTER_CENTERING_MPH) * CV.MPH_TO_MS)
     ceiling = select_cruise_ceiling(
       cruise_ceiling, driver_v_cruise_kph=sm['carState'].vCruise, driver_cruise_mps=v_cruise,
       system_long_available=self.CP.openpilotLongitudinalControl,
@@ -318,6 +331,7 @@ class LongitudinalPlanner:
                     (self.last_profile.follow_seconds if self.last_profile is not None else crv_follow),
                     acceleration_max=acceleration_cap,
                     extra_stopped_gap_m=(selected_profiles.extra_stopped_gap_m if profile_eligible and selected_profiles is not None else 0.0),
+                    stop_distance_reduction_m=(CRV_STOP_DISTANCE_REDUCTION_M if self.crv_follow_distance.enabled else 0.0),
                     stop_line_m=self.force_stop_plan.obstacle_m, modelV2=qualified_model_leads(sm, sample_now_ns, self.model_lead_history))
 
     # MPC has selected the actual follow time for this model cycle. Its solve
@@ -473,7 +487,8 @@ class LongitudinalPlanner:
     manual_model, self.set_speed_assist_active = set_speed_assist_candidate(
       self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
       a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
-      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state))
+      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
+      highway_curve_fade=bool(self.crv_follow_distance.enabled))
     output_a_target_e2e = max(manual_model, encouraged_model)
 
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
@@ -534,6 +549,17 @@ class LongitudinalPlanner:
         target=float(output_a_target), previous_target=float(a_prev), follow_seconds=float(self.mpc.params[0, 4]),
         blocked=bool(self.output_should_stop or self.fcw or self.force_stop_plan.forcing or
                      self.force_stop_plan.approach_distance_m > 0 or self.mpc.solution_status != 0))
+    if self.crv_far_follow.enabled:
+      output_a_target = self.crv_far_follow.step(
+        lead_one=planner_radar_state.leadOne, lead_two=planner_radar_state.leadTwo,
+        v_ego=float(v_ego), target=float(output_a_target), prev_target=float(a_prev),
+        follow_seconds=float(self.mpc.params[0, 4]),
+        active=bool(not reset_state and not sm['carState'].standstill and not sm['carState'].gasPressed and
+                    not sm['carState'].brakePressed and not sm['controlsState'].forceDecel and
+                    not self.output_should_stop and not self.fcw and not self.force_stop_plan.forcing and
+                    self.force_stop_plan.approach_distance_m <= 0 and self.mpc.solution_status == 0 and
+                    sm['selfdriveState'].enabled and sm['carControl'].longActive),
+      )
     if self.vision_stop_buffer is not None:
       output_a_target, self.output_should_stop = self.vision_stop_buffer.sample(
         sm, now_ns=sample_now_ns, drive_id=drive_id, target=float(output_a_target),

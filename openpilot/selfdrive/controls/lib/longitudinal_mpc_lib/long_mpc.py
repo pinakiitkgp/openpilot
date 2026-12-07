@@ -582,7 +582,7 @@ class LongitudinalMpc:
 
   def update(self, radarstate, personality=log.LongitudinalPersonality.standard,
              *, follow_seconds: float | None = None, acceleration_max: float | None = None, stop_line_m: float | None = None,
-             modelV2=None, extra_stopped_gap_m: float = 0.0):
+             modelV2=None, extra_stopped_gap_m: float = 0.0, stop_distance_reduction_m: float = 0.0):
     t_follow = get_T_FOLLOW(personality)
     if follow_seconds is not None and math.isfinite(follow_seconds) and 0.5 <= follow_seconds <= 3.0:
       t_follow = follow_seconds
@@ -604,12 +604,12 @@ class LongitudinalMpc:
     lead_xv_1 = self.process_lead(radarstate.leadTwo, model_leads[1] if len(model_leads) > 1 else None, model_v_ego=model_v_ego)
 
     a_prev0 = self.a_prev.copy()
-    self._solve(lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m)
+    self._solve(lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m, stop_distance_reduction_m)
     if floored and self._crash_hit(lead_xv_crash, radarstate):
       # the floored plan sits closer to the lead, so this trip may be the floor's doing: ask the unfloored plan (solved, checked, then dropped)
       keep = (self.params.copy(), self.x_sol.copy(), self.u_sol.copy(), self.a_prev.copy(), self.solution_status, self.solve_time, self.source)
       self.a_prev = a_prev0
-      self._solve(lead_xv_crash, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m)
+      self._solve(lead_xv_crash, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m, stop_distance_reduction_m)
       hit = self._crash_hit(lead_xv_crash, radarstate)
       self.params, self.x_sol, self.u_sol, self.a_prev, self.solution_status, self.solve_time, self.source = keep
       self.v_solution, self.a_solution, self.j_solution = self.x_sol[:,1], self.x_sol[:,2], self.u_sol[:,0]
@@ -624,7 +624,8 @@ class LongitudinalMpc:
   def _crash_hit(self, lead_xv, radarstate):
     return bool(np.any(lead_xv[FCW_IDXS,0] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and radarstate.leadOne.modelProb > 0.9)
 
-  def _solve(self, lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m):
+  def _solve(self, lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m,
+             stop_distance_reduction_m=0.0):
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance
     # and then treat that as a stopped car/obstacle at this new distance.
@@ -637,6 +638,11 @@ class LongitudinalMpc:
         lead_0_obstacle -= extra_stopped_gap_m * np.clip(1.0 - lead_xv_0[:, 1] / 5.0, 0.0, 1.0)
       if radarstate.leadTwo.present:
         lead_1_obstacle -= extra_stopped_gap_m * np.clip(1.0 - lead_xv_1[:, 1] / 5.0, 0.0, 1.0)
+    if type(stop_distance_reduction_m) in (int, float) and math.isfinite(stop_distance_reduction_m) and 0.0 < stop_distance_reduction_m <= 2.0:
+      if radarstate.leadOne.present:
+        lead_0_obstacle += stop_distance_reduction_m * np.clip(1.0 - lead_xv_0[:, 1] / 5.0, 0.0, 1.0)
+      if radarstate.leadTwo.present:
+        lead_1_obstacle += stop_distance_reduction_m * np.clip(1.0 - lead_xv_1[:, 1] / 5.0, 0.0, 1.0)
 
     x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle])
     self.source = MPC_SOURCES[np.argmin(x_obstacles[0])]

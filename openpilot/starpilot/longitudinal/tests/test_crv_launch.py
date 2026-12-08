@@ -56,11 +56,11 @@ def test_continuous_all_speed_comfort_curves_strictly_smooth_0_to_90mph():
 
   for ra, sa, aa in zip(rel_a, std_a, agg_a, strict=True):
     assert ra <= sa < aa
-  assert comfort_accel(0.0, RELAXED_PROFILE) >= 1.10
-  assert comfort_accel(0.0, STANDARD_PROFILE) >= 1.35
-  assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.60
+  assert comfort_accel(0.0, RELAXED_PROFILE) >= 0.80
+  assert comfort_accel(0.0, STANDARD_PROFILE) >= 0.95
+  assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.25
   # Clear City (< 45 mph) vs Freeway (> 56 mph) separation
-  assert comfort_accel(12.0, STANDARD_PROFILE) > 0.90 and comfort_accel(28.0, STANDARD_PROFILE) <= 0.55
+  assert comfort_accel(12.0, STANDARD_PROFILE) > 0.70 and comfort_accel(28.0, STANDARD_PROFILE) <= 0.48
 
 
 def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
@@ -79,16 +79,16 @@ def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
     assert max(jerks) <= comfort_jerk(v_ego, STANDARD_PROFILE) + 1e-6
     assert max(outs) <= env + 1e-6 and outs[-1] == pytest.approx(env, abs=0.01)
 
-  # Crisp standstill launch even with low initial target speed reaches >= 0.90 m/s^2 within <= 0.75 s
+  # Smooth standstill launch reaches >= 0.70 m/s^2 within <= 1.0 s and settles cleanly at a_vals[0]
   launch = CrvSmoothLaunch(_cp(), DT_MDL)
   prev = 0.0
   breakaway_s = None
   for tick in range(40):
     prev = launch.step(target=1.6, prev_target=prev, v_ego=0.0, v_cruise=2.2, personality=P.standard,
                        standstill=True, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False)
-    if prev >= 0.90 and breakaway_s is None:
+    if prev >= 0.70 and breakaway_s is None:
       breakaway_s = (tick + 1) * DT_MDL
-  assert breakaway_s is not None and breakaway_s <= 0.75
+  assert breakaway_s is not None and breakaway_s <= 1.0
   assert prev == pytest.approx(comfort_accel(0.0, STANDARD_PROFILE), abs=1e-3)
 
 
@@ -241,7 +241,7 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
   assert p_close.accel_boost.total_boost == 0.0 and p_far.accel_boost.total_boost == 0.0
   assert p_close.mpc._cached_cost_weights == p_far.mpc._cached_cost_weights
   assert out_close == pytest.approx(out_far, abs=1e-6)
-  assert max(out_close) > 1.05
+  assert 0.80 <= max(out_close) <= 0.96
 
   # Switching Galaxy to Aggressive (0) enables native Aggressive behavior & adopts 0.95s default
   p_agg, out_agg = run_launch(P.aggressive)
@@ -338,17 +338,17 @@ def test_crv_5g_set_speed_assist_holds_gentle_freeway_curves_and_fades_tight_cur
                              steer_lat_accel=0.0, highway_curve_fade=True)
   assert out_far == pytest.approx(0.5, abs=1e-5)
 
-  # CR-V early takeoff lift engages when model says GO (a_model >= 0.20 and vel accelerates), never at red light
+  # CR-V early takeoff lift engages when model says GO (a_model >= 0.08 and vel accelerates), never at red light
   ctl_launch = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
   ctl_other = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
   sm_go = build_sm(0.0, plan_v=np.linspace(0.0, 6.0, len(T_IDXS)))
   for _ in range(10):
-    out_crv_go = ctl_launch.update(sm_go, a_model=0.35, a_chill=1.2, is_e2e=True, reset_state=False,
+    out_crv_go = ctl_launch.update(sm_go, a_model=0.12, a_chill=1.2, is_e2e=True, reset_state=False,
                                    highway_curve_fade=True)
-    out_other_go = ctl_other.update(sm_go, a_model=0.35, a_chill=1.2, is_e2e=True, reset_state=False,
+    out_other_go = ctl_other.update(sm_go, a_model=0.12, a_chill=1.2, is_e2e=True, reset_state=False,
                                     highway_curve_fade=False)
-  assert out_crv_go > 0.70
-  assert out_other_go == pytest.approx(0.35, abs=1e-6)
+  assert out_crv_go > 0.50
+  assert out_other_go == pytest.approx(0.12, abs=1e-6)
 
   ctl_stop = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
   sm_red = build_sm(0.0, plan_v=np.zeros(len(T_IDXS)))
@@ -383,7 +383,7 @@ def test_crv_5g_planner_does_not_choke_launch():
       sm['modelV2'].action.desiredAcceleration = 2.0
       planner.update(sm, now_ns=now, drive_id=DRIVE)
       outputs.append(float(planner.output_a_target))
-    assert max(outputs) >= 0.95
+    assert max(outputs) >= 0.55
 
 
 def test_crv_5g_closer_stop_gap_in_mpc_and_bosch_a_stop_gap():

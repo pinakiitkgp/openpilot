@@ -708,8 +708,10 @@ class Ioniq5PreviewTests(unittest.TestCase):
 
   def test_crv_5g_starts_early_precommit_approach_for_high_speed_stops(self):
     crv_tune = vehicle_tune('HONDA_CRV_5G')
+    other_tune = vehicle_tune('OTHER')
     gated_tune = StopTune(should_stop_max_speed_mps=0.6, approach_requires_active=True)
     self.assertFalse(crv_tune.approach_requires_active)
+    self.assertEqual(crv_tune.approach_decel_mps2, 1.25)
 
     crv_owner = ForceStop()
     gated_owner = ForceStop()
@@ -721,6 +723,12 @@ class Ioniq5PreviewTests(unittest.TestCase):
       self.assertFalse(gated_plan.forcing)
       self.assertIsNone(gated_plan.speed_ceiling_mps)
       self.assertEqual(gated_plan.approach_distance_m, 0.0)
+
+    # For no-lead lights, CR-V 1.25 m/s^2 gives a later/higher speed ceiling than stock 0.65 m/s^2
+    crv_light = ForceStop().step(frame(0, speed_mps=14.5, horizon_m=155.0, light=True), crv_tune)
+    other_light = ForceStop().step(frame(0, speed_mps=14.5, horizon_m=155.0, light=True), other_tune)
+    assert crv_light.speed_ceiling_mps is not None and other_light.speed_ceiling_mps is not None
+    self.assertGreater(crv_light.speed_ceiling_mps, other_light.speed_ceiling_mps)
 
     for tick in range(20, 35):
       gated_plan = gated_owner.step(frame(tick, speed_mps=15.0, horizon_m=80.0, sign=True), gated_tune)

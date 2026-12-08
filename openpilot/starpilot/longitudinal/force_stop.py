@@ -49,6 +49,7 @@ class StopTune:
   distance_control: bool = False
   should_stop_max_speed_mps: float | None = None
   approach_requires_active: bool = False
+  approach_decel_mps2: float = MODEL_APPROACH_DECEL
 
 
 def vehicle_tune(fingerprint: str) -> StopTune:
@@ -61,7 +62,7 @@ def vehicle_tune(fingerprint: str) -> StopTune:
   if fingerprint == 'HYUNDAI_SANTA_FE_2022':
     return StopTune(reanchor_speed_tolerance=0.25, low_speed_hold_mps=2.5)
   if fingerprint == 'HONDA_CRV_5G':
-    return StopTune(should_stop_max_speed_mps=0.6)
+    return StopTune(should_stop_max_speed_mps=0.6, approach_decel_mps2=1.25)
   return StopTune()
 
 
@@ -350,7 +351,7 @@ class ForceStop:
         if tune.distance_control and self.stop_requested:
           self.distance = min(self.distance, terminal_distance)
         effective = self.distance + offset + tune.distance_bias_m
-        decel = SIGN_APPROACH_DECEL if frame.sign else MODEL_APPROACH_DECEL
+        decel = SIGN_APPROACH_DECEL if frame.sign else tune.approach_decel_mps2
         ceiling = self._ceiling(speed, effective - tune.handoff_m, decel)
         native_stop = ceiling <= .5
         if tune.distance_control:
@@ -366,7 +367,7 @@ class ForceStop:
         approach = horizon
         effective = approach + offset + tune.distance_bias_m
         if effective > tune.handoff_m:
-          ceiling = self._ceiling(speed, effective - tune.handoff_m, MODEL_APPROACH_DECEL)
+          ceiling = self._ceiling(speed, effective - tune.handoff_m, tune.approach_decel_mps2)
       if ceiling is None:
         self.approach_decel = None
     self.previously_enabled = frame.enabled

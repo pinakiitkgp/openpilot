@@ -47,7 +47,9 @@ BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
-CRV_LAUNCH_GAS_RAMP_S = 0.25        # faster CR-V 5G brake-release gas ramp from standstill
+CRV_LAUNCH_GAS_RAMP_S = 0.20        # faster CR-V 5G brake-release gas ramp from standstill
+CRV_BREAKAWAY_GAS = 430.0           # smooth brake-hold release preload below 0.5 m/s
+CRV_BREAKAWAY_FADE_MPS = 0.5        # m/s (~1.1 mph), preload fades cleanly to 0 as wheels roll
 
 CLASSIC_BOSCH_CARS = frozenset((
   CAR.HONDA_NBOX_2G,
@@ -101,6 +103,7 @@ class BoschABrakeEdge:
     self.hold_s = 0.0
     self.release_s = math.inf
     self.stopping = False
+    self.from_stopping = False
     self.ramp_s = BOSCH_A_RELEASE_GAS_RAMP_S
 
   def update(self, gas_pedal_force: float, stopping: bool, long_active: bool) -> bool:
@@ -108,10 +111,10 @@ class BoschABrakeEdge:
       self.reset()
       return False
     was_braking = self.braking
-    was_stopping = self.stopping
     self.stopping = stopping
     if stopping:
       self.braking = True
+      self.from_stopping = True
     elif self.braking:
       held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and gas_pedal_force <= BOSCH_A_BRAKE_HOLD_ESCAPE
       self.braking = held or gas_pedal_force <= BOSCH_BRAKE_FORCE_RELEASE
@@ -123,9 +126,10 @@ class BoschABrakeEdge:
     else:
       if was_braking:
         self.release_s = 0.0
-        self.ramp_s = self.launch_gas_ramp_s if was_stopping else BOSCH_A_RELEASE_GAS_RAMP_S
+        self.ramp_s = self.launch_gas_ramp_s if self.from_stopping else BOSCH_A_RELEASE_GAS_RAMP_S
       else:
         self.release_s += self.dt
+      self.from_stopping = False
     return self.braking
 
   def limit_gas(self, gas: float) -> float:
@@ -288,8 +292,11 @@ class BoschLongitudinal:
     # and stays 0.0 whenever gas_pedal_force <= gas_on_accel (including downhill braking at high gasfactor).
     lookup = gas_on_accel + (gas_pedal_force - gas_on_accel) * learner.gasfactor
     self.gas = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
-    self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = actuators.longControlState == LongCtrlState.stopping
+    if CC.longActive and not stopping and self.accel >= 0.05 and CS.out.vEgo < CRV_BREAKAWAY_FADE_MPS:
+      preload = float(np.interp(CS.out.vEgo, [0.0, CRV_BREAKAWAY_FADE_MPS], [CRV_BREAKAWAY_GAS, 0.0]))
+      self.gas = max(self.gas, preload)
+    self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking

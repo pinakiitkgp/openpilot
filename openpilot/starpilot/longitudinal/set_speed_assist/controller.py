@@ -90,7 +90,7 @@ CRV_CURVE_FADE_LAT_HI = [1.3, 2.5]  # m/s^2
 CRV_CITY_CURVE_HORIZON = 6.0  # s
 CRV_HWY_CURVE_HORIZON = 5.0   # s
 
-CRV_LAUNCH_MODEL_ACCEL = 0.20   # m/s^2 (model must clearly be accelerating; never overrides stops/noise)
+CRV_LAUNCH_MODEL_ACCEL = 0.08   # m/s^2 (model must clearly be accelerating; never overrides stops/noise)
 CRV_LAUNCH_PLAN_DELTA = 1.5     # m/s (model trajectory must plan to speed up by >= 3.4 mph)
 CRV_LAUNCH_FULL_SPEED = 2.5     # m/s (~5.6 mph)
 CRV_LAUNCH_START_GAIN = 0.55    # start lifting right off standstill once model says GO

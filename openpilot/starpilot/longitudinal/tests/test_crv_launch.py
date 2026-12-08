@@ -41,27 +41,28 @@ def test_only_eligible_for_crv_5g_with_op_long():
 
 
 def test_continuous_all_speed_comfort_curves_strictly_smooth_0_to_90mph():
-  from openpilot.selfdrive.controls.lib.longitudinal_planner import get_max_accel
+  city_speeds = [0.5 * i for i in range(50)]  # 0.0 -> 24.5 m/s (0 -> 55 mph)
+  hwy_speeds = [0.5 * i for i in range(85)]   # 0.0 -> 42.0 m/s (0 -> 94 mph)
 
-  speeds = [0.5 * i for i in range(85)]  # 0.0 -> 42.0 m/s (~0 -> 94 mph)
-  std_a = [comfort_accel(v, STANDARD_PROFILE) for v in speeds]
-  std_j = [comfort_jerk(v, STANDARD_PROFILE) for v in speeds]
-  rel_a = [comfort_accel(v, RELAXED_PROFILE) for v in speeds]
-  agg_a = [comfort_accel(v, AGGRESSIVE_PROFILE) for v in speeds]
+  for vc, speeds in ((24.6, city_speeds), (31.3, hwy_speeds)):
+    std_a = [comfort_accel(v, STANDARD_PROFILE, vc) for v in speeds]
+    std_j = [comfort_jerk(v, STANDARD_PROFILE, vc) for v in speeds]
+    rel_a = [comfort_accel(v, RELAXED_PROFILE, vc) for v in speeds]
+    agg_a = [comfort_accel(v, AGGRESSIVE_PROFILE, vc) for v in speeds]
 
-  # Non-increasing across 0 -> 90 mph with smooth City -> Freeway transition (no sudden jump discontinuities)
-  assert all(b <= a for a, b in zip(std_a[:-1], std_a[1:], strict=True))
-  assert all(b <= a for a, b in zip(std_j[:-1], std_j[1:], strict=True))
-  assert max(a - b for a, b in zip(std_a[:-1], std_a[1:], strict=True)) < 0.05
+    assert all(b <= a for a, b in zip(std_a[:-1], std_a[1:], strict=True))
+    assert all(b <= a for a, b in zip(std_j[:-1], std_j[1:], strict=True))
+    assert max(a - b for a, b in zip(std_a[:-1], std_a[1:], strict=True)) < 0.05
+    for ra, sa, aa in zip(rel_a, std_a, agg_a, strict=True):
+      assert ra <= sa < aa
 
-  for ra, sa, aa in zip(rel_a, std_a, agg_a, strict=True):
-    assert ra <= sa < aa
   assert comfort_accel(0.0, RELAXED_PROFILE) >= 0.80
   assert comfort_accel(0.0, STANDARD_PROFILE) >= 0.95
   assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.25
-  # Clear City (< 45 mph) vs Freeway (> 56 mph) separation, with gentle 30-45 mph cruise build
-  assert comfort_accel(12.0, STANDARD_PROFILE) > 0.55 and comfort_accel(28.0, STANDARD_PROFILE) <= 0.42
-  assert comfort_accel(15.6, STANDARD_PROFILE) <= 0.56
+  # City (<= 55 mph set) keeps 35 mph gentle, while Freeway (>= 65 mph set) stays responsive on merges & highway
+  assert comfort_accel(15.6, STANDARD_PROFILE, 24.6) <= 0.56
+  assert comfort_accel(15.6, STANDARD_PROFILE, 31.3) >= 0.75
+  assert 0.52 <= comfort_accel(31.3, STANDARD_PROFILE, 31.3) <= 0.60
 
 
 def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
@@ -77,7 +78,7 @@ def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
 
     jerks = [(b - a) / DT_MDL for a, b in zip([0.15] + outs[:-1], outs, strict=True)]
     env = accel_envelope(v_ego, v_cruise, 0.0, STANDARD_PROFILE)
-    assert max(jerks) <= comfort_jerk(v_ego, STANDARD_PROFILE) + 1e-6
+    assert max(jerks) <= comfort_jerk(v_ego, STANDARD_PROFILE, v_cruise) + 1e-6
     assert max(outs) <= env + 1e-6 and outs[-1] == pytest.approx(env, abs=0.01)
 
   # Smooth standstill launch reaches >= 0.70 m/s^2 within <= 1.0 s and settles cleanly at a_vals[0]
@@ -103,9 +104,11 @@ def test_steady_cruise_holding_and_gap_feathering_never_starves_speed():
                        standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == pytest.approx(
       accel_envelope(v, v, 0.0, STANDARD_PROFILE))
 
-  # Envelope rises monotonically up to GAP_FEATHER_MPS (4.5 m/s) and holds full comfort ceiling past it
-  envs = [accel_envelope(12.0, 12.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 3.0, 4.5, 10.0)]
-  assert envs[0] < envs[1] < envs[2] < envs[3] == pytest.approx(envs[4])
+  # City feathering rises monotonically up to 4.5 m/s; Freeway feathering rises up to 3.0 m/s
+  envs_city = [accel_envelope(12.0, 12.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 3.0, 4.5, 10.0)]
+  assert envs_city[0] < envs_city[1] < envs_city[2] < envs_city[3] == pytest.approx(envs_city[4])
+  envs_hwy = [accel_envelope(30.0, 30.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 2.5, 3.0, 10.0)]
+  assert envs_hwy[0] < envs_hwy[1] < envs_hwy[2] < envs_hwy[3] == pytest.approx(envs_hwy[4])
 
 
 def test_turn_lateral_accel_softens_mid_corner_and_blooms_on_exit():

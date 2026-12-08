@@ -51,6 +51,7 @@ class StopTune:
   approach_requires_active: bool = False
   approach_decel_mps2: float = MODEL_APPROACH_DECEL
   standstill_clear_ns: int = STANDSTILL_CLEAR_NS
+  yield_light_to_lead: bool = False
 
 
 def vehicle_tune(fingerprint: str) -> StopTune:
@@ -63,8 +64,8 @@ def vehicle_tune(fingerprint: str) -> StopTune:
   if fingerprint == 'HYUNDAI_SANTA_FE_2022':
     return StopTune(reanchor_speed_tolerance=0.25, low_speed_hold_mps=2.5)
   if fingerprint == 'HONDA_CRV_5G':
-    return StopTune(should_stop_max_speed_mps=0.6, approach_requires_active=True,
-                    approach_decel_mps2=1.75, standstill_clear_ns=300_000_000)
+    return StopTune(should_stop_max_speed_mps=0.6, lead_veto_m=120.0, approach_requires_active=True,
+                    approach_decel_mps2=1.75, standstill_clear_ns=300_000_000, yield_light_to_lead=True)
   return StopTune()
 
 
@@ -295,6 +296,11 @@ class ForceStop:
     else:
       self.timer = max(0, self.timer - DT_MDL * .25)
     force = self.timer >= STOP_COMMIT_TIME_S or self.forcing and not frame.standstill or held
+    if (tune.yield_light_to_lead and not held and self.forcing and self.from_light and
+        not frame.standstill and not self.sign_confirmed and not frame.sign and (lead or frame.tracking_lead)):
+      self.forcing = self.from_light = force = False
+      self.timer = 0
+      self.light_clear_ns = 0
     light_cleared = (not held and self.forcing and self.from_light and not frame.standstill and not self.sign_confirmed and
                      available and not frame.light and not frame.sign and go_scene)
     low_speed_hold = (light_cleared and tune.low_speed_hold_mps is not None and self.entry_speed is not None and

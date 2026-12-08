@@ -747,3 +747,45 @@ class Ioniq5PreviewTests(unittest.TestCase):
     self.assertFalse(crv_p.should_stop)
     self.assertTrue(oth_p.manual_hold)
     self.assertTrue(oth_p.should_stop)
+
+  def test_crv_5g_yields_light_forcestop_to_lead_beyond_75m_and_on_late_lead(self):
+    crv_tune = vehicle_tune('HONDA_CRV_5G')
+    other_tune = vehicle_tune('OTHER')
+    self.assertEqual(crv_tune.lead_veto_m, 120.0)
+    self.assertTrue(crv_tune.yield_light_to_lead)
+    self.assertEqual(other_tune.lead_veto_m, 75.0)
+    self.assertFalse(other_tune.yield_light_to_lead)
+
+    # A lead at 102 m (past stock 75 m veto) prevents CR-V from committing a light ForceStop
+    crv_far = ForceStop()
+    other_far = ForceStop()
+    for tick in range(15):
+      crv_p = crv_far.step(frame(tick, speed_mps=12.5, horizon_m=87.5, light=True,
+                                 lead_present=True, lead_distance_m=102.0, lead_speed_mps=8.0), crv_tune)
+      oth_p = other_far.step(frame(tick, speed_mps=12.5, horizon_m=87.5, light=True,
+                                   lead_present=True, lead_distance_m=102.0, lead_speed_mps=8.0), other_tune)
+    self.assertFalse(crv_p.forcing)
+    self.assertIsNone(crv_p.speed_ceiling_mps)
+    self.assertTrue(oth_p.forcing)
+
+    # Already-committed light ForceStop yields immediately when a lead enters inside 120 m (OTHER stays latched)
+    crv_latch = ForceStop()
+    other_latch = ForceStop()
+    for tick in range(12):
+      crv_latch.step(frame(tick, speed_mps=15.0, horizon_m=85.0, light=True), crv_tune)
+      other_latch.step(frame(tick, speed_mps=15.0, horizon_m=85.0, light=True), other_tune)
+    crv_after = crv_latch.step(frame(12, speed_mps=11.0, horizon_m=60.0, light=True,
+                                     lead_present=True, lead_distance_m=68.0, lead_speed_mps=1.5), crv_tune)
+    oth_after = other_latch.step(frame(12, speed_mps=11.0, horizon_m=60.0, light=True,
+                                       lead_present=True, lead_distance_m=68.0, lead_speed_mps=1.5), other_tune)
+    self.assertFalse(crv_after.forcing)
+    self.assertIsNone(crv_after.speed_ceiling_mps)
+    self.assertTrue(oth_after.forcing)
+
+    # Confirmed stop sign is never cancelled when a lead appears ahead
+    crv_sign = ForceStop()
+    for tick in range(10):
+      crv_sign.step(frame(tick, speed_mps=10.0, horizon_m=30.0, sign=True), crv_tune)
+    sign_after = crv_sign.step(frame(10, speed_mps=8.0, horizon_m=25.0, sign=True,
+                                     lead_present=True, lead_distance_m=40.0, lead_speed_mps=1.0), crv_tune)
+    self.assertTrue(sign_after.forcing)

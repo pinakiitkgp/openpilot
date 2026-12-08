@@ -16,6 +16,7 @@ from openpilot.starpilot.longitudinal.crv_launch import (
   comfort_jerk,
   eligible,
   freeway_weight,
+  glide_jerk,
   turn_scale,
 )
 
@@ -59,13 +60,16 @@ def test_continuous_all_speed_comfort_curves_strictly_smooth_0_to_90mph():
 
   assert freeway_weight(22.4, 22.4) == 0.0
   assert freeway_weight(26.8, 26.8) == 1.0
-  assert comfort_accel(0.0, RELAXED_PROFILE) >= 0.80
-  assert comfort_accel(0.0, STANDARD_PROFILE) >= 0.95
-  assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.25
-  # City (<= 50 mph set) keeps 35 mph gentle, while Freeway (>= 60 mph set) stays responsive on merges & highway
-  assert comfort_accel(15.6, STANDARD_PROFILE, 22.4) <= 0.56
-  assert comfort_accel(15.6, STANDARD_PROFILE, 31.3) >= 0.75
-  assert 0.52 <= comfort_accel(31.3, STANDARD_PROFILE, 31.3) <= 0.60
+  assert comfort_accel(0.0, RELAXED_PROFILE) >= 0.85
+  assert comfort_accel(0.0, STANDARD_PROFILE) >= 1.05
+  assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.30
+  # City (<= 50 mph set) tapers cleanly by 35 mph toward 45 mph set speed, while Freeway (>= 60 mph set) stays responsive
+  assert accel_envelope(15.6, 20.12, 0.0, STANDARD_PROFILE) <= 0.52
+  assert comfort_accel(15.6, STANDARD_PROFILE, 31.3) >= 0.78
+  assert 0.54 <= comfort_accel(31.3, STANDARD_PROFILE, 31.3) <= 0.62
+  assert glide_jerk(15.0, RELAXED_PROFILE, 20.12) < glide_jerk(15.0, STANDARD_PROFILE, 20.12) < glide_jerk(15.0, AGGRESSIVE_PROFILE, 20.12)
+  assert glide_jerk(15.0, STANDARD_PROFILE, 22.4) == pytest.approx(0.028)
+  assert glide_jerk(28.0, STANDARD_PROFILE, 31.3) == pytest.approx(0.055)
 
 
 def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
@@ -97,21 +101,31 @@ def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
   assert prev == pytest.approx(comfort_accel(0.0, STANDARD_PROFILE), abs=1e-3)
 
 
-def test_steady_cruise_holding_and_gap_feathering_never_starves_speed():
+def test_kinematic_glide_tapers_smoothly_to_set_speed():
+  MPH = 0.44704
   shaper = CrvSmoothLaunch(_cp(), DT_MDL)
   for v in (10.0, 20.0, 35.0):
-    # At v_ego == v_cruise (dv = 0), steady positive cruise demands (<= a_hold) pass through untouched
-    assert shaper.step(target=0.30, prev_target=0.30, v_ego=v, v_cruise=v, personality=P.standard,
-                       standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 0.30
-    assert shaper.step(target=1.5, prev_target=1.5, v_ego=v, v_cruise=v, personality=P.standard,
-                       standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == pytest.approx(
-      accel_envelope(v, v, 0.0, STANDARD_PROFILE))
+    # At v_ego == v_cruise (dv = 0), positive throttle ceiling tapers cleanly to 0.0
+    assert accel_envelope(v, v, 0.0, STANDARD_PROFILE) == pytest.approx(0.0, abs=1e-9)
+    assert shaper.step(target=1.5, prev_target=0.1, v_ego=v, v_cruise=v, personality=P.standard,
+                       standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == 0.0
+    # At small positive gap (dv = 0.20 m/s), glide >= 0.10 m/s^2 so small recovery nudges pass through
+    assert accel_envelope(v, v + 0.20, 0.0, STANDARD_PROFILE) >= 0.10
 
-  # City feathering rises monotonically up to 4.5 m/s; Freeway feathering rises up to 3.0 m/s
-  envs_city = [accel_envelope(12.0, 12.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 3.0, 4.5, 10.0)]
-  assert envs_city[0] < envs_city[1] < envs_city[2] < envs_city[3] == pytest.approx(envs_city[4])
-  envs_hwy = [accel_envelope(30.0, 30.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 2.5, 3.0, 10.0)]
-  assert envs_hwy[0] < envs_hwy[1] < envs_hwy[2] < envs_hwy[3] == pytest.approx(envs_hwy[4])
+  # Across 35 -> 45 mph (v_cruise = 20.12 m/s, City mode), accel_envelope tapers monotonically to 0.0
+  vc_45 = 45.0 * MPH
+  e35, e40, e42, e43, e44, e45 = [accel_envelope(m * MPH, vc_45, 0.0, STANDARD_PROFILE) for m in (35, 40, 42, 43, 44, 45)]
+  assert 0.48 <= e35 <= 0.52
+  assert 0.33 <= e40 <= 0.37
+  assert e35 > e40 > e42 > e43 > e44 > e45 == pytest.approx(0.0, abs=1e-9)
+
+  # Freeway (65 mph set) keeps firmer approach accel 5 mph below set speed than City (45 mph set)
+  e_city_5_below = accel_envelope(40.0 * MPH, 45.0 * MPH, 0.0, STANDARD_PROFILE)
+  e_hwy_5_below = accel_envelope(60.0 * MPH, 65.0 * MPH, 0.0, STANDARD_PROFILE)
+  assert e_hwy_5_below > e_city_5_below
+
+  # Standstill (v_ego = 0.0) keeps full base launch accel even with low set speed
+  assert accel_envelope(0.0, 2.2, 0.0, STANDARD_PROFILE) == pytest.approx(comfort_accel(0.0, STANDARD_PROFILE))
 
 
 def test_turn_lateral_accel_softens_mid_corner_and_blooms_on_exit():
@@ -248,7 +262,7 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
   assert p_close.accel_boost.total_boost == 0.0 and p_far.accel_boost.total_boost == 0.0
   assert p_close.mpc._cached_cost_weights == p_far.mpc._cached_cost_weights
   assert out_close == pytest.approx(out_far, abs=1e-6)
-  assert 0.80 <= max(out_close) <= 0.96
+  assert 0.85 <= max(out_close) <= 1.06
 
   # Switching Galaxy to Aggressive (0) enables native Aggressive behavior & adopts 0.95s default
   p_agg, out_agg = run_launch(P.aggressive)

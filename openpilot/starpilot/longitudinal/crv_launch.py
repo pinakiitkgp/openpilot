@@ -15,8 +15,6 @@ V_BP = (0.0, 6.7, 13.4, 20.0, 25.0, 35.0)
 FREEWAY_BLEND_BP = (22.4, 26.8)
 TURN_LAT_BP = (1.0, 2.5)
 TURN_ACCEL_FLOOR = 0.50
-CITY_GAP_FEATHER_MPS = 4.5
-FREEWAY_GAP_FEATHER_MPS = 3.0
 STANDSTILL_GAP_SPEED_BP = (0.5, 2.0)
 
 
@@ -26,29 +24,33 @@ class _Profile:
   j_city: tuple[float, ...]
   a_hwy: tuple[float, ...]
   j_hwy: tuple[float, ...]
-  a_hold: float
+  j_glide_city: float
+  j_glide_hwy: float
 
 
 RELAXED_PROFILE = _Profile(
-  a_city=(0.80, 0.68, 0.48, 0.40, 0.36, 0.32),
-  j_city=(0.60, 0.45, 0.34, 0.28, 0.24, 0.20),
-  a_hwy=(0.80, 0.74, 0.65, 0.58, 0.50, 0.42),
-  j_hwy=(0.60, 0.52, 0.44, 0.40, 0.34, 0.28),
-  a_hold=0.25,
+  a_city=(0.85, 0.72, 0.54, 0.44, 0.38, 0.32),
+  j_city=(0.65, 0.48, 0.36, 0.30, 0.25, 0.20),
+  a_hwy=(0.85, 0.78, 0.68, 0.60, 0.52, 0.44),
+  j_hwy=(0.65, 0.55, 0.46, 0.42, 0.36, 0.30),
+  j_glide_city=0.020,
+  j_glide_hwy=0.040,
 )
 STANDARD_PROFILE = _Profile(
-  a_city=(0.95, 0.82, 0.58, 0.48, 0.44, 0.38),
-  j_city=(0.75, 0.55, 0.42, 0.35, 0.30, 0.25),
-  a_hwy=(0.95, 0.90, 0.80, 0.72, 0.62, 0.52),
-  j_hwy=(0.75, 0.65, 0.55, 0.50, 0.42, 0.36),
-  a_hold=0.30,
+  a_city=(1.05, 0.88, 0.68, 0.55, 0.48, 0.40),
+  j_city=(0.85, 0.62, 0.46, 0.38, 0.32, 0.26),
+  a_hwy=(1.05, 0.96, 0.84, 0.74, 0.64, 0.54),
+  j_hwy=(0.85, 0.72, 0.60, 0.52, 0.44, 0.38),
+  j_glide_city=0.028,
+  j_glide_hwy=0.055,
 )
 AGGRESSIVE_PROFILE = _Profile(
-  a_city=(1.25, 1.05, 0.80, 0.65, 0.58, 0.50),
-  j_city=(1.10, 0.85, 0.65, 0.52, 0.44, 0.38),
-  a_hwy=(1.25, 1.15, 1.00, 0.90, 0.78, 0.65),
-  j_hwy=(1.10, 0.95, 0.80, 0.70, 0.58, 0.48),
-  a_hold=0.40,
+  a_city=(1.30, 1.10, 0.86, 0.70, 0.60, 0.52),
+  j_city=(1.15, 0.90, 0.68, 0.55, 0.46, 0.38),
+  a_hwy=(1.30, 1.20, 1.04, 0.92, 0.80, 0.66),
+  j_hwy=(1.15, 1.00, 0.85, 0.72, 0.60, 0.50),
+  j_glide_city=0.045,
+  j_glide_hwy=0.085,
 )
 
 
@@ -93,6 +95,12 @@ def comfort_jerk(v_ego: float, profile: _Profile, v_cruise: float | None = None)
   return (1.0 - w) * j_c + w * j_h
 
 
+def glide_jerk(v_ego: float, profile: _Profile, v_cruise: float | None = None) -> float:
+  """Constant negative-jerk rate (m/s^3) for kinematic approach glide into set speed."""
+  w = freeway_weight(v_ego, v_cruise)
+  return (1.0 - w) * profile.j_glide_city + w * profile.j_glide_hwy
+
+
 def turn_scale(lat_accel: float) -> float:
   """Soften positive throttle ceiling during sharper turns."""
   ay = abs(float(lat_accel)) if math.isfinite(lat_accel) else 0.0
@@ -100,16 +108,15 @@ def turn_scale(lat_accel: float) -> float:
 
 
 def accel_envelope(v_ego: float, v_cruise: float, lat_accel: float, profile: _Profile) -> float:
-  """Combined City/Freeway speed ceiling, cruise-gap feathering, and turn comfort envelope."""
+  """Combined City/Freeway speed ceiling, constant-jerk kinematic glide, and turn comfort envelope."""
   v = max(0.0, float(v_ego))
   vc = max(0.0, float(v_cruise))
-  w = freeway_weight(v, vc)
   a_base = comfort_accel(v, profile, vc)
   dv = max(0.0, vc - v)
-  gap_feather = (1.0 - w) * CITY_GAP_FEATHER_MPS + w * FREEWAY_GAP_FEATHER_MPS
+  j_glide = glide_jerk(v, profile, vc)
+  a_glide = min(a_base, math.sqrt(2.0 * j_glide * dv))
   w_gap = float(np.interp(v, STANDSTILL_GAP_SPEED_BP, (0.0, 1.0)))
-  a_gap = float(np.interp(dv, (0.0, gap_feather), (profile.a_hold, a_base)))
-  return ((1.0 - w_gap) * a_base + w_gap * a_gap) * turn_scale(lat_accel)
+  return ((1.0 - w_gap) * a_base + w_gap * a_glide) * turn_scale(lat_accel)
 
 
 class CrvSmoothLaunch:

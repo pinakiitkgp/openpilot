@@ -63,7 +63,8 @@ def vehicle_tune(fingerprint: str) -> StopTune:
   if fingerprint == 'HYUNDAI_SANTA_FE_2022':
     return StopTune(reanchor_speed_tolerance=0.25, low_speed_hold_mps=2.5)
   if fingerprint == 'HONDA_CRV_5G':
-    return StopTune(should_stop_max_speed_mps=0.6, approach_decel_mps2=1.25, standstill_clear_ns=300_000_000)
+    return StopTune(should_stop_max_speed_mps=0.6, approach_requires_active=True,
+                    approach_decel_mps2=1.75, standstill_clear_ns=300_000_000)
   return StopTune()
 
 

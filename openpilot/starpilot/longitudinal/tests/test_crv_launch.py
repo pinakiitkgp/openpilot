@@ -376,6 +376,38 @@ def test_crv_5g_set_speed_assist_holds_gentle_freeway_curves_and_fades_tight_cur
   assert ctl_stop.update(sm_red, a_model=0.0, a_chill=1.2, is_e2e=True, reset_state=False,
                          highway_curve_fade=True) == pytest.approx(0.0)
 
+  # CR-V SetSpeedAssist resists Chronos's gentle early coast (-0.22 m/s^2 & 8-10 s tail dip) while dropping at once for real braking
+  ctl_coast = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
+  ctl_def_coast = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
+  vel_tail_dip = np.where(T_IDXS > 6.0, 22.0, 24.5)  # dip only past 6 s (2.5 m/s drop over 10 s, 0 over 6 s)
+  sm_coast = build_sm(24.5, plan_v=vel_tail_dip)
+  for _ in range(40):
+    out_crv_coast = ctl_coast.update(sm_coast, a_model=-0.22, a_chill=0.25, is_e2e=True, reset_state=False,
+                                     highway_curve_fade=True)
+    out_def_coast = ctl_def_coast.update(sm_coast, a_model=-0.22, a_chill=0.25, is_e2e=True, reset_state=False,
+                                         highway_curve_fade=False)
+  assert ctl_coast.gain == pytest.approx(1.0)
+  assert out_crv_coast == pytest.approx(0.25, abs=1e-4)
+  assert ctl_def_coast.gain < 0.5
+  assert out_def_coast < 0.1
+
+  # Real Chronos braking (a_model = -0.60) or near-term 6 s slowdown (>= 3.6 m/s drop) clears lift to 0 in one frame
+  out_real_brake = ctl_coast.update(sm_coast, a_model=-0.60, a_chill=0.25, is_e2e=True, reset_state=False,
+                                    highway_curve_fade=True)
+  assert ctl_coast.gain == pytest.approx(0.0)
+  assert out_real_brake == pytest.approx(-0.60)
+
+  ctl_near_stop = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=DT_MDL)
+  sm_cruise = build_sm(24.5, plan_v=np.full(len(T_IDXS), 24.5))
+  for _ in range(30):
+    ctl_near_stop.update(sm_cruise, a_model=0.0, a_chill=0.25, is_e2e=True, reset_state=False, highway_curve_fade=True)
+  assert ctl_near_stop.gain == pytest.approx(1.0)
+  vel_6s_stop = np.where(T_IDXS <= 6.0, 20.5, 20.5)
+  sm_6s_stop = build_sm(24.5, plan_v=vel_6s_stop)  # 4.0 m/s drop inside 6 s => -0.67 m/s^2 <= -0.55
+  out_6s = ctl_near_stop.update(sm_6s_stop, a_model=-0.15, a_chill=0.25, is_e2e=True, reset_state=False, highway_curve_fade=True)
+  assert ctl_near_stop.gain == pytest.approx(0.0)
+  assert out_6s == pytest.approx(-0.15)
+
 
 def test_crv_5g_planner_does_not_choke_launch():
   from opendbc.car import gen_empty_fingerprint

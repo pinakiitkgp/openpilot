@@ -706,27 +706,27 @@ class Ioniq5PreviewTests(unittest.TestCase):
     stopped_plan = crv_owner.step(frame(31, speed_mps=0.5, horizon_m=10.), crv_tune)
     self.assertTrue(stopped_plan.should_stop)
 
-  def test_crv_5g_starts_early_precommit_approach_for_high_speed_stops(self):
+  def test_crv_5g_gates_precommit_approach_beyond_100m_and_releases_fast_on_green(self):
     crv_tune = vehicle_tune('HONDA_CRV_5G')
     other_tune = vehicle_tune('OTHER')
-    gated_tune = StopTune(should_stop_max_speed_mps=0.6, approach_requires_active=True)
-    self.assertFalse(crv_tune.approach_requires_active)
-    self.assertEqual(crv_tune.approach_decel_mps2, 1.25)
+    unconstrained_tune = StopTune(should_stop_max_speed_mps=0.6, approach_requires_active=False)
+    self.assertTrue(crv_tune.approach_requires_active)
+    self.assertEqual(crv_tune.approach_decel_mps2, 1.75)
 
     crv_owner = ForceStop()
-    gated_owner = ForceStop()
+    unconstrained_owner = ForceStop()
     for tick in range(20):
-      crv_plan = crv_owner.step(frame(tick, speed_mps=24.5, horizon_m=155.0, sign=True), crv_tune)
-      gated_plan = gated_owner.step(frame(tick, speed_mps=24.5, horizon_m=155.0, sign=True), gated_tune)
-      self.assertIsNotNone(crv_plan.speed_ceiling_mps)
-      self.assertEqual(crv_plan.approach_distance_m, 155.0)
-      self.assertFalse(gated_plan.forcing)
-      self.assertIsNone(gated_plan.speed_ceiling_mps)
-      self.assertEqual(gated_plan.approach_distance_m, 0.0)
+      crv_plan = crv_owner.step(frame(tick, speed_mps=24.5, horizon_m=155.0, light=True), crv_tune)
+      unc_plan = unconstrained_owner.step(frame(tick, speed_mps=24.5, horizon_m=155.0, light=True), unconstrained_tune)
+      self.assertFalse(crv_plan.forcing)
+      self.assertIsNone(crv_plan.speed_ceiling_mps)
+      self.assertEqual(crv_plan.approach_distance_m, 0.0)
+      self.assertIsNotNone(unc_plan.speed_ceiling_mps)
+      self.assertEqual(unc_plan.approach_distance_m, 155.0)
 
-    # For no-lead lights, CR-V 1.25 m/s^2 gives a later/higher speed ceiling than stock 0.65 m/s^2
-    crv_light = ForceStop().step(frame(0, speed_mps=14.5, horizon_m=155.0, light=True), crv_tune)
-    other_light = ForceStop().step(frame(0, speed_mps=14.5, horizon_m=155.0, light=True), other_tune)
+    # Inside < 100 m on no-lead lights, CR-V 1.75 m/s^2 gives a later/higher speed ceiling than stock 0.65 m/s^2
+    crv_light = ForceStop().step(frame(0, speed_mps=14.5, horizon_m=80.0, light=True), crv_tune)
+    other_light = ForceStop().step(frame(0, speed_mps=14.5, horizon_m=80.0, light=True), other_tune)
     assert crv_light.speed_ceiling_mps is not None and other_light.speed_ceiling_mps is not None
     self.assertGreater(crv_light.speed_ceiling_mps, other_light.speed_ceiling_mps)
 
@@ -747,13 +747,3 @@ class Ioniq5PreviewTests(unittest.TestCase):
     self.assertFalse(crv_p.should_stop)
     self.assertTrue(oth_p.manual_hold)
     self.assertTrue(oth_p.should_stop)
-
-    for tick in range(20, 35):
-      gated_plan = gated_owner.step(frame(tick, speed_mps=15.0, horizon_m=80.0, sign=True), gated_tune)
-      if tick == 20:
-        self.assertFalse(gated_plan.forcing)
-        self.assertEqual(gated_plan.approach_distance_m, 80.0)
-        self.assertIsNotNone(gated_plan.speed_ceiling_mps)
-        self.assertIsNotNone(gated_plan.obstacle_m)
-    self.assertTrue(gated_plan.forcing)
-    self.assertIsNotNone(gated_plan.speed_ceiling_mps)

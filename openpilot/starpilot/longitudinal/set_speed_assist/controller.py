@@ -95,8 +95,6 @@ CRV_LAUNCH_PLAN_DELTA = 1.5     # m/s (model trajectory must plan to speed up by
 CRV_LAUNCH_FULL_SPEED = 2.5     # m/s (~5.6 mph)
 CRV_LAUNCH_START_GAIN = 0.55    # start lifting right off standstill once model says GO
 CRV_LAUNCH_REENGAGE_JERK = 1.0  # m/s^3 below 15 mph (6.7 m/s), blending back to self.reengage_jerk by 15.0 m/s
-CRV_GAIN_BP = [-0.55, -0.25]    # m/s^2: hold set speed through Chronos's gentle early coast (-0.10..-0.25), drop to 0 by real braking (-0.55)
-CRV_SLOWDOWN_HORIZON = 6.0      # s: ignore noisy 6-10 s distant coast tail while dropping immediately when a real stop enters 6 s
 # The planned slowdown, read through GAIN_BP as its mean over HORIZON: the plan ending 1-3 m/s under
 # the current speed (its far end flickers by about 1 m/s on a straight road), or a lead closing this
 # fast. A lead counts in full under 15 s to contact and not at all past 25 s.
@@ -128,15 +126,14 @@ LEAD_GATE_FADE_IN_S = 2.0
 
 T_IDXS = np.asarray(ModelConstants.T_IDXS)
 HORIZON_MASK = T_IDXS <= HORIZON
-CRV_SLOWDOWN_MASK = T_IDXS <= CRV_SLOWDOWN_HORIZON
 CRV_CITY_CURVE_MASK = T_IDXS <= CRV_CITY_CURVE_HORIZON
 CRV_HWY_CURVE_MASK = T_IDXS <= CRV_HWY_CURVE_HORIZON
 
 
-def planned_slowdown(v_ego: float, plan_v: np.ndarray, lead, horizon_mask=HORIZON_MASK) -> float:
+def planned_slowdown(v_ego: float, plan_v: np.ndarray, lead) -> float:
   """m/s the car is set to shed over the horizon: down to the plan's lowest speed, or a closing
   lead's closing speed as it nears contact."""
-  drop = v_ego - float(np.min(plan_v[horizon_mask]))
+  drop = v_ego - float(np.min(plan_v[HORIZON_MASK]))
   if lead.present and math.isfinite(lead.vRel) and math.isfinite(lead.dRel) and lead.vRel < 0.:
     ttc = max(lead.dRel, 0.) / -lead.vRel
     drop = max(drop, -lead.vRel * float(np.interp(ttc, LEAD_TTC_BP, [1., 0.])))
@@ -238,12 +235,8 @@ class SetSpeedAssistController:
       fade = float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.]))
 
     self.floor = a_chill
-    slowdown_horizon = CRV_SLOWDOWN_HORIZON if highway_curve_fade else HORIZON
-    slowdown_mask = CRV_SLOWDOWN_MASK if highway_curve_fade else HORIZON_MASK
-    gain_bp = CRV_GAIN_BP if highway_curve_fade else GAIN_BP
     # the model's decision, now and over its plan: a gentle coast toward a stop still lets go
-    self.plan_fade = float(np.interp(-planned_slowdown(v_ego, vel, sm['radarState'].leadOne, slowdown_mask) / slowdown_horizon,
-                                     gain_bp, [0., 1.]))
+    self.plan_fade = float(np.interp(-planned_slowdown(v_ego, vel, sm['radarState'].leadOne) / HORIZON, GAIN_BP, [0., 1.]))
     # stop-and-go stays the model's: the gain fades in above walking pace (unless CR-V launch clearly says GO)
     launch_go = (highway_curve_fade and a_model >= CRV_LAUNCH_MODEL_ACCEL and self.plan_fade > 0.5 and
                  float(np.max(vel[HORIZON_MASK])) >= v_ego + CRV_LAUNCH_PLAN_DELTA)
@@ -253,7 +246,7 @@ class SetSpeedAssistController:
     else:
       speed_gain = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
       reengage_jerk = self.reengage_jerk
-    self.gain = min(float(np.interp(a_model, gain_bp, [0., 1.])), self.plan_fade) * speed_gain
+    self.gain = min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) * speed_gain
     gap = max(0., self.floor - a_model)
     fade_step = self.fade_jerk * self.dt / max(gap, MIN_GAP)
     self.fade = fade if self._fresh else float(np.clip(fade, self.fade - fade_step, self.fade + fade_step))

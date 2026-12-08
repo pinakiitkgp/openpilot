@@ -1,4 +1,4 @@
-"""Clean City (<= 55 mph) vs. Freeway (>= 65 mph) positive throttle shaper for HONDA_CRV_5G."""
+"""Clean City (<= 50 mph) vs. Freeway (>= 60 mph) positive throttle shaper for HONDA_CRV_5G."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from openpilot.cereal import log
 
 # Speed breakpoints in m/s: 0, 15, 30, 45, 56, 78 mph.
 V_BP = (0.0, 6.7, 13.4, 20.0, 25.0, 35.0)
-# Set speeds <= 55 mph stay in City mode; >= 65 mph use Freeway mode (smooth blend across 55-65 mph).
-FREEWAY_BLEND_BP = (24.6, 29.1)
+# Set speeds <= 50 mph stay in City mode; >= 60 mph use Freeway mode (smooth blend across 50-60 mph).
+FREEWAY_BLEND_BP = (22.4, 26.8)
 TURN_LAT_BP = (1.0, 2.5)
 TURN_ACCEL_FLOOR = 0.50
 CITY_GAP_FEATHER_MPS = 4.5
@@ -68,7 +68,7 @@ def select_profile(personality) -> _Profile:
 
 
 def freeway_weight(v_ego: float, v_cruise: float | None = None) -> float:
-  """0.0 at <= 55 mph (City), 1.0 at >= 65 mph (Freeway), smooth linear blend between."""
+  """0.0 at <= 50 mph (City), 1.0 at >= 60 mph (Freeway), smooth linear blend between."""
   v_ref = max(0.0, float(v_ego))
   if v_cruise is not None:
     v_ref = max(v_ref, max(0.0, float(v_cruise)))

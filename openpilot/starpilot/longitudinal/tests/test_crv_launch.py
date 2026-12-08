@@ -15,6 +15,7 @@ from openpilot.starpilot.longitudinal.crv_launch import (
   comfort_accel,
   comfort_jerk,
   eligible,
+  freeway_weight,
   turn_scale,
 )
 
@@ -41,10 +42,10 @@ def test_only_eligible_for_crv_5g_with_op_long():
 
 
 def test_continuous_all_speed_comfort_curves_strictly_smooth_0_to_90mph():
-  city_speeds = [0.5 * i for i in range(50)]  # 0.0 -> 24.5 m/s (0 -> 55 mph)
+  city_speeds = [0.5 * i for i in range(45)]  # 0.0 -> 22.0 m/s (0 -> 49.2 mph, <= 50 mph)
   hwy_speeds = [0.5 * i for i in range(85)]   # 0.0 -> 42.0 m/s (0 -> 94 mph)
 
-  for vc, speeds in ((24.6, city_speeds), (31.3, hwy_speeds)):
+  for vc, speeds in ((22.4, city_speeds), (31.3, hwy_speeds)):
     std_a = [comfort_accel(v, STANDARD_PROFILE, vc) for v in speeds]
     std_j = [comfort_jerk(v, STANDARD_PROFILE, vc) for v in speeds]
     rel_a = [comfort_accel(v, RELAXED_PROFILE, vc) for v in speeds]
@@ -56,11 +57,13 @@ def test_continuous_all_speed_comfort_curves_strictly_smooth_0_to_90mph():
     for ra, sa, aa in zip(rel_a, std_a, agg_a, strict=True):
       assert ra <= sa < aa
 
+  assert freeway_weight(22.4, 22.4) == 0.0
+  assert freeway_weight(26.8, 26.8) == 1.0
   assert comfort_accel(0.0, RELAXED_PROFILE) >= 0.80
   assert comfort_accel(0.0, STANDARD_PROFILE) >= 0.95
   assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.25
-  # City (<= 55 mph set) keeps 35 mph gentle, while Freeway (>= 65 mph set) stays responsive on merges & highway
-  assert comfort_accel(15.6, STANDARD_PROFILE, 24.6) <= 0.56
+  # City (<= 50 mph set) keeps 35 mph gentle, while Freeway (>= 60 mph set) stays responsive on merges & highway
+  assert comfort_accel(15.6, STANDARD_PROFILE, 22.4) <= 0.56
   assert comfort_accel(15.6, STANDARD_PROFILE, 31.3) >= 0.75
   assert 0.52 <= comfort_accel(31.3, STANDARD_PROFILE, 31.3) <= 0.60
 

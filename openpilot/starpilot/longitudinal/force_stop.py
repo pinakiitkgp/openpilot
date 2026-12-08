@@ -50,6 +50,7 @@ class StopTune:
   should_stop_max_speed_mps: float | None = None
   approach_requires_active: bool = False
   approach_decel_mps2: float = MODEL_APPROACH_DECEL
+  standstill_clear_ns: int = STANDSTILL_CLEAR_NS
 
 
 def vehicle_tune(fingerprint: str) -> StopTune:
@@ -62,7 +63,7 @@ def vehicle_tune(fingerprint: str) -> StopTune:
   if fingerprint == 'HYUNDAI_SANTA_FE_2022':
     return StopTune(reanchor_speed_tolerance=0.25, low_speed_hold_mps=2.5)
   if fingerprint == 'HONDA_CRV_5G':
-    return StopTune(should_stop_max_speed_mps=0.6, approach_decel_mps2=1.25)
+    return StopTune(should_stop_max_speed_mps=0.6, approach_decel_mps2=1.25, standstill_clear_ns=300_000_000)
   return StopTune()
 
 
@@ -270,7 +271,7 @@ class ForceStop:
         self.standstill_clear_ns = now
     hold_expired = self.standstill_reason not in (None, 'sign') and (
       now - self.standstill_since_ns >= STANDSTILL_HOLD_NS or
-      self.standstill_clear_ns > 0 and now - self.standstill_clear_ns >= STANDSTILL_CLEAR_NS)
+      self.standstill_clear_ns > 0 and now - self.standstill_clear_ns >= tune.standstill_clear_ns)
     if held_before and frame.standstill and frame.resume_requested:
       self.resume_until_ns = now + 6_000_000_000
     if abs(speed) >= 2.0 or frame.lead_present or frame.tracking_lead:

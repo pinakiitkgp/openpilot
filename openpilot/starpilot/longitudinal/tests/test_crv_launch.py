@@ -433,6 +433,23 @@ def test_crv_5g_closer_stop_gap_in_mpc_and_bosch_a_stop_gap():
                       v_ego=0.2, standstill=False, reset_state=False) == (sg.NO_GAS_ACCEL, True)
   assert crv_gap.holding
 
+  # CR-V releases earlier on lead departure (vLead=0.50 m/s or gap growth +0.30 m at 0.28 m/s) while Civic still holds
+  l_move = SimpleNamespace(present=True, radar=True, dRel=4.8, vLead=0.50)
+  assert crv_gap.step(lead_one=l_move, lead_two=SimpleNamespace(present=False), target=0.4, should_stop=False,
+                      v_ego=0.0, standstill=True, reset_state=False) == (0.4, False)
+  assert not crv_gap.holding
+  assert civic_gap.step(lead_one=l_move, lead_two=SimpleNamespace(present=False), target=0.4, should_stop=False,
+                        v_ego=0.0, standstill=True, reset_state=False) == (sg.NO_GAS_ACCEL, True)
+  assert civic_gap.holding
+
+  crv_gap2 = sg.BoschAStopGap(crv_cp)
+  assert crv_gap2.step(lead_one=l_close, lead_two=SimpleNamespace(present=False), target=0.1, should_stop=False,
+                       v_ego=0.0, standstill=True, reset_state=False) == (sg.NO_GAS_ACCEL, True)
+  l_open = SimpleNamespace(present=True, radar=True, dRel=5.10, vLead=0.28)
+  assert crv_gap2.step(lead_one=l_open, lead_two=SimpleNamespace(present=False), target=0.4, should_stop=False,
+                       v_ego=0.0, standstill=True, reset_state=False) == (0.4, False)
+  assert not crv_gap2.holding
+
 
 def test_crv_far_follow_smoother_calms_highway_chatter_and_bypasses_braking():
   from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFarFollowSmoother

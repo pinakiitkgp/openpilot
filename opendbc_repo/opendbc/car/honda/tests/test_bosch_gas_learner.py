@@ -250,16 +250,22 @@ def test_crv_5g_standstill_launch_delivers_full_table_and_fast_ramp():
   gas_moving, brk_moving = run_launch(2.0, crv_gl.CRV_PITCH_BIAS)
   assert not brk_moving and gas_moving > 900.0
 
-  assert owner(CAR.HONDA_CRV_5G).brake_edge.launch_gas_ramp_s == pytest.approx(0.20)
+  assert owner(CAR.HONDA_CRV_5G).brake_edge.launch_gas_ramp_s == pytest.approx(0.15)
   assert owner(CAR.HONDA_CIVIC_BOSCH).brake_edge.launch_gas_ramp_s == pytest.approx(0.5)
 
-  # Standstill breakaway preload lifts initial low accel to ~430 and fades cleanly out by 0.6 m/s
+  # Standstill breakaway preload lifts initial low accel to ~545 flat (higher uphill), fading out by 0.6 m/s
   c_pre = owner(CAR.HONDA_CRV_5G)
   c_pre.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS, 0.0))
   cc_p, cs_p = inputs(speed=0.0, measured=0.0)
   for _ in range(20):
     _, gas_pre, _, brk_pre = c_pre.update(cc_p, cs_p, 0.10)
-  assert not brk_pre and gas_pre == pytest.approx(430.0)
+  assert not brk_pre and gas_pre == pytest.approx(545.0)
+  c_up = owner(CAR.HONDA_CRV_5G)
+  c_up.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS + math.radians(3.0), 0.0))
+  cc_u, cs_u = inputs(speed=0.0, measured=0.0)
+  for _ in range(20):
+    _, gas_up, _, brk_up = c_up.update(cc_u, cs_u, 0.10)
+  assert not brk_up and gas_up > 545.0
   c_roll = owner(CAR.HONDA_CRV_5G)
   c_roll.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS, 0.0))
   cc_r, cs_r = inputs(speed=0.6, measured=0.0)
@@ -267,13 +273,13 @@ def test_crv_5g_standstill_launch_delivers_full_table_and_fast_ramp():
     _, gas_roll, _, brk_roll = c_roll.update(cc_r, cs_r, 0.10)
   assert not brk_roll and gas_roll < 200.0
 
-  # from_stopping preserves fast 0.20 s ramp even when stopping clears >= 1 frame before brake release
+  # from_stopping preserves fast 0.15 s ramp even when stopping clears >= 1 frame before brake release
   edge = owner(CAR.HONDA_CRV_5G).brake_edge
   assert edge.update(-0.1, stopping=True, long_active=True) is True
   for _ in range(5):
     assert edge.update(-0.05, stopping=False, long_active=True) is True
   assert edge.update(0.30, stopping=False, long_active=True) is False
-  assert edge.ramp_s == pytest.approx(0.20)
+  assert edge.ramp_s == pytest.approx(0.15)
 
 
 def test_crv_learner_decouples_steady_cruise_from_gasfactor():

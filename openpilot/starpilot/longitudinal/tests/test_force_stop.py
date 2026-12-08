@@ -730,6 +730,24 @@ class Ioniq5PreviewTests(unittest.TestCase):
     assert crv_light.speed_ceiling_mps is not None and other_light.speed_ceiling_mps is not None
     self.assertGreater(crv_light.speed_ceiling_mps, other_light.speed_ceiling_mps)
 
+    # CR-V releases standstill ForceStop hold after 0.30 s clear green scene while OTHER still holds at 0.35 s
+    self.assertEqual(crv_tune.standstill_clear_ns, 300_000_000)
+    self.assertEqual(other_tune.standstill_clear_ns, 750_000_000)
+    crv_hold = ForceStop()
+    other_hold = ForceStop()
+    for tick in range(12):
+      crv_hold.step(frame(tick, speed_mps=5.0, horizon_m=30.0, light=True), crv_tune)
+      other_hold.step(frame(tick, speed_mps=5.0, horizon_m=30.0, light=True), other_tune)
+    crv_hold.step(frame(12, speed_mps=0.0, standstill=True, horizon_m=30.0, light=True), crv_tune)
+    other_hold.step(frame(12, speed_mps=0.0, standstill=True, horizon_m=30.0, light=True), other_tune)
+    for tick in range(13, 20):
+      crv_p = crv_hold.step(frame(tick, speed_mps=0.0, standstill=True, horizon_m=80.0, light=False, model_should_stop=False), crv_tune)
+      oth_p = other_hold.step(frame(tick, speed_mps=0.0, standstill=True, horizon_m=80.0, light=False, model_should_stop=False), other_tune)
+    self.assertFalse(crv_p.manual_hold)
+    self.assertFalse(crv_p.should_stop)
+    self.assertTrue(oth_p.manual_hold)
+    self.assertTrue(oth_p.should_stop)
+
     for tick in range(20, 35):
       gated_plan = gated_owner.step(frame(tick, speed_mps=15.0, horizon_m=80.0, sign=True), gated_tune)
       if tick == 20:

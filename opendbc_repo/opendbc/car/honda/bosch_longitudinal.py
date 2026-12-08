@@ -47,9 +47,10 @@ BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
-CRV_LAUNCH_GAS_RAMP_S = 0.20        # faster CR-V 5G brake-release gas ramp from standstill
-CRV_BREAKAWAY_GAS = 430.0           # smooth brake-hold release preload below 0.5 m/s
-CRV_BREAKAWAY_FADE_MPS = 0.5        # m/s (~1.1 mph), preload fades cleanly to 0 as wheels roll
+CRV_LAUNCH_GAS_RAMP_S = 0.15        # crisp CR-V 5G brake-release gas ramp from standstill
+CRV_BREAKAWAY_GAS = 545.0           # empirically right above CR-V 5G brake-hold release (~520-540)
+CRV_BREAKAWAY_HILL_GAIN = 500.0     # extra breakaway headroom per m/s^2 of uphill grade
+CRV_BREAKAWAY_FADE_MPS = 0.45       # m/s (~1.0 mph), preload fades cleanly to 0 as wheels roll
 
 CLASSIC_BOSCH_CARS = frozenset((
   CAR.HONDA_NBOX_2G,
@@ -294,7 +295,8 @@ class BoschLongitudinal:
     self.gas = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     stopping = actuators.longControlState == LongCtrlState.stopping
     if CC.longActive and not stopping and self.accel >= 0.05 and CS.out.vEgo < CRV_BREAKAWAY_FADE_MPS:
-      preload = float(np.interp(CS.out.vEgo, [0.0, CRV_BREAKAWAY_FADE_MPS], [CRV_BREAKAWAY_GAS, 0.0]))
+      breakaway = CRV_BREAKAWAY_GAS + max(0.0, eff_hill) * CRV_BREAKAWAY_HILL_GAIN
+      preload = float(np.interp(CS.out.vEgo, [0.0, CRV_BREAKAWAY_FADE_MPS], [breakaway, 0.0]))
       self.gas = max(self.gas, preload)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)

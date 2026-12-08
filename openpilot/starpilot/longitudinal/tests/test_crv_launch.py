@@ -59,8 +59,9 @@ def test_continuous_all_speed_comfort_curves_strictly_smooth_0_to_90mph():
   assert comfort_accel(0.0, RELAXED_PROFILE) >= 0.80
   assert comfort_accel(0.0, STANDARD_PROFILE) >= 0.95
   assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.25
-  # Clear City (< 45 mph) vs Freeway (> 56 mph) separation
-  assert comfort_accel(12.0, STANDARD_PROFILE) > 0.70 and comfort_accel(28.0, STANDARD_PROFILE) <= 0.48
+  # Clear City (< 45 mph) vs Freeway (> 56 mph) separation, with gentle 30-45 mph cruise build
+  assert comfort_accel(12.0, STANDARD_PROFILE) > 0.55 and comfort_accel(28.0, STANDARD_PROFILE) <= 0.42
+  assert comfort_accel(15.6, STANDARD_PROFILE) <= 0.56
 
 
 def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
@@ -102,8 +103,8 @@ def test_steady_cruise_holding_and_gap_feathering_never_starves_speed():
                        standstill=False, should_stop=False, reset_state=False, gas_pressed=False, brake_pressed=False) == pytest.approx(
       accel_envelope(v, v, 0.0, STANDARD_PROFILE))
 
-  # Envelope rises monotonically up to GAP_FEATHER_MPS (3.0 m/s) and holds full comfort ceiling past it
-  envs = [accel_envelope(12.0, 12.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 2.5, 3.0, 10.0)]
+  # Envelope rises monotonically up to GAP_FEATHER_MPS (4.5 m/s) and holds full comfort ceiling past it
+  envs = [accel_envelope(12.0, 12.0 + dv, 0.0, STANDARD_PROFILE) for dv in (0.0, 1.0, 3.0, 4.5, 10.0)]
   assert envs[0] < envs[1] < envs[2] < envs[3] == pytest.approx(envs[4])
 
 

@@ -9,11 +9,11 @@ import numpy as np
 
 from openpilot.cereal import log
 
-# Speed breakpoints in m/s: 0, 15, 45, 56, 78 mph (City/Freeway transition centered on 50 mph = 22.35 m/s).
-V_BP = (0.0, 6.7, 20.0, 25.0, 35.0)
+# Speed breakpoints in m/s: 0, 15, 30, 45, 56, 78 mph (City/Freeway transition centered on 50 mph = 22.35 m/s).
+V_BP = (0.0, 6.7, 13.4, 20.0, 25.0, 35.0)
 TURN_LAT_BP = (1.0, 2.5)
 TURN_ACCEL_FLOOR = 0.50
-GAP_FEATHER_MPS = 3.0
+GAP_FEATHER_MPS = 4.5
 STANDSTILL_GAP_SPEED_BP = (0.5, 2.0)
 
 
@@ -25,18 +25,18 @@ class _Profile:
 
 
 RELAXED_PROFILE = _Profile(
-  a_vals=(0.80, 0.70, 0.55, 0.40, 0.34),
-  j_vals=(0.60, 0.45, 0.36, 0.24, 0.20),
+  a_vals=(0.80, 0.68, 0.48, 0.40, 0.35, 0.30),
+  j_vals=(0.60, 0.45, 0.34, 0.28, 0.22, 0.18),
   a_hold=0.25,
 )
 STANDARD_PROFILE = _Profile(
-  a_vals=(0.95, 0.85, 0.68, 0.48, 0.40),
-  j_vals=(0.75, 0.55, 0.45, 0.30, 0.25),
+  a_vals=(0.95, 0.82, 0.58, 0.48, 0.42, 0.36),
+  j_vals=(0.75, 0.55, 0.42, 0.35, 0.28, 0.24),
   a_hold=0.30,
 )
 AGGRESSIVE_PROFILE = _Profile(
-  a_vals=(1.25, 1.10, 0.90, 0.65, 0.55),
-  j_vals=(1.10, 0.85, 0.70, 0.48, 0.40),
+  a_vals=(1.25, 1.05, 0.80, 0.65, 0.55, 0.48),
+  j_vals=(1.10, 0.85, 0.65, 0.52, 0.42, 0.36),
   a_hold=0.40,
 )
 

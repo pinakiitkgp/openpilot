@@ -221,7 +221,6 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
   from opendbc.car import gen_empty_fingerprint
   from opendbc.car.honda.interface import CarInterface
   from opendbc.car.honda.values import CAR
-  from openpilot.selfdrive.controls.lib.accel_boost import ACCEL_BOOST_INITIAL
   from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
   from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance, cycle_bar
   from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import DRIVE, Frame, NOW
@@ -247,6 +246,7 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
         sm['carState'].vEgo = min(10.0, max(0.0, (tick - 2) * 0.2))
         sm['carState'].vCruise = 72.0
         sm['modelV2'].action.desiredAcceleration = 2.0
+        sm['modelV2'].position.x = [(sm['carState'].vEgo + 2.0) * t for t in sm['modelV2'].position.t]
         planner.update(sm, now_ns=now, drive_id=DRIVE)
         outputs.append(float(planner.output_a_target))
       return planner, outputs
@@ -259,7 +259,7 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
 
   assert float(p_close.mpc.params[0, 4]) == pytest.approx(0.95)
   assert float(p_far.mpc.params[0, 4]) == pytest.approx(1.65)
-  assert p_close.accel_boost.total_boost == 0.0 and p_far.accel_boost.total_boost == 0.0
+  assert p_close.accel_boost_added > 0.0 and p_close.accel_boost_added == pytest.approx(p_far.accel_boost_added, abs=1e-6)
   assert p_close.mpc._cached_cost_weights == p_far.mpc._cached_cost_weights
   assert out_close == pytest.approx(out_far, abs=1e-6)
   assert 0.85 <= max(out_close) <= 1.06
@@ -267,7 +267,7 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
   # Switching Galaxy to Aggressive (0) enables native Aggressive behavior & adopts 0.95s default
   p_agg, out_agg = run_launch(P.aggressive)
   assert float(p_agg.mpc.params[0, 4]) == pytest.approx(0.95)
-  assert p_agg.accel_boost.total_boost == pytest.approx(ACCEL_BOOST_INITIAL)
+  assert p_agg.accel_boost_added > p_close.accel_boost_added
   assert p_agg.mpc._cached_cost_weights != p_close.mpc._cached_cost_weights
   assert max(out_agg) >= max(out_close) - 1e-6
 

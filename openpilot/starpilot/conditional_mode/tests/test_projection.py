@@ -75,6 +75,7 @@ def serialized_scene(
   if later_negative:
     path_x[5] = -1e-5
   model.position.x = path_x
+  model.position.t = [10. * i / 32 for i in range(33)]
   model.position.y = [0.0] * 33
   model.orientationRate.z = [0.15] * 33
   model.orientationRate.t = [float(i) / 10 for i in range(33)]

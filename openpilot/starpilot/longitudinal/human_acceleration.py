@@ -15,7 +15,7 @@ CITY_SPEED_LIMIT = 25.  # m/s, FrogPilot CITY_SPEED_LIMIT
 
 def applies(personality) -> bool:
   """Relaxed and standard only (owner, 2026-11-10): aggressive keeps the planner's own max accel. AccelBoost is
-  not gated here and runs in every personality."""
+  not gated here; it has its own per-personality values (none in relaxed)."""
   return personality != log.LongitudinalPersonality.aggressive
 
 

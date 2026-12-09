@@ -64,7 +64,7 @@ PLANNER_ACTION_T_S = 0.30  # s; never longer than the car's own delay + DT_MDL
 
 # ---- Brake let-off rate table (unify 2026-11-13; one place for every rate that lets a brake off) --------------------
 # Each entry keeps the evidence that set it. All of them go through let_off_limited_target() below.
-# The Accel Boost lead-gate fades (accel_boost.LEAD_GATE_FADE_OUT_S / _IN_S) are gas-side and stay in accel_boost.py.
+# The Set Speed Assist lead-gate fades (set_speed_assist/controller.py LEAD_GATE_FADE_*) are gas-side and stay there.
 #
 # Planner brake release (ffe967495d, ns replay): while braking, the target rises at most this per second.
 BRAKE_RELEASE_JERK = 2.5  # m/s^3

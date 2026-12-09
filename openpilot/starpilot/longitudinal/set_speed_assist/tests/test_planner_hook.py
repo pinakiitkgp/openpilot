@@ -48,6 +48,8 @@ def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None
   sm['carControl'].longActive = True
   sm['modelV2'].velocity.x = [V_EGO] * 33
   sm['modelV2'].orientationRate.z = [0.] * 33
+  sm['modelV2'].position.t = [10. * i / 32 for i in range(33)]  # a plan running 2 m/s ahead of holding the speed: Accel Boost's gate is open
+  sm['modelV2'].position.x = [(V_EGO + 2.) * t for t in sm['modelV2'].position.t]
   sm['modelV2'].action.desiredAcceleration = a_desired
   if lead is not None:
     d_rel, v_rel = lead
@@ -78,9 +80,14 @@ def over_cars(*cars):
 BOTH_CARS = ('ioniq6', 'civic')
 
 
-def before_this_change(assist, accel_boost, sm, *, a_model, a_mpc, a_cruise, **_):
+def boost_state(accel_boost):
+  """AccelBoost's state as comparable numbers (its filters are objects, so vars() would compare identities)."""
+  return (accel_boost.bias_filter.x, accel_boost.plan_ahead_filter.x, accel_boost.plan_ahead_filter.initialized)
+
+
+def before_this_change(assist, accel_boost, sm, *, a_model, curve_offset=0.0, **_):
   """The Accel Boost call each planner made before Set Speed Assist."""
-  return accel_boost.update(sm, a_model, a_mpc, a_cruise), False
+  return accel_boost.update(sm, a_model, curve_offset), False
 
 
 # the hook as the planners import it, and the run each controller instance belongs to
@@ -129,7 +136,7 @@ class PlannerRun:
     published = plan.longitudinalPlan.accelBoost
     kwargs, (candidate, owned) = self.calls[-1]
     return {'candidate': candidate, 'owned': owned, 'args': kwargs, 'output': self.planner.output_a_target,
-            'boost': self.planner.accel_boost.total_boost, 'published': published}
+            'boost': self.planner.accel_boost_added, 'published': published}
 
 
 PLANNERS = {'starpilot': starpilot_planner, 'upstream': upstream_planner}
@@ -162,19 +169,19 @@ class HookTests:
           self.assertEqual(a[key], b[key], (tick, key))
         boosted |= a['published'] > 0.
       self.assertTrue(boosted)  # the sequence did exercise Accel Boost
-      self.assertEqual(vars(now.planner.accel_boost), vars(before.planner.accel_boost))
+      self.assertEqual(boost_state(now.planner.accel_boost), boost_state(before.planner.accel_boost))
 
   @over_cars(*BOTH_CARS)
   def test_param_on_publishes_zero_and_leaves_accel_boost_alone(self, cp):
     # (b) Accel Boost is never called: its state stays at the initial one even where it would have boosted
     with self.new(cp, True) as run, self.new(cp, None) as before:
-      initial = vars(AccelBoost(lead_gate=run.planner.accel_boost.lead_gate))
+      initial = boost_state(AccelBoost())
       for tick in range(FRAMES):
         args = {'gas': 60 <= tick < 100, 'personality': AGGRESSIVE}
         out, ref = run.step(tick, **args), before.step(tick, **args)
         self.assertTrue(out['owned'])
         self.assertEqual(out['published'], 0.)
-        self.assertEqual(vars(run.planner.accel_boost), initial)
+        self.assertEqual(boost_state(run.planner.accel_boost), initial)
       self.assertGreater(ref['boost'], 0.)  # the same run with Accel Boost does boost
 
   @over_cars(*BOTH_CARS)
@@ -182,14 +189,14 @@ class HookTests:
     # Accel Boost has boosted with the param off; switching on stops publishing it and does not advance or clear it
     with self.new(cp, False) as run:
       for tick in range(40):
-        self.assertAlmostEqual(run.step(tick, personality=AGGRESSIVE)['published'], run.planner.accel_boost.total_boost, places=6)  # float32 on the wire
-      boosted = vars(run.planner.accel_boost).copy()
-      self.assertGreater(boosted['total_boost'], 0.)
+        self.assertAlmostEqual(run.step(tick, personality=AGGRESSIVE)['published'], run.planner.accel_boost_added, places=6)  # float32 on the wire
+      boosted = boost_state(run.planner.accel_boost)
+      self.assertGreater(boosted[0], 0.)
       run.params.values['SetSpeedAssist'] = True
       for tick in range(40, 140):
         out = run.step(tick, personality=AGGRESSIVE, gas=tick >= 100)
         self.assertEqual(out['published'], 0.)
-        self.assertEqual(vars(run.planner.accel_boost), boosted)
+        self.assertEqual(boost_state(run.planner.accel_boost), boosted)
       self.assertTrue(out['owned'])
 
   @over_cars(*BOTH_CARS)

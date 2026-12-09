@@ -139,6 +139,7 @@ class CemGreenCallerTests(unittest.TestCase):
         value.meta.disengagePredictions.gasPressProbs = [1.] * 6
         if position is not None:
           value.position.x = position
+          value.position.t = [10. * i / 32 for i in range(33)]
         if velocity is not None:
           value.velocity.x = velocity
       elif name == 'controlsState':

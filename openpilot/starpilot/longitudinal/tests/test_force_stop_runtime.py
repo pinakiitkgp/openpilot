@@ -34,6 +34,7 @@ class Frame(dict):
     model = self['modelV2']
     model.timestampEof = self.stamp + 2_000_000_000
     model.position.x = [horizon * index / 32 for index in range(33)]
+    model.position.t = [10. * i / 32 for i in range(33)]
     model.position.y = [0.] * 33
     model.orientationRate.z = [0.] * 33
     model.orientationRate.t = [float(index) / 10 for index in range(33)]

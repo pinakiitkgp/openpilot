@@ -9,14 +9,15 @@ Need the radar (long_tuning_active; owner 2026-11-13: a vision-only Bosch-A Hond
 HondaBoschALongEnhancement (Stock Brake Feel, onset ramp, coast first, need floor, newborn-lead hold, implausible-drop bound),
 BoschARelease.coast and BoschAStopGap.
 Run vision-only too (vehicle_supported): HumanFollowing and HumanAcceleration (human_following.enabled_for), BoschARelease.smooth
-(release limit + dwell), BoschARelease.action_t (plan read-ahead) and the Accel Boost lead gate (AccelBoost(lead_gate=...);
+(release limit + dwell), BoschARelease.action_t (plan read-ahead) and the Set Speed Assist lead gate (planner.boost_lead_gate; formerly
+AccelBoost(lead_gate=...), removed with the old gas-override boost;
 at HEAD it had no car check and ran on every car; owner 2026-11-13: keep it vision-only too - replay showed 53 of 283
 vision-only episodes braking later than 0.2 s without it, and row-identical to 786d62d5d2 with it). The NeedFloor 1.5 s min-gap gate and the camera cap hold
 (radar_camera_witness, C-012) are always on inside their gates. The old HumanFollowing owner param (default Off) was removed.
 
 Constructor defaults: HondaBoschALongEnhancement(CP, dt), BoschARelease(CP) and BoschAStopGap(CP) compute their gate from CP;
-AccelBoost() with no argument keeps its lead gate ON (tests and replay harnesses); the planners pass
-lead_gate=vehicle_supported(CP). The planners' `bosch_a=` keyword is ignored (kept for replay harnesses).
+AccelBoost() takes no lead gate; the planners store boost_lead_gate =
+vehicle_supported(CP) for Set Speed Assist. The planners' `bosch_a=` keyword is ignored (kept for replay harnesses).
 """
 
 

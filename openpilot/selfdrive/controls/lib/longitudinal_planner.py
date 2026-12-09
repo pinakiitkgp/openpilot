@@ -135,7 +135,10 @@ class LongitudinalPlanner:
     # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13: later braking without it)
     self.crv_follow_distance = CrvFollowDistance(CP)
     self.crv_launch = CrvSmoothLaunch(CP, dt)
-    self.accel_boost = AccelBoost(lead_gate=vehicle_supported(CP))
+    self.accel_boost = AccelBoost()  # upstream per-personality boost (commaai 7e5662a4db, 8ca7fef60d); Experimental Mode e2e target only
+    # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13); gates only the Set Speed Assist lift
+    self.boost_lead_gate = vehicle_supported(CP)
+    self.accel_boost_added = 0.0  # what the boost added to the e2e target this frame; published as accelBoost
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
     self.encouragement = Encouragement()
@@ -250,6 +253,7 @@ class LongitudinalPlanner:
       self.v_desired_filter.x = v_ego
       self.output_a_target = np.clip(sm['carState'].aEgo, ACCEL_MIN, ACCEL_MAX)
       self.a_cruise = self.output_a_target
+      self.accel_boost.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -483,11 +487,14 @@ class LongitudinalPlanner:
     # ease out this is exactly the Accel Boost call. is_e2e is the condition below under which the e2e candidate is
     # taken (experimentalMode); a_mpc is the MPC candidate above at the planner's action time; v_target is v_cruise
     # after every ceiling, the target of get_cruise_accel. The Experimental Speed Nudge floor still takes the max.
+    unboosted_e2e = output_a_target_e2e
     manual_model, self.set_speed_assist_active = set_speed_assist_candidate(
       self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
       a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
       is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
-      highway_curve_fade=bool(self.crv_follow_distance.enabled))
+      highway_curve_fade=bool(self.crv_follow_distance.enabled),
+      lead_gate=self.boost_lead_gate, curve_offset=0.0)  # this planner has no Curve Speed offset in its e2e target
+    self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(manual_model - unboosted_e2e)
     output_a_target_e2e = max(manual_model, encouraged_model)
 
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
@@ -617,7 +624,7 @@ class LongitudinalPlanner:
     longitudinalPlan.fcw = self.fcw
 
     longitudinalPlan.aTarget = float(self.output_a_target)
-    longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost.total_boost)
+    longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost_added)
     longitudinalPlan.shouldStop = bool(self.output_should_stop)
     longitudinalPlan.allowBrake = True
     longitudinalPlan.allowThrottle = bool(self.allow_throttle)

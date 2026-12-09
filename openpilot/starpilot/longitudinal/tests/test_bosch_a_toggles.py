@@ -138,8 +138,7 @@ class TestCarGates(unittest.TestCase):
         (enh.stock_feel, enh.coast_enabled, enh.newborn_hold is not None, enh.drop_bound is not None,
          enh._need_floor is not None, BoschARelease(cp).coast_enabled, BoschAStopGap(cp).enabled),
         (gate,) * 7, cp)
-      self.assertEqual((human_following.enabled_for(cp), BoschARelease(cp).enabled, AccelBoost(lead_gate=supported).lead_gate),
-                       (supported,) * 3, cp)
+      self.assertEqual((human_following.enabled_for(cp), BoschARelease(cp).enabled), (supported,) * 2, cp)
 
   def test_radar_off_radar_parts_inert_and_vision_parts_active(self):
     from openpilot.common.realtime import DT_MDL
@@ -169,18 +168,17 @@ class TestCarGates(unittest.TestCase):
     radar_state = SimpleNamespace(leadOne=leads, leadTwo=leads)
     self.assertIs(enh.planner_radar_state(radar_state, 0.0), radar_state)
 
-  def test_accel_boost_lead_gate_off_and_default_on(self):
-    sm = {'selfdriveState': SimpleNamespace(enabled=True, experimentalMode=True, personality=0),
-          'carState': SimpleNamespace(gasPressed=False, vEgo=17.0), 'radarState': log.RadarState.new_message()}
+  def test_accel_boost_takes_no_lead_gate_and_lead_slowing_is_kept_for_set_speed_assist(self):
+    from openpilot.selfdrive.controls.lib.accel_boost import lead_slowing
+    with self.assertRaises(TypeError):
+      AccelBoost(lead_gate=True)  # ty: ignore[unknown-argument]  # the TypeError is the point of this test
+    self.assertFalse(hasattr(AccelBoost(), 'lead_gate'))
+    sm = {'radarState': log.RadarState.new_message()}
     sm['radarState'].leadOne.present, sm['radarState'].leadOne.dRel = True, 20.0
     sm['radarState'].leadOne.vRel, sm['radarState'].leadOne.aLeadK = -3.0, -1.0
-    gated, ungated, default = AccelBoost(lead_gate=True), AccelBoost(lead_gate=False), AccelBoost()
-    for _ in range(40):
-      for b in (gated, ungated, default):
-        b.update(sm, 0.0, 1.0, 1.0)
-    self.assertEqual(gated.lead_scale, 0.0)
-    self.assertEqual(ungated.lead_scale, 1.0)
-    self.assertEqual(default.lead_scale, 0.0)  # no argument == gate on
+    self.assertTrue(lead_slowing(sm, 17.0))
+    sm['radarState'].leadOne.vRel, sm['radarState'].leadOne.aLeadK = 0.0, 0.0
+    self.assertFalse(lead_slowing(sm, 17.0))
 
   def test_no_toggle_keys_remain(self):
     self.assertFalse(hasattr(bosch_a_toggles, 'KEYS'))
@@ -202,16 +200,16 @@ class TestUpstreamPlanner(unittest.TestCase):
     self.assertIsNotNone(bosch.bosch_a_model_leads)  # HumanFollowing + HumanAcceleration
     self.assertTrue(bosch.bosch_a_release.enabled)
     self.assertTrue(bosch.bosch_a_stop_gap.enabled)
-    self.assertTrue(bosch.accel_boost.lead_gate)
+    self.assertTrue(bosch.boost_lead_gate)
     vision = upstream(RADAR_OFF)  # vision-only Bosch-A: HF/HA and release smoothing stay, the radar parts are off
     self.assertIsNone(vision.bosch_a_long)
     self.assertIsNotNone(vision.bosch_a_model_leads)
     self.assertTrue(vision.bosch_a_release.enabled)
     self.assertFalse(vision.bosch_a_release.coast_enabled)
     self.assertFalse(vision.bosch_a_stop_gap.enabled)
-    self.assertTrue(vision.accel_boost.lead_gate)  # owner 2026-11-13: lead gate vision-only too
+    self.assertTrue(vision.boost_lead_gate)  # owner 2026-11-13: lead gate vision-only too
     for cp in NOT_BOSCH_A:
-      self.assertFalse(upstream(cp).accel_boost.lead_gate, cp)
+      self.assertFalse(upstream(cp).boost_lead_gate, cp)
     for cp in NOT_BOSCH_A:
       other = upstream(cp)
       self.assertIsNone(other.bosch_a_long, cp)
@@ -341,7 +339,7 @@ class TestStarPilotPlanner(unittest.TestCase):
     self.assertTrue(stock.bosch_a_long.stock_feel)
     self.assertTrue(stock.bosch_a_release.enabled)
     self.assertTrue(stock.bosch_a_stop_gap.enabled)
-    self.assertTrue(stock.accel_boost.lead_gate)
+    self.assertTrue(stock.boost_lead_gate)
 
   def test_radar_off_keeps_only_the_vision_parts(self):
     vision = self.build(RADAR_OFF)
@@ -351,7 +349,7 @@ class TestStarPilotPlanner(unittest.TestCase):
     self.assertFalse(vision.bosch_a_long.coast_enabled)
     self.assertFalse(vision.bosch_a_release.coast_enabled)
     self.assertFalse(vision.bosch_a_stop_gap.enabled)
-    self.assertTrue(vision.accel_boost.lead_gate)  # owner 2026-11-13: lead gate vision-only too
+    self.assertTrue(vision.boost_lead_gate)  # owner 2026-11-13: lead gate vision-only too
 
   def test_other_cars_are_inert(self):
     for cp in NOT_BOSCH_A:
@@ -360,7 +358,7 @@ class TestStarPilotPlanner(unittest.TestCase):
       self.assertFalse(other.bosch_a_long.stock_feel, cp)
       self.assertFalse(other.bosch_a_release.enabled, cp)
       self.assertFalse(other.bosch_a_stop_gap.enabled, cp)
-      self.assertFalse(other.accel_boost.lead_gate, cp)
+      self.assertFalse(other.boost_lead_gate, cp)
 
   def test_bosch_a_kwarg_is_ignored(self):
     from openpilot.selfdrive.controls.lib import longitudinal_planner

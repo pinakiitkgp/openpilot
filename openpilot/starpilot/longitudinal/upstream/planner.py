@@ -91,7 +91,9 @@ class LongitudinalPlanner:
     self.bosch_a_stop_gap = BoschAStopGap(CP, dt)
     from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
     # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13); same as the StarPilot planner (commaai/openpilot#39015)
-    self.accel_boost = AccelBoost(lead_gate=vehicle_supported(CP))
+    self.accel_boost = AccelBoost()  # upstream per-personality boost (commaai 7e5662a4db, 8ca7fef60d)
+    self.boost_lead_gate = vehicle_supported(CP)  # gates only the Set Speed Assist lift
+    self.accel_boost_added = 0.0  # what the boost added to the e2e target this frame; published as accelBoost
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
     # ---- end BOSCH-A HOOK ----
@@ -146,6 +148,7 @@ class LongitudinalPlanner:
       self.output_a_target = np.clip(sm['carState'].aEgo, ACCEL_MIN, ACCEL_MAX)
       self.a_cruise = self.output_a_target
       self.curve_speed.reset()
+      self.accel_boost.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -194,15 +197,18 @@ class LongitudinalPlanner:
                                      accel_coast, self.allow_throttle)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    # Accel Boost: in Experimental Mode, a gas press while the model is the slowest source adds up to +0.2 m/s^2
-    # to the e2e target for the rest of the engagement (scaled off below 10 mph).
+    # Accel Boost (commaai per-personality boost): adds a bias and a gain on the model's accel to the e2e target while the plan
+    # ahead is clear; no gas override involved. curve_offset is the Curve Speed offset already inside the e2e target.
     # With the SetSpeedAssist param on (default off) Set Speed Assist replaces Accel Boost, which then does not run. Off, and
     # with no lift left to ease out, this is exactly the Accel Boost call. is_e2e: the e2e candidate is taken below only in
     # experimentalMode; a_mpc: the MPC candidate above at the planner's action time; v_target: v_cruise after the ceiling.
+    unboosted_e2e = output_a_target_e2e
     output_a_target_e2e, self.set_speed_assist_active = set_speed_assist_candidate(
       self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
       a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
-      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state))
+      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
+      lead_gate=self.boost_lead_gate, curve_offset=curve_offset)
+    self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)
 
     # Stock Brake Feel depth cap on the lead MPC candidate only (no need floor here; the build rate is in step()); d2 t1297.6 red-light let-off, 2026-11-15
     lead_a = output_a_target_mpc
@@ -269,6 +275,6 @@ class LongitudinalPlanner:
     longitudinalPlan.shouldStop = bool(self.output_should_stop)
     longitudinalPlan.allowBrake = True
     longitudinalPlan.allowThrottle = bool(self.allow_throttle)
-    longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost.total_boost)
+    longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost_added)
 
     pm.send('longitudinalPlan', plan_send)

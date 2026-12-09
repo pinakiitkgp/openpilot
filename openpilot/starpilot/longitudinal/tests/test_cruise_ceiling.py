@@ -54,6 +54,7 @@ def messages(*, lead=False, e2e=False, force=False, unset=False, off=False, disa
   model.modelV2.meta.disengagePredictions.gasPressProbs = [1.0] * 6
   model.modelV2.action.desiredAcceleration = -2.0 if e2e else 0.5
   model.modelV2.action.shouldStop = e2e
+  model.modelV2.position.t = [10.0 * i / 32 for i in range(33)]  # Accel Boost reads modelV2.position; allocate it so the read cannot grow the message
   envelopes = (radar, control, selfdrive, car_state, vehicle, car_control, model)
   sm = {"radarState": radar.radarState, "controlsState": control.controlsState,
         "selfdriveState": selfdrive.selfdriveState, "carState": car_state.carState,
@@ -191,11 +192,11 @@ if __name__ == "__main__":
   unittest.main()
 
 
-class GasOverrideBoostTests(unittest.TestCase):
+class AccelBoostPlannerTests(unittest.TestCase):
   def setUp(self):
     self.cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
 
-  def overridden_plan(self):
+  def boosted_plan(self):
     planner = LongitudinalPlanner(self.cp, init_v=V_EGO, init_a=1.)
     payloads, _ = messages(e2e=True)
     class Frame(dict):
@@ -206,50 +207,45 @@ class GasOverrideBoostTests(unittest.TestCase):
     sm['modelV2'].action.shouldStop = False
     sm['modelV2'].action.desiredAcceleration = -.4
     sm['carControl'].longActive = True
-    planner.update(sm)
-    self.assertTrue(planner.accel_boost.boost_eligible)
-    sm['carState'].gasPressed = True
+    sm['modelV2'].position.t = [10. * i / 32 for i in range(33)]  # a plan running 2 m/s ahead of holding the speed: the gate is open
+    sm['modelV2'].position.x = [(V_EGO + 2.) * t for t in sm['modelV2'].position.t]
     for _ in range(80):
       planner.update(sm)
-    self.assertAlmostEqual(planner.accel_boost.total_boost, .05)
-    self.assertAlmostEqual(float(planner.output_a_target), -.35, places=6)
+    # standard personality: +0.15 m/s^2 bias once the filters settle (~1 s); no gain term on a negative model accel
+    self.assertAlmostEqual(planner.accel_boost_added, .15, delta=.01)
+    self.assertAlmostEqual(float(planner.output_a_target), -.25, delta=.01)
     return planner, sm
 
-  def test_real_gas_override_budget_release_and_disable(self):
-    planner, sm = self.overridden_plan()
-    # Holding one press cannot accumulate more than the original .05 override budget.
-    for _ in range(80):
-      planner.update(sm)
-    self.assertAlmostEqual(planner.accel_boost.total_boost, .05)
-    sm['carState'].gasPressed = False
-    planner.update(sm)
+  def test_gas_press_does_not_change_the_boost_and_disable_resets_it(self):
+    planner, sm = self.boosted_plan()
     sm['carState'].gasPressed = True
     for _ in range(80):
       planner.update(sm)
-    self.assertAlmostEqual(planner.accel_boost.total_boost, .1)
+    self.assertAlmostEqual(planner.accel_boost_added, .15, delta=.01)  # a gas press is not an input any more
     sm['selfdriveState'].enabled = False
+    sm['controlsState'].longControlState = LongCtrlState.off  # this CP has openpilot longitudinal: reset_state follows the long control state
     planner.update(sm)
-    self.assertEqual(planner.accel_boost.total_boost, 0.)
+    self.assertLess(planner.accel_boost.bias_filter.x, .02)  # reset to 0, then one frame of the 1 s filter
 
   def test_boost_cannot_replace_lower_lead_or_cruise_candidates(self):
-    planner, sm = self.overridden_plan()
+    planner, sm = self.boosted_plan()
     sm['carState'].gasPressed = False
     sm['carState'].vCruise = 0.
     for _ in range(80):
       planner.update(sm)
-    self.assertLess(float(planner.output_a_target), -.35)
+    self.assertLess(float(planner.output_a_target), -.26)
     self.assertEqual(planner.mpc.source, log.LongitudinalPlan.LongitudinalPlanSource.cruise)
     lead, _ = messages(lead=True, e2e=True)
     lead['modelV2'].action.shouldStop = False
     lead['modelV2'].action.desiredAcceleration = -.4
     for _ in range(80):
       planner.update(lead)
-    self.assertLess(float(planner.output_a_target), -.35)
+    self.assertLess(float(planner.output_a_target), -.26)
     self.assertIn(planner.mpc.source, (1, 2))
 
   def test_boost_retains_model_stop_and_committed_force_stop(self):
     from openpilot.starpilot.longitudinal.force_stop import StopPlan
-    planner, sm = self.overridden_plan()
+    planner, sm = self.boosted_plan()
     sm['carState'].gasPressed = False
     sm['modelV2'].action.shouldStop = True
     planner.update(sm)

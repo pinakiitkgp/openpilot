@@ -37,6 +37,7 @@ def bus(stamp, *, lead_present=False, lead_distance=30.0):
   events['modelV2'].modelV2.orientationRate.z = [0.25] * 33
   events['modelV2'].modelV2.velocity.x = [25.0] * 33
   events['modelV2'].modelV2.position.x = [float(i * 5) for i in range(33)]
+  events['modelV2'].modelV2.position.t = [10. * i / 32 for i in range(33)]
   events['modelV2'].modelV2.position.y = [0.0] * 33
   events['carState'].carState.vCruise = 108.0
   events['carState'].carState.vEgo = 25.0

@@ -24,6 +24,7 @@ class FollowJerkTests(unittest.TestCase):
   def frame(self, index):
     sm = Frame(index).with_drive()
     sm['modelV2'].position.x = [float(index * 5) for index in range(33)]
+    sm['modelV2'].position.t = [10. * i / 32 for i in range(33)]
     sm['modelV2'].position.y = [0.] * 33
     sm['modelV2'].timestampEof = sm.logMonoTime['modelV2'] + 20_000_000_000
     return sm

@@ -9,8 +9,8 @@ import numpy as np
 
 from openpilot.cereal import log
 
-# Speed breakpoints in m/s: 0, 15, 20, 30, 45, 56, 78 mph.
-V_BP = (0.0, 6.7, 8.9, 13.4, 20.0, 25.0, 35.0)
+# Speed breakpoints in m/s: 0, 15, 30, 45, 56, 78 mph.
+V_BP = (0.0, 6.7, 13.4, 20.0, 25.0, 35.0)
 # Set speeds <= 50 mph stay in City mode; >= 60 mph use Freeway mode (smooth blend across 50-60 mph).
 FREEWAY_BLEND_BP = (22.4, 26.8)
 TURN_LAT_BP = (1.0, 2.5)
@@ -29,37 +29,35 @@ class _Profile:
 
 
 RELAXED_PROFILE = _Profile(
-  a_city=(1.00, 0.84, 0.68, 0.56, 0.48, 0.42, 0.35),
-  j_city=(1.10, 0.80, 0.73, 0.58, 0.46, 0.38, 0.32),
-  a_hwy=(1.00, 0.94, 0.91, 0.84, 0.74, 0.64, 0.54),
-  j_hwy=(1.10, 0.88, 0.81, 0.66, 0.54, 0.44, 0.36),
-  j_glide_city=0.036,
-  j_glide_hwy=0.055,
+  a_city=(0.85, 0.72, 0.54, 0.44, 0.38, 0.32),
+  j_city=(0.65, 0.48, 0.36, 0.30, 0.25, 0.20),
+  a_hwy=(0.85, 0.78, 0.68, 0.60, 0.52, 0.44),
+  j_hwy=(0.65, 0.55, 0.46, 0.42, 0.36, 0.30),
+  j_glide_city=0.020,
+  j_glide_hwy=0.040,
 )
 STANDARD_PROFILE = _Profile(
-  a_city=(1.25, 1.04, 0.83, 0.66, 0.56, 0.48, 0.40),
-  j_city=(1.50, 1.05, 0.95, 0.75, 0.58, 0.48, 0.40),
-  a_hwy=(1.25, 1.18, 1.14, 1.05, 0.92, 0.80, 0.68),
-  j_hwy=(1.50, 1.15, 1.05, 0.85, 0.68, 0.56, 0.46),
-  j_glide_city=0.050,
-  j_glide_hwy=0.075,
+  a_city=(1.05, 0.88, 0.68, 0.55, 0.48, 0.40),
+  j_city=(0.85, 0.62, 0.46, 0.38, 0.32, 0.26),
+  a_hwy=(1.05, 0.96, 0.84, 0.74, 0.64, 0.54),
+  j_hwy=(0.85, 0.72, 0.60, 0.52, 0.44, 0.38),
+  j_glide_city=0.028,
+  j_glide_hwy=0.055,
 )
 AGGRESSIVE_PROFILE = _Profile(
-  a_city=(1.45, 1.22, 0.98, 0.80, 0.70, 0.60, 0.50),
-  j_city=(1.80, 1.25, 1.14, 0.92, 0.72, 0.60, 0.50),
-  a_hwy=(1.45, 1.36, 1.31, 1.20, 1.06, 0.92, 0.78),
-  j_hwy=(1.80, 1.38, 1.27, 1.05, 0.85, 0.70, 0.58),
-  j_glide_city=0.068,
-  j_glide_hwy=0.100,
+  a_city=(1.30, 1.10, 0.86, 0.70, 0.60, 0.52),
+  j_city=(1.15, 0.90, 0.68, 0.55, 0.46, 0.38),
+  a_hwy=(1.30, 1.20, 1.04, 0.92, 0.80, 0.66),
+  j_hwy=(1.15, 1.00, 0.85, 0.72, 0.60, 0.50),
+  j_glide_city=0.045,
+  j_glide_hwy=0.085,
 )
 
 
 def eligible(cp) -> bool:
   """Enable only for HONDA_CRV_5G with active openpilot longitudinal control."""
-  return (str(getattr(cp, 'carFingerprint', '')) == 'HONDA_CRV_5G' and
-          bool(getattr(cp, 'openpilotLongitudinalControl', False)) and
-          not getattr(cp, 'passive', False) and not getattr(cp, 'dashcamOnly', False) and
-          not getattr(cp, 'notCar', False))
+  return (str(cp.carFingerprint) == 'HONDA_CRV_5G' and bool(cp.openpilotLongitudinalControl) and
+          not cp.passive and not cp.dashcamOnly and not cp.notCar)
 
 
 def select_profile(personality) -> _Profile:

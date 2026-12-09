@@ -89,8 +89,6 @@ class LongitudinalPlanner:
     # Bosch-A stop hold + no gas inside the stop gap (always on for Bosch-A Hondas with the radar; bosch_a_stop_gap.py).
     from openpilot.starpilot.longitudinal.bosch_a_stop_gap import BoschAStopGap
     self.bosch_a_stop_gap = BoschAStopGap(CP, dt)
-    from openpilot.starpilot.longitudinal.crv_launch import CrvSmoothLaunch
-    self.crv_launch = CrvSmoothLaunch(CP, dt)
     from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
     # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13); same as the StarPilot planner (commaai/openpilot#39015)
     self.accel_boost = AccelBoost(lead_gate=vehicle_supported(CP))
@@ -244,15 +242,6 @@ class LongitudinalPlanner:
       lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, target=float(output_a_target),
       should_stop=bool(self.output_should_stop), v_ego=v_ego, standstill=bool(sm['carState'].standstill),
       reset_state=bool(reset_state))
-    if self.crv_launch.enabled:
-      lat_accel = (v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD /
-                   max(self.CP.steerRatio * self.CP.wheelbase, 1e-3))
-      output_a_target = self.crv_launch.step(
-        target=float(output_a_target), prev_target=float(a_prev), v_ego=float(v_ego), v_cruise=float(v_cruise),
-        personality=sm['selfdriveState'].personality, standstill=bool(sm['carState'].standstill),
-        should_stop=bool(self.output_should_stop), reset_state=bool(reset_state),
-        gas_pressed=bool(sm['carState'].gasPressed), brake_pressed=bool(sm['carState'].brakePressed),
-        lat_accel=lat_accel)
     # ---- end BOSCH-A HOOK ----
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 

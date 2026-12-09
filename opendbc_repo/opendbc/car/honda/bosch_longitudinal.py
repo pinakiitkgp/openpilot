@@ -48,7 +48,7 @@ BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
 CRV_LAUNCH_GAS_RAMP_S = 0.15        # crisp CR-V 5G brake-release gas ramp from standstill
-CRV_BREAKAWAY_GAS = 600.0           # empirically clears CR-V 5G brake-hold threshold (~570 in 0000007c 17:40)
+CRV_BREAKAWAY_GAS = 545.0           # empirically right above CR-V 5G brake-hold release (~520-540)
 CRV_BREAKAWAY_HILL_GAIN = 500.0     # extra breakaway headroom per m/s^2 of uphill grade
 CRV_BREAKAWAY_FADE_MPS = 0.45       # m/s (~1.0 mph), preload fades cleanly to 0 as wheels roll
 

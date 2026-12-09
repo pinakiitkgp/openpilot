@@ -60,16 +60,16 @@ def test_continuous_all_speed_comfort_curves_strictly_smooth_0_to_90mph():
 
   assert freeway_weight(22.4, 22.4) == 0.0
   assert freeway_weight(26.8, 26.8) == 1.0
-  assert comfort_accel(0.0, RELAXED_PROFILE) >= 0.85
-  assert comfort_accel(0.0, STANDARD_PROFILE) >= 1.05
-  assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.30
+  assert comfort_accel(0.0, RELAXED_PROFILE) >= 1.00
+  assert comfort_accel(0.0, STANDARD_PROFILE) >= 1.25
+  assert comfort_accel(0.0, AGGRESSIVE_PROFILE) >= 1.45
   # City (<= 50 mph set) tapers cleanly by 35 mph toward 45 mph set speed, while Freeway (>= 60 mph set) stays responsive
-  assert accel_envelope(15.6, 20.12, 0.0, STANDARD_PROFILE) <= 0.52
-  assert comfort_accel(15.6, STANDARD_PROFILE, 31.3) >= 0.78
-  assert 0.54 <= comfort_accel(31.3, STANDARD_PROFILE, 31.3) <= 0.62
+  assert accel_envelope(15.6, 20.12, 0.0, STANDARD_PROFILE) <= 0.69
+  assert comfort_accel(15.6, STANDARD_PROFILE, 31.3) >= 0.98
+  assert 0.70 <= comfort_accel(31.3, STANDARD_PROFILE, 31.3) <= 0.78
   assert glide_jerk(15.0, RELAXED_PROFILE, 20.12) < glide_jerk(15.0, STANDARD_PROFILE, 20.12) < glide_jerk(15.0, AGGRESSIVE_PROFILE, 20.12)
-  assert glide_jerk(15.0, STANDARD_PROFILE, 22.4) == pytest.approx(0.028)
-  assert glide_jerk(28.0, STANDARD_PROFILE, 31.3) == pytest.approx(0.055)
+  assert glide_jerk(15.0, STANDARD_PROFILE, 22.4) == pytest.approx(0.050)
+  assert glide_jerk(28.0, STANDARD_PROFILE, 31.3) == pytest.approx(0.075)
 
 
 def test_scurve_ease_in_and_ease_out_across_low_and_high_speeds():
@@ -115,8 +115,8 @@ def test_kinematic_glide_tapers_smoothly_to_set_speed():
   # Across 35 -> 45 mph (v_cruise = 20.12 m/s, City mode), accel_envelope tapers monotonically to 0.0
   vc_45 = 45.0 * MPH
   e35, e40, e42, e43, e44, e45 = [accel_envelope(m * MPH, vc_45, 0.0, STANDARD_PROFILE) for m in (35, 40, 42, 43, 44, 45)]
-  assert 0.48 <= e35 <= 0.52
-  assert 0.33 <= e40 <= 0.37
+  assert 0.65 <= e35 <= 0.70
+  assert 0.45 <= e40 <= 0.50
   assert e35 > e40 > e42 > e43 > e44 > e45 == pytest.approx(0.0, abs=1e-9)
 
   # Freeway (65 mph set) keeps firmer approach accel 5 mph below set speed than City (45 mph set)
@@ -262,7 +262,7 @@ def test_crv_5g_decoupled_follow_distance_preserves_standard_and_galaxy_aggressi
   assert p_close.accel_boost.total_boost == 0.0 and p_far.accel_boost.total_boost == 0.0
   assert p_close.mpc._cached_cost_weights == p_far.mpc._cached_cost_weights
   assert out_close == pytest.approx(out_far, abs=1e-6)
-  assert 0.85 <= max(out_close) <= 1.06
+  assert 0.85 <= max(out_close) <= 1.26
 
   # Switching Galaxy to Aggressive (0) enables native Aggressive behavior & adopts 0.95s default
   p_agg, out_agg = run_launch(P.aggressive)
@@ -533,3 +533,50 @@ def test_crv_5g_imperial_cruise_centers_cluster_speed():
   assert run_once(cp_crv, 121.4, False) * CV.MS_TO_MPH == pytest.approx(74.75, abs=1e-4)
   assert run_once(cp_crv, 116.2, True) * CV.MS_TO_MPH == pytest.approx(116.2 * CV.KPH_TO_MS * CV.MS_TO_MPH, abs=1e-4)
   assert run_once(cp_civic, 116.2, False) * CV.MS_TO_MPH == pytest.approx(116.2 * CV.KPH_TO_MS * CV.MS_TO_MPH, abs=1e-4)
+
+
+def test_upstream_planner_applies_natural_trim_crv_5g_only():
+  import numpy as np
+  from opendbc.car import gen_empty_fingerprint
+  from opendbc.car.honda.interface import CarInterface
+  from opendbc.car.honda.values import CAR
+  from openpilot.common.prefix import OpenpilotPrefix
+  from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner as UpstreamPlanner, T_IDXS_MPC
+  from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame, NOW
+
+  cp_crv = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+  cp_civic = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+
+  def step_seq(cp, accel_cmd):
+    with OpenpilotPrefix():
+      planner = UpstreamPlanner(cp)
+      assert planner.crv_launch.enabled == (str(cp.carFingerprint) == 'HONDA_CRV_5G')
+      outs = []
+      for tick in range(35):
+        sm = Frame()
+        sm.logMonoTime = dict.fromkeys(sm, NOW + tick * 50_000_000 - 5_000_000)
+        sm.recv_time = dict.fromkeys(sm, (NOW + tick * 50_000_000 - 5_000_000) / 1e9)
+        sm['carState'].standstill = tick < 2
+        sm['carState'].vEgo = min(5.0, max(0.0, (tick - 2) * 0.1))
+        sm['carState'].vCruise = 72.0
+        sm['selfdriveState'].enabled = True
+        sm['selfdriveState'].active = True
+        sm['selfdriveState'].experimentalMode = True
+        sm['selfdriveState'].personality = P.standard
+        sm['modelV2'].action.desiredAcceleration = accel_cmd
+        planner.mpc.update = lambda *a, **k: None
+        planner.mpc.a_solution = np.full_like(planner.mpc.a_solution, accel_cmd)
+        planner.mpc.v_solution = np.maximum(0.0, sm['carState'].vEgo + accel_cmd * T_IDXS_MPC)
+        planner.mpc.j_solution = np.zeros_like(planner.mpc.j_solution)
+        planner.update(sm)
+        outs.append(float(planner.output_a_target))
+      return outs
+
+  crv_launch = step_seq(cp_crv, 1.70)
+  civic_launch = step_seq(cp_civic, 1.70)
+  assert max(crv_launch) <= 1.25 + 1e-6
+  assert max(civic_launch) > 1.25
+
+  # Negative braking passes through untouched for HONDA_CRV_5G
+  crv_brake = step_seq(cp_crv, -2.0)
+  assert min(crv_brake) == pytest.approx(-2.0)

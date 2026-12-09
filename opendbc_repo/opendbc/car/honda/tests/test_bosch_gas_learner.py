@@ -253,19 +253,19 @@ def test_crv_5g_standstill_launch_delivers_full_table_and_fast_ramp():
   assert owner(CAR.HONDA_CRV_5G).brake_edge.launch_gas_ramp_s == pytest.approx(0.15)
   assert owner(CAR.HONDA_CIVIC_BOSCH).brake_edge.launch_gas_ramp_s == pytest.approx(0.5)
 
-  # Standstill breakaway preload lifts initial low accel to ~545 flat (higher uphill), fading out by 0.6 m/s
+  # Standstill breakaway preload lifts initial low accel to ~600 flat (higher uphill), fading out by 0.6 m/s
   c_pre = owner(CAR.HONDA_CRV_5G)
   c_pre.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS, 0.0))
   cc_p, cs_p = inputs(speed=0.0, measured=0.0)
   for _ in range(20):
     _, gas_pre, _, brk_pre = c_pre.update(cc_p, cs_p, 0.10)
-  assert not brk_pre and gas_pre == pytest.approx(545.0)
+  assert not brk_pre and gas_pre == pytest.approx(600.0)
   c_up = owner(CAR.HONDA_CRV_5G)
   c_up.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS + math.radians(3.0), 0.0))
   cc_u, cs_u = inputs(speed=0.0, measured=0.0)
   for _ in range(20):
     _, gas_up, _, brk_up = c_up.update(cc_u, cs_u, 0.10)
-  assert not brk_up and gas_up > 545.0
+  assert not brk_up and gas_up > 600.0
   c_roll = owner(CAR.HONDA_CRV_5G)
   c_roll.observe_orientation((0.0, crv_gl.CRV_PITCH_BIAS, 0.0))
   cc_r, cs_r = inputs(speed=0.6, measured=0.0)

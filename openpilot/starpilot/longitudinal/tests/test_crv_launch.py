@@ -115,7 +115,8 @@ def test_kinematic_glide_tapers_smoothly_to_set_speed():
   # Across 35 -> 45 mph (v_cruise = 20.12 m/s, City mode), accel_envelope tapers monotonically to 0.0
   vc_45 = 45.0 * MPH
   e35, e40, e42, e43, e44, e45 = [accel_envelope(m * MPH, vc_45, 0.0, STANDARD_PROFILE) for m in (35, 40, 42, 43, 44, 45)]
-  assert 0.65 <= e35 <= 0.70
+  assert 0.80 <= accel_envelope(20.0 * MPH, vc_45, 0.0, STANDARD_PROFILE) <= 0.85
+  assert 0.60 <= e35 <= 0.65
   assert 0.45 <= e40 <= 0.50
   assert e35 > e40 > e42 > e43 > e44 > e45 == pytest.approx(0.0, abs=1e-9)
 

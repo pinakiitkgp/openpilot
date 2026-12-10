@@ -78,6 +78,7 @@ DESCRIPTIONS = {
                      'The model still makes every slowdown. Turns off Accel Boost while on.'),
   'FasterLeadTakeoff': ('Improves launches from a stop and responds sooner when a lead starts moving. ' +
                         'Selected acceleration profiles, stop detection and vehicle limits still apply.'),
+  'LongitudinalPersonality': 'Selects the active driving personality (Aggressive, Standard, or Relaxed).',
   'CustomPersonalities': 'Uses your following-time and jerk settings for the selected driving personality.',
   'profile:stopped_gap': ('Adds up to this distance to the following gap behind slow or stopped leads, fading to zero as ' +
                           'the lead reaches 11 mph. Needs the StarPilot planner; zero keeps the normal gap.'),

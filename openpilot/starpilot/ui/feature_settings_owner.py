@@ -89,6 +89,10 @@ from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_c
 
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, SET_SPEED_ASSIST_KEY, ENGAGE_66_KEY,
                                     "DisengageOnAccelerator"))
+LONGITUDINAL_PERSONALITY_KEY = "LongitudinalPersonality"
+LONGITUDINAL_PERSONALITIES = (("0", "Aggressive"), ("1", "Standard"), ("2", "Relaxed"))
+_PERSONALITY_BY_RAW = dict(LONGITUDINAL_PERSONALITIES)
+_RAW_BY_PERSONALITY = {label: raw.encode("utf-8") for raw, label in LONGITUDINAL_PERSONALITIES}
 
 BOOL_DEFAULTS = {
   "GMPedalLongitudinal": False, "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
@@ -610,6 +614,41 @@ class FeatureSettingsOwner:
                           authorized=authorized, temp_prefix=".global-preference-")
     return result.committed and result.verified
 
+  def _longitudinal_personality_row(self) -> FeatureRow:
+    value, raw, valid = self._value(LONGITUDINAL_PERSONALITY_KEY)
+    valid = valid and value in _PERSONALITY_BY_RAW
+    allowed = self.authority("preferences")
+    default = _PERSONALITY_BY_RAW.get(self._default(LONGITUDINAL_PERSONALITY_KEY), "Standard")
+    return FeatureRow(
+      LONGITUDINAL_PERSONALITY_KEY,
+      "Driving Personality",
+      _PERSONALITY_BY_RAW[value] if valid else value,
+      raw,
+      tuple(label for _, label in LONGITUDINAL_PERSONALITIES) if valid else (),
+      available=allowed and valid,
+      default_value=default,
+      reason=("Invalid saved value" if not valid else
+              "Sets how closely openpilot follows the car ahead and how briskly it accelerates."
+              if allowed else "Unavailable with the current vehicle or feature settings"),
+    )
+
+  def _apply_longitudinal_personality(self, request: FeatureSettingsRequest) -> bool:
+    if (request.key != LONGITUDINAL_PERSONALITY_KEY or request.value not in _RAW_BY_PERSONALITY or
+        request.dependencies or request.capability is not None or request.vehicle_fingerprint is not None):
+      return False
+    if request.expected not in (None, b"0", b"1", b"2"):
+      return False
+    result = commit_exact(
+      self.params,
+      key=LONGITUDINAL_PERSONALITY_KEY,
+      max_bytes=8,
+      raw=_RAW_BY_PERSONALITY[request.value],
+      expected=request.expected,
+      authorized=lambda: self.authority("preferences"),
+      temp_prefix=".longitudinal-personality-",
+    )
+    return result.committed and result.verified
+
   def _cruise_rows(self, configurable: bool) -> list[FeatureRow]:
     software_capability = self._cruise_capability()
     toyota_capability = toyota_cruise_capability(self.vehicle_params())
@@ -962,8 +1001,9 @@ class FeatureSettingsOwner:
                              page=FeaturePage.PERSONALITIES, available=True))
     elif page == FeaturePage.PERSONALITIES:
       title = "Driving Personalities"
-      rows = [FeatureRow("", name.title() + " Personality", "", page=name, available=True)
-              for name in (*PROFILE_NAMES, "traffic")]
+      rows = [self._longitudinal_personality_row()] if self._galaxy() else []
+      rows.extend(FeatureRow("", name.title() + " Personality", "", page=name, available=True)
+                  for name in (*PROFILE_NAMES, "traffic"))
     elif page == FeaturePage.VEHICLE:
       title = "Vehicle Settings"
       rows = list(self._alpha_long_rows(parked))
@@ -1336,6 +1376,7 @@ class FeatureSettingsOwner:
                                        "speed if faster. Off uses the saved initial cruise speed. " +
                                        "With Set Speed Assist on, engaging sets the current speed instead."))
       if self._galaxy():
+        rows.append(self._longitudinal_personality_row())
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
         rows.extend(self.honda_xcp_radar.rows())
       document, raw, valid = self._document()
@@ -1606,6 +1647,8 @@ class FeatureSettingsOwner:
                             authorized=lambda: self.authority("preferences"))
     if key in GLOBAL_BOOL_PREFERENCES:
       return self._apply_global_bool_preference(request)
+    if key == LONGITUDINAL_PERSONALITY_KEY:
+      return self._apply_longitudinal_personality(request)
     if key in CRUISE_KEYS:
       return self._apply_cruise(request)
     if key.startswith("conditional:"):

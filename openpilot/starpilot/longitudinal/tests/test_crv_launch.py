@@ -418,7 +418,7 @@ def test_crv_5g_planner_does_not_choke_launch():
     assert max(outputs) >= 0.55
 
 
-def test_crv_5g_closer_stop_gap_in_mpc_and_bosch_a_stop_gap():
+def test_crv_5g_closer_stop_gap_in_mpc_and_upstream_bosch_a_stop_gap():
   from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc
   from openpilot.starpilot.longitudinal import bosch_a_stop_gap as sg
 
@@ -440,7 +440,7 @@ def test_crv_5g_closer_stop_gap_in_mpc_and_bosch_a_stop_gap():
   closer_fast = solve_mpc(6.0, 1.5)
   assert closer_fast.params[:, 2].tolist() == pytest.approx(base_fast.params[:, 2].tolist(), abs=1e-12)
 
-  # BoschAStopGap: CR-V 5G does NOT hold at 6.5 m (lets car roll closer), whereas Civic still holds
+  # BoschAStopGap: CR-V 5G uses the same upstream hold/release thresholds as Civic
   crv_cp = SimpleNamespace(brand="honda", carFingerprint="HONDA_CRV_5G", openpilotLongitudinalControl=True, radarUnavailable=False)
   civic_cp = SimpleNamespace(brand="honda", carFingerprint="HONDA_CIVIC_BOSCH", openpilotLongitudinalControl=True, radarUnavailable=False)
   l_far = SimpleNamespace(present=True, radar=True, dRel=6.5, vLead=0.0)
@@ -448,29 +448,31 @@ def test_crv_5g_closer_stop_gap_in_mpc_and_bosch_a_stop_gap():
 
   crv_gap = sg.BoschAStopGap(crv_cp)
   civic_gap = sg.BoschAStopGap(civic_cp)
-  assert crv_gap.step(lead_one=l_far, lead_two=SimpleNamespace(present=False), target=0.1, should_stop=False,
-                      v_ego=0.2, standstill=False, reset_state=False) == (0.1, False)
-  assert not crv_gap.holding
-  assert civic_gap.step(lead_one=l_far, lead_two=SimpleNamespace(present=False), target=0.1, should_stop=False,
-                        v_ego=0.2, standstill=False, reset_state=False) == (sg.NO_GAS_ACCEL, True)
-  assert civic_gap.holding
-  assert crv_gap.step(lead_one=l_close, lead_two=SimpleNamespace(present=False), target=0.1, should_stop=False,
-                      v_ego=0.2, standstill=False, reset_state=False) == (sg.NO_GAS_ACCEL, True)
-  assert crv_gap.holding
+  for gap in (crv_gap, civic_gap):
+    assert gap.step(lead_one=l_far, lead_two=SimpleNamespace(present=False), target=0.1, should_stop=False,
+                    v_ego=0.2, standstill=False, reset_state=False) == (sg.NO_GAS_ACCEL, True)
+    assert gap.holding
 
-  # CR-V releases earlier on lead departure (vLead=0.50 m/s or gap growth +0.30 m at 0.28 m/s) while Civic still holds
-  l_move = SimpleNamespace(present=True, radar=True, dRel=4.8, vLead=0.50)
-  assert crv_gap.step(lead_one=l_move, lead_two=SimpleNamespace(present=False), target=0.4, should_stop=False,
-                      v_ego=0.0, standstill=True, reset_state=False) == (0.4, False)
-  assert not crv_gap.holding
-  assert civic_gap.step(lead_one=l_move, lead_two=SimpleNamespace(present=False), target=0.4, should_stop=False,
-                        v_ego=0.0, standstill=True, reset_state=False) == (sg.NO_GAS_ACCEL, True)
-  assert civic_gap.holding
+  # Still holds on sub-upstream thresholds (vLead=0.50 m/s), releases on upstream vLead=0.60 m/s
+  l_sub = SimpleNamespace(present=True, radar=True, dRel=6.5, vLead=0.50)
+  l_rel = SimpleNamespace(present=True, radar=True, dRel=6.5, vLead=0.60)
+  for gap in (crv_gap, civic_gap):
+    assert gap.step(lead_one=l_sub, lead_two=SimpleNamespace(present=False), target=0.4, should_stop=False,
+                    v_ego=0.0, standstill=True, reset_state=False) == (sg.NO_GAS_ACCEL, True)
+    assert gap.holding
+    assert gap.step(lead_one=l_rel, lead_two=SimpleNamespace(present=False), target=0.4, should_stop=False,
+                    v_ego=0.0, standstill=True, reset_state=False) == (0.4, False)
+    assert not gap.holding
 
+  # Still holds on +0.30 m gap growth at 0.28 m/s, releases on upstream +0.40 m at 0.30 m/s
   crv_gap2 = sg.BoschAStopGap(crv_cp)
   assert crv_gap2.step(lead_one=l_close, lead_two=SimpleNamespace(present=False), target=0.1, should_stop=False,
                        v_ego=0.0, standstill=True, reset_state=False) == (sg.NO_GAS_ACCEL, True)
-  l_open = SimpleNamespace(present=True, radar=True, dRel=5.10, vLead=0.28)
+  l_sub_open = SimpleNamespace(present=True, radar=True, dRel=5.10, vLead=0.28)
+  assert crv_gap2.step(lead_one=l_sub_open, lead_two=SimpleNamespace(present=False), target=0.4, should_stop=False,
+                       v_ego=0.0, standstill=True, reset_state=False) == (sg.NO_GAS_ACCEL, True)
+  assert crv_gap2.holding
+  l_open = SimpleNamespace(present=True, radar=True, dRel=5.20, vLead=0.30)
   assert crv_gap2.step(lead_one=l_open, lead_two=SimpleNamespace(present=False), target=0.4, should_stop=False,
                        v_ego=0.0, standstill=True, reset_state=False) == (0.4, False)
   assert not crv_gap2.holding

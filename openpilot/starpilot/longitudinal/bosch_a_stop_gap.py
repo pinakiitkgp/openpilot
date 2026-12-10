@@ -34,9 +34,6 @@ CRAWL_V_MAX = 2.0        # m/s
 CRAWL_D_M = 6.0          # long_mpc STOP_DISTANCE: no gas while closing
 CLOSING_DV = 0.2         # m/s slower than us counts as closing (46 15:26.95 cut the gas at 0.03)
 CRAWL_CLOSE_D_M = 4.5    # no gas unless the lead pulls away (46: stopped at 4.17 m was already close for the owner)
-CRV_HOLD_D_M = 5.2       # HONDA_CRV_5G: tighter stopped hold so red-light stops roll close (~15-17 ft)
-CRV_CRAWL_D_M = 4.5
-CRV_CRAWL_CLOSE_D_M = 3.5
 NO_GAS_ACCEL = -0.25     # m/s^2, just under the Bosch gas floor -0.2
 # Earlier release (owner-approved road test 2026-11-03, route 0000007c--0ea998a750 16:59 "didn't want to move"): the gap
 # opening this far past the hold minimum with the lead at least this fast also releases, and counts as pulling away until
@@ -45,10 +42,6 @@ NO_GAS_ACCEL = -0.25     # m/s^2, just under the Bosch gas floor -0.2
 # (vLead 0.29-0.32) opened 0.06 m. Replay only; nothing here is road-validated.
 RELEASE_GROWTH_M = 0.4
 RELEASE_GROWTH_LEAD_V = 0.3
-# HONDA_CRV_5G: earlier standstill release as soon as the lead clearly pulls forward.
-CRV_RELEASE_LEAD_V = 0.45
-CRV_RELEASE_GROWTH_M = 0.25
-CRV_RELEASE_GROWTH_LEAD_V = 0.25
 
 
 def closest_radar_lead(leads):
@@ -57,22 +50,15 @@ def closest_radar_lead(leads):
   return min(radar, key=lambda lead: float(lead.dRel)) if radar else None
 
 
-def pulling_away(lead, v_ego: float, release_lead_v: float = RELEASE_LEAD_V) -> bool:
+def pulling_away(lead, v_ego: float) -> bool:
   v_lead = float(lead.vLead)
-  return v_lead >= release_lead_v and v_lead - v_ego >= RELEASE_DV
+  return v_lead >= RELEASE_LEAD_V and v_lead - v_ego >= RELEASE_DV
 
 
 class BoschAStopGap:
   def __init__(self, CP, dt: float = DT_MDL):
     # honda_bosch_a_long.active_for's gate (radar on), via the exception-safe vehicle_supported
     self.enabled = vehicle_supported(CP) and not bool(getattr(CP, 'radarUnavailable', True))
-    is_crv_5g = str(getattr(CP, 'carFingerprint', '')) == 'HONDA_CRV_5G'
-    self.hold_d_m = CRV_HOLD_D_M if is_crv_5g else HOLD_D_M
-    self.crawl_d_m = CRV_CRAWL_D_M if is_crv_5g else CRAWL_D_M
-    self.crawl_close_d_m = CRV_CRAWL_CLOSE_D_M if is_crv_5g else CRAWL_CLOSE_D_M
-    self.release_lead_v = CRV_RELEASE_LEAD_V if is_crv_5g else RELEASE_LEAD_V
-    self.release_growth_m = CRV_RELEASE_GROWTH_M if is_crv_5g else RELEASE_GROWTH_M
-    self.release_growth_lead_v = CRV_RELEASE_GROWTH_LEAD_V if is_crv_5g else RELEASE_GROWTH_LEAD_V
     self.dt = dt
     self.hold_d = None  # closest dRel while holding; None while not holding (replay/debug)
     self.released_d = None  # hold minimum of a gap-growth release, latched while the gap stays open
@@ -82,8 +68,8 @@ class BoschAStopGap:
     self.released_d = None
 
   def opened(self, lead, base_d) -> bool:
-    return base_d is not None and float(lead.dRel) - base_d >= self.release_growth_m and \
-      float(lead.vLead) >= self.release_growth_lead_v
+    return base_d is not None and float(lead.dRel) - base_d >= RELEASE_GROWTH_M and \
+      float(lead.vLead) >= RELEASE_GROWTH_LEAD_V
 
   @property
   def holding(self) -> bool:
@@ -104,20 +90,20 @@ class BoschAStopGap:
     if not self.opened(lead, self.released_d):
       self.released_d = None
     if self.hold_d is not None:
-      if pulling_away(lead, v_ego, self.release_lead_v):
+      if pulling_away(lead, v_ego):
         self.reset()
       elif self.opened(lead, self.hold_d):
         self.released_d, self.hold_d = self.hold_d, None
       else:
         self.hold_d = min(self.hold_d, d_rel)
-    elif (standstill or v_ego < STANDSTILL_V) and d_rel < self.hold_d_m and \
-        float(lead.vLead) < self.release_lead_v and self.released_d is None:
+    elif (standstill or v_ego < STANDSTILL_V) and d_rel < HOLD_D_M and \
+        float(lead.vLead) < RELEASE_LEAD_V and self.released_d is None:
       self.hold_d = d_rel
     if self.holding:
       return float(min(target, NO_GAS_ACCEL)), True
 
-    if v_ego < CRAWL_V_MAX and ((d_rel < self.crawl_close_d_m and not pulling_away(lead, v_ego, self.release_lead_v) and
+    if v_ego < CRAWL_V_MAX and ((d_rel < CRAWL_CLOSE_D_M and not pulling_away(lead, v_ego) and
                                  self.released_d is None) or
-                                (d_rel < self.crawl_d_m and float(lead.vLead) < v_ego - CLOSING_DV)):
+                                (d_rel < CRAWL_D_M and float(lead.vLead) < v_ego - CLOSING_DV)):
       target = min(target, NO_GAS_ACCEL)
     return float(target), bool(should_stop)

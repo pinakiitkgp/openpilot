@@ -5,13 +5,15 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from opendbc.car import structs
-from openpilot.starpilot.conditional_mode.manual import Button, ButtonTracker, Press, ioniq6_media_eligible
+from openpilot.starpilot.conditional_mode.manual import Button, ButtonTracker, CYCLE_FOLLOW_DISTANCE, Press, ioniq6_media_eligible
+from openpilot.starpilot.longitudinal.crv_follow_distance import eligible as crv_follow_eligible
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.conditional_mode.ui_action import fresh_service
 
 
 ACTIONS = {
-  "Off": 0, "Cycle personality": 1, "Force coast": 2, "Pause steering": 3, "Pause longitudinal": 4,
+  "Off": 0, "Cycle personality": 1, "Cycle follow distance": CYCLE_FOLLOW_DISTANCE,
+  "Force coast": 2, "Pause steering": 3, "Pause longitudinal": 4,
   "Experimental override": 5, "Traffic mode": 6, "Switchback Mode": 7, "Bookmark": 8,
   "Toggle AOL": 9, "Adopt speed limit": 10, "Quick Select 1": 11, "Quick Select 2": 12,
   "Quick Select 3": 13, "Pulse and glide": 14,
@@ -23,8 +25,9 @@ KEYS = ("LKASButtonControl", "MainCruiseButtonControl", "DistanceButtonControl",
 PADDLE_KEY = "LeftPaddleButtonControl"
 LIFETIME_NS = 250_000_000
 SESSION = re.compile(r"[0-9a-f]{32}\Z")
-DELIVERED_ACTIONS = frozenset((1, 2, 5, 6, 7, 8, 10, 11, 12, 13, 14))
+DELIVERED_ACTIONS = frozenset((1, 2, 5, 6, 7, 8, 10, 11, 12, 13, 14, CYCLE_FOLLOW_DISTANCE))
 DEFAULTS = {"DistanceButtonControl": 1, "LongDistanceButtonControl": 5, "VeryLongDistanceButtonControl": 6}
+_ACTION_CODES = {str(code).encode(): code for code in ACTIONS.values()}
 BUTTON_KEYS = {
   Button.LKAS: (KEYS[0],), Button.DISTANCE: KEYS[2:5], Button.MODE: KEYS[8:11], Button.CUSTOM: KEYS[11:14],
 }
@@ -113,13 +116,21 @@ def cp_fingerprint(cp):
   return _cp_fingerprint(reader.as_builder().to_bytes())
 
 
-def capture(params):
+def saved_action(key, raw, cp=None, *, configuration_longitudinal=False):
+  action = DEFAULTS.get(key, 0) if raw is None else _ACTION_CODES.get(raw)
+  if key == "DistanceButtonControl" and action == 1 and crv_follow_eligible(cp, configuration_longitudinal=configuration_longitudinal):
+    return CYCLE_FOLLOW_DISTANCE
+  return action
+
+
+def capture(params, cp=None):
   result = {}
   for key in KEYS:
     raw, readable = read_saved(params, key, 8)
-    if not readable or raw is not None and raw not in tuple(str(value).encode() for value in range(15)):
+    action = saved_action(key, raw, cp)
+    if not readable or action is None:
       return None
-    result[key] = int(raw) if raw is not None else DEFAULTS.get(key, 0)
+    result[key] = action
   return result
 
 
@@ -192,7 +203,7 @@ class WheelPublisher:
     audit = self.mapping is None or drive_id != self.drive or edge or now_ns - self.checked_ns >= 1_000_000_000
     source_eligible = bool(eligible(cp) and state.canValid and not state.canTimeout and type(now_ns) is int and
                            type(drive_id) is int and 0 < drive_id < now_ns)
-    mapping = capture(params) if audit and source_eligible else self.mapping
+    mapping = capture(params, cp) if audit and source_eligible else self.mapping
     if audit:
       self.checked_ns = now_ns
     if not source_eligible or mapping is None:
@@ -252,7 +263,7 @@ class WheelPublisher:
                 (key != "MainCruiseButtonControl" or mapping[key] == 10)]
     commands.extend(paddle_commands)
     if commands and not audit:
-      current = capture(params)
+      current = capture(params, cp)
       self.checked_ns = now_ns
       if current != mapping:
         self.tracker = ButtonTracker()
@@ -331,7 +342,7 @@ class WheelConsumer:
       elif key == PADDLE_KEY and (action != 8 or not paddle_bookmark_available(params, cp)):
         return None
       else:
-        mapping = capture(params)
+        mapping = capture(params, cp)
         if mapping is None or mapping[key] != action:
           return None
       if session != self.session:

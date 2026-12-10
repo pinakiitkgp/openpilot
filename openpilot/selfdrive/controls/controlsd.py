@@ -53,6 +53,7 @@ from openpilot.starpilot.lateral.gain_runtime import create_gain_owner
 from openpilot.starpilot.flm.global_runtime import GlobalRuntime
 from openpilot.starpilot.flm.evidence_hooks import control_message
 from openpilot.starpilot.flm.application_wire import write_application
+from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance
 from openpilot.starpilot.longitudinal.inputs import LongitudinalInputs
 from openpilot.starpilot.longitudinal.output_max import final_output
 
@@ -66,6 +67,7 @@ ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
 class Controls:
   # defaults so a Controls built without __init__ (tests that set their own state) runs the stock path
   vgr_inverse = None
+  crv_follow_distance: CrvFollowDistance | None = None
 
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
@@ -73,6 +75,7 @@ class Controls:
     self.params = Params()
     cloudlog.info("controlsd is waiting for CarParams")
     self.CP = messaging.log_from_bytes(self.params.get("CarParams", block=True), car.CarParams)
+    self.crv_follow_distance = CrvFollowDistance(self.CP)
     cloudlog.info("controlsd got CarParams")
     from openpilot.starpilot.car.subaru.smoothing import read_frozen
 
@@ -743,7 +746,8 @@ class Controls:
     hudControl.lanesVisible = CC.enabled
     hudControl.leadVisible = self.sm['longitudinalPlan'].hasLead
     hudControl.leadVisible = self.longitudinal_inputs.lead_visible(hudControl.leadVisible)
-    hudControl.leadDistanceBars = self.sm['selfdriveState'].personality.raw + 1
+    gap_bar = self.crv_follow_distance.selected_bar() if self.crv_follow_distance is not None else None
+    hudControl.leadDistanceBars = (self.sm['selfdriveState'].personality.raw if gap_bar is None else gap_bar) + 1
     hudControl.visualAlert = self.sm['selfdriveState'].alertHudVisual
 
     hudControl.rightLaneVisible = True

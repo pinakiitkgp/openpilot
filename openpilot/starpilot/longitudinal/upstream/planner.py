@@ -65,6 +65,8 @@ class LongitudinalPlanner:
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, bosch_a=None):
     self.CP = CP
     self.mpc = LongitudinalMpc(dt=dt)
+    from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance
+    self.crv_follow_distance = CrvFollowDistance(CP)
     # ---- BOSCH-A HOOK 1/3 (owner toggles; not in upstream 521db4c8) ----
     # Same two features, same car gates and same order relative to the MPC and the final clip as StarPilot's
     # selfdrive/controls/lib/longitudinal_planner.py. There are no toggles (owner 2026-11-13): on a verified Bosch-A Honda
@@ -169,7 +171,8 @@ class LongitudinalPlanner:
       if human_acceleration.applies(sm['selfdriveState'].personality):
         bosch_a_mpc['acceleration_max'] = human_acceleration.cap(human_accel_base, v_cruise, v_ego)
     # ---- end BOSCH-A HOOK ----
-    self.mpc.update(sm['radarState'], personality=sm['selfdriveState'].personality, **bosch_a_mpc)
+    self.mpc.update(sm['radarState'], personality=sm['selfdriveState'].personality,
+                    follow_seconds=self.crv_follow_distance.follow_seconds(), **bosch_a_mpc)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)

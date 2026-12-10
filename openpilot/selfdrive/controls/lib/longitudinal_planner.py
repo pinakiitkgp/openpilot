@@ -26,6 +26,7 @@ from openpilot.starpilot.navigation.intent import cruise_ceiling as navigation_c
 from openpilot.starpilot.car.tesla.preap_adaptive import startup_owner as preap_adaptive_owner
 from openpilot.starpilot.longitudinal.vehicle_policy import forecast_should_stop, planner_cost_owner, far_follow_owner
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling, select_cruise_ceiling, select_curve_ceiling
+from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
 from openpilot.starpilot.longitudinal.slc_coast import braking_lead_relevant
@@ -114,6 +115,7 @@ class LongitudinalPlanner:
                *, bosch_a=None):  # `bosch_a` is ignored: the Bosch-A parts have no toggles (kept so replay harnesses still call it)
     self.CP = CP
     self.mpc = LongitudinalMpc(dt=dt)
+    self.crv_follow_distance = CrvFollowDistance(CP)
     # Optional owners (hooks): HumanFollowing/HumanAcceleration (Bosch-A Hondas, radar or vision) and the
     # Honda Bosch A Long Enhancement (radar on). All of them are always on for verified Bosch-A Hondas with openpilot
     # longitudinal (owner 2026-11-13: no toggle); each applies its own car gate. The upstream planner applies the same.
@@ -249,6 +251,10 @@ class LongitudinalPlanner:
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
     base_follow = self.last_profile.follow_seconds if self.last_profile is not None else get_T_FOLLOW(sm['selfdriveState'].personality)
+    if not traffic_mode:
+      gap_override = self.crv_follow_distance.follow_seconds()
+      if gap_override is not None:
+        base_follow = gap_override
     approach_follow = self.lead_approach.step(
       lead_approach_key, project_approach(sm, self.CP, sample_now_ns, lead_approach_key) if lead_approach_key is not None else None,
       base_follow, blocked=reset_state)
@@ -310,8 +316,7 @@ class LongitudinalPlanner:
     planner_radar_state = self.bosch_a_long.planner_radar_state(sm['radarState'], float(sm['carState'].aEgo),
                                                                  model_v2=sm['modelV2'])
     self.mpc.update(planner_radar_state, personality=sm['selfdriveState'].personality,
-                    follow_seconds=follow if follow is not None else
-                    (self.last_profile.follow_seconds if self.last_profile is not None else None),
+                    follow_seconds=selected_follow,
                     acceleration_max=acceleration_cap,
                     extra_stopped_gap_m=(selected_profiles.extra_stopped_gap_m if profile_eligible and selected_profiles is not None else 0.0),
                     stop_line_m=self.force_stop_plan.obstacle_m, modelV2=qualified_model_leads(sm, sample_now_ns, self.model_lead_history))

@@ -231,6 +231,7 @@ DESCRIPTIONS = {
 # What each wheel-button action does; shown after the row's purpose for the action currently assigned.
 WHEEL_ACTIONS = {
   'Cycle personality': 'Switches to the next driving personality.',
+  'Cycle follow distance': 'Cycles the time gap to the vehicle ahead while keeping your selected driving personality.',
   'Force coast': 'Coasts with a gentle fixed slowdown and no braking; pressing the gas or brake pedal cancels it.',
   'Pause steering': 'Pauses steering while speed control continues; press again to resume.',
   'Pause longitudinal': 'Pauses speed control while steering continues; press again to resume.',

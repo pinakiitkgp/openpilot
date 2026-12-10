@@ -58,6 +58,24 @@ class SettingsGatewayTest(unittest.TestCase):
             row = next(row for row in self.page(name)["rows"] if row["label"] == "Driving Personality")
             self.assertEqual(row["value"], choice)
 
+  def test_crv_short_distance_assignment_in_galaxy(self):
+    from opendbc.car import gen_empty_fingerprint
+    from opendbc.car.honda.interface import CarInterface as HondaInterface
+    from opendbc.car.honda.values import CAR as HondaCar
+
+    cp = HondaInterface.get_params(HondaCar.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+    self.context.value = AuthorityContext(True, cp, cp.to_bytes())
+    self.params.put("DistanceButtonControl", 1, block=True)
+    page = self.page("wheel")
+    index = next(i for i, row in enumerate(page["rows"]) if row["label"] == "Distance short press")
+    row = page["rows"][index]
+    self.assertEqual(row["value"], "Cycle follow distance")
+    self.assertIn("Cycle follow distance", row["choices"])
+    self.assertNotIn("Cycle personality", row["choices"])
+    intent = self.gateway.preview(page["view"], index, 0, self.session, self.generation, value="Cycle follow distance")
+    self.assertTrue(self.gateway.confirm(intent["intent"], self.session, self.generation))
+    self.assertEqual(self.params.get("DistanceButtonControl"), 15)
+
   def test_aol_steering_pause_actual_angle_gateway_save_and_default(self):
     from opendbc.car.car_helpers import interfaces
     from opendbc.car.ford.values import CAR as FORD

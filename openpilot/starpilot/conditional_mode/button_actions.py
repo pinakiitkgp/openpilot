@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from opendbc.car.gm.profiles import profiles_supported as gm_profiles_supported
 import hashlib
 
-from openpilot.starpilot.conditional_mode.manual import EXPERIMENTAL_MODE_ACTION, TRAFFIC_MODE_ACTION, ioniq6_media_eligible
+from openpilot.starpilot.conditional_mode.manual import CANONICAL_WHEEL_ACTIONS, EXPERIMENTAL_MODE_ACTION, TRAFFIC_MODE_ACTION, ioniq6_media_eligible
 from openpilot.starpilot.conditional_mode.preferences import MAX_DOCUMENT_BYTES, PreferenceError, decode_preferences
 from openpilot.starpilot.saved_document import WriteResult, commit_exact
 from openpilot.starpilot.saved_source import read_saved
@@ -22,7 +22,6 @@ SAFE_KEY = "SafeMode"
 MAX_SCALAR_BYTES = 8
 CHOICES = {"Off": b"0", "Cycle conditional mode": str(EXPERIMENTAL_MODE_ACTION).encode(),
            "Toggle traffic mode": str(TRAFFIC_MODE_ACTION).encode(), "Switchback Mode": b"7"}
-_CANONICAL_ACTIONS = frozenset(str(value).encode() for value in range(15))
 
 
 @dataclass(frozen=True)
@@ -83,7 +82,7 @@ def display_action(raw: bytes | None) -> tuple[str, tuple[str, ...], str]:
 
 def runtime_map_ready(sources: ButtonSources, *, cp=None) -> bool:
   """Mirror the runtime map's scalar admission using the already captured bytes."""
-  if not sources.readable or any(raw is not None and raw not in _CANONICAL_ACTIONS
+  if not sources.readable or any(raw is not None and raw not in CANONICAL_WHEEL_ACTIONS
                                  for _, raw in sources.dependencies[2:]):
     return False
   from opendbc.car.gm.cancel_remap import enabled as gm_cancel_remap_enabled

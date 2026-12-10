@@ -15,7 +15,8 @@ from openpilot.starpilot.controllers.tests.test_native_wheel_callbacks import (
   personality_session as personality_session,
 )
 from openpilot.starpilot.controllers.tests.test_wheel_actions import Publisher, DRIVE
-from openpilot.starpilot.controllers.wheel_actions import WheelPublisher
+from openpilot.starpilot.controllers.wheel_actions import CYCLE_FOLLOW_DISTANCE, WheelPublisher
+from openpilot.starpilot.longitudinal import crv_follow_distance
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert
 from openpilot.starpilot.ui.presentation import Profile
@@ -101,6 +102,31 @@ def test_sleeping_display_cycles_native_personality_without_rendering(sleeping_w
     test.clock[0] += 100_000_000
   if last_mode != ShellMode.ONROAD:
     assert not test.session._favorite_authority()  # No leaked touch/controller authority.
+
+
+def test_crv_distance_short_changes_both_planners_without_cycling_personality(sleeping_wheel, tmp_path, monkeypatch):
+  from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+  from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner as UpstreamPlanner
+  from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame
+  from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import messages
+
+  test = sleeping_wheel
+  cp = HondaInterface.get_params(HONDA.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+  test.ui.CP = cp
+  test.panel('c4')
+  monkeypatch.setattr(crv_follow_distance, 'DEFAULT_PATH', str(tmp_path / 'crv_follow_distance.json'))
+  planners = (LongitudinalPlanner(cp), UpstreamPlanner(cp))
+  for expected in (1.25, 1.75, 1.45):
+    test.emit(action=CYCLE_FOLLOW_DISTANCE)
+    test.poll()
+    assert test.ui.params.get('LongitudinalPersonality') == 1
+    for planner in planners:
+      frame = Frame()
+      frame['radarState'] = messages(lead=True)[0]['radarState']
+      planner.update(frame)
+      assert planner.mpc.params[0, 4] == pytest.approx(expected)
+      assert planner.mpc.solution_status == 0
+    test.clock[0] += 100_000_000
 
 
 @pytest.mark.parametrize('blocked', [

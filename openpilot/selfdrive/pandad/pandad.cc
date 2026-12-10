@@ -3,6 +3,7 @@
 #include "selfdrive/pandad/pandad.h"
 #include "selfdrive/pandad/aol_protocol.h"
 #include "selfdrive/pandad/aol_wire.h"
+#include "selfdrive/pandad/xcp_tx_channel.h"
 #include "openpilot/starpilot/car/honda/aol_policy.h"
 #include "openpilot/starpilot/car/mazda/aol_policy.h"
 #include "openpilot/starpilot/car/rivian/aol_policy.h"
@@ -20,10 +21,16 @@
 #include "openpilot/selfdrive/pandad/panda_faults.h"
 #include <cassert>
 #include <cerrno>
+#include <cinttypes>
 #include <cstring>
 #include <memory>
 #include <thread>
 #include <utility>
+
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "openpilot/cereal/gen/cpp/car.capnp.h"
 #include "openpilot/cereal/messaging/messaging.h"
@@ -90,11 +97,18 @@ Panda *connect(std::string serial, uint32_t index) {
   return panda.release();
 }
 
-void can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
-  util::set_thread_name("pandad_can_send");
+namespace {
+
+void can_send_thread_for_service(
+    std::vector<Panda *> pandas,
+    bool fake_send,
+    const char *service_name,
+    const char *thread_name,
+    bool (*extract_can)(const cereal::Event::Reader &, capnp::List<cereal::CanData>::Reader &)) {
+  util::set_thread_name(thread_name);
 
   AlignedBuffer aligned_buf;
-  std::unique_ptr<SubSocket> subscriber(SubSocket::create("sendcan", false, services.at("sendcan").queue_size));
+  std::unique_ptr<SubSocket> subscriber(SubSocket::create(service_name, false, services.at(service_name).queue_size));
   assert(subscriber != NULL);
   subscriber->setTimeout(100);
 
@@ -108,18 +122,100 @@ void can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
     capnp::FlatArrayMessageReader cmsg(aligned_buf.align(msg.get()));
     cereal::Event::Reader event = cmsg.getRoot<cereal::Event>();
 
+    capnp::List<cereal::CanData>::Reader can_data_list;
+    if (!extract_can(event, can_data_list)) {
+      continue;
+    }
+
     // Don't send if older than 1 second
     if ((nanos_since_boot() - event.getLogMonoTime() < 1e9) && !fake_send) {
       for (const auto& panda : pandas) {
-        LOGT("sending sendcan to panda: %s", (panda->hw_serial()).c_str());
-        panda->can_send(event.getSendcan());
-        LOGT("sendcan sent to panda: %s", (panda->hw_serial()).c_str());
+        LOGT("sending %s to panda: %s", service_name, (panda->hw_serial()).c_str());
+        panda->can_send(can_data_list);
+        LOGT("%s sent to panda: %s", service_name, (panda->hw_serial()).c_str());
       }
-    } else {
-      LOGE("sendcan too old to send: %" PRIu64 ", %" PRIu64, nanos_since_boot(), event.getLogMonoTime());
+    } else if (!fake_send) {
+      LOGE("%s too old to send: %" PRIu64 ", %" PRIu64, service_name, nanos_since_boot(), event.getLogMonoTime());
     }
-
   }
+}
+
+bool extract_sendcan(const cereal::Event::Reader &event, capnp::List<cereal::CanData>::Reader &out) {
+  if (!event.isSendcan()) {
+    return false;
+  }
+  out = event.getSendcan();
+  return true;
+}
+
+}  // namespace
+
+void can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
+  can_send_thread_for_service(std::move(pandas), fake_send, "sendcan", "pandad_can_send", extract_sendcan);
+}
+
+// Receives xcpd's XCP request frames on a local datagram socket (see xcp_tx_channel.h) and sends each
+// one to the panda immediately, like the sendcan thread does. Any socket failure only disables XCP TX.
+void xcp_can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
+  util::set_thread_name("pandad_xcp_send");
+  const char *path = xcp_tx_default_path();
+  sockaddr_un addr = {};
+  addr.sun_family = AF_UNIX;
+  if (strlen(path) >= sizeof(addr.sun_path)) {
+    LOGE("xcp tx: socket path too long: %s", path);
+    return;
+  }
+  strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+
+  unlink(path);
+  int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+  if (fd < 0) {
+    LOGE("xcp tx: socket() failed: %s", strerror(errno));
+    return;
+  }
+  if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
+    LOGE("xcp tx: bind(%s) failed: %s", path, strerror(errno));
+    close(fd);
+    return;
+  }
+  chmod(path, 0666);
+  timeval tv = {0, 100000};  // 100 ms, so do_exit is checked like the sendcan thread's 100 ms timeout
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+  uint64_t rejected = 0, last_reject_log_ns = 0;
+  uint8_t buf[64];
+  while (!do_exit && check_all_connected(pandas)) {
+    const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+    if (n < 0) {
+      continue;  // timeout or EINTR
+    }
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);  // xcpd stamps with time.monotonic_ns(), not BOOTTIME
+    const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
+    XcpTxFrame frame;
+    if (!parse_xcp_tx(buf, static_cast<size_t>(n), now, &frame)) {
+      rejected++;
+      if (now - last_reject_log_ns > 1000000000ULL) {
+        LOGE("xcp tx: rejected %" PRIu64 " datagrams (bad size/magic/address or stale)", rejected);
+        last_reject_log_ns = now;
+      }
+      continue;
+    }
+    if (fake_send) {
+      continue;
+    }
+    MessageBuilder msg;
+    auto list = msg.initEvent().initSendcan(1);
+    list[0].setAddress(frame.addr);
+    list[0].setDat(kj::arrayPtr(frame.data, frame.len));
+    list[0].setSrc(frame.bus);
+    const auto can_data_list = list.asReader();
+    for (const auto &panda : pandas) {
+      panda->can_send(can_data_list);
+    }
+  }
+  close(fd);
+  unlink(path);
 }
 
 void can_recv(std::vector<Panda *> &pandas, PubMaster *pm) {
@@ -453,8 +549,9 @@ void pandad_run(std::vector<Panda *> &pandas) {
   const char *aol_env = getenv("AOL_REPLAY_RUNTIME");
   const bool aol_replay = aol_env != nullptr && strcmp(aol_env, "1") == 0;
 
-  // Start helper thread for event-driven sendcan.
+  // Start helper threads for event-driven sendcan and the XCP datagram socket.
   std::thread send_thread(can_send_thread, pandas, fake_send);
+  std::thread xcp_send_thread(xcp_can_send_thread, pandas, fake_send);
   hwmon_power.store(0);
   std::thread hardware_thread;
   if (Hardware::get_device_type() == cereal::InitData::DeviceType::TICI) {
@@ -592,6 +689,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
   }
 
   send_thread.join();
+  xcp_send_thread.join();
   if (hardware_thread.joinable()) hardware_thread.join();
 }
 

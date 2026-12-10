@@ -24,6 +24,10 @@ if arch != "Darwin":
   if GetOption('extras') or any(target.startswith('openpilot/selfdrive/pandad/tests/') for target in COMMAND_LINE_TARGETS):
     env.Program('tests/test_panda_owner', ['tests/test_panda_owner.cc', 'panda_safety.cc'], LIBS=[panda] + libs)
 
+  if GetOption('extras') or any(target.startswith('openpilot/selfdrive/pandad/tests/') for target in COMMAND_LINE_TARGETS):
+    # Header-only xcpd -> pandad datagram decoder; no cereal/panda link needed.
+    env.Program('tests/test_xcp_tx_parse', ['tests/test_xcp_tx_parse.cc'])
+
   # Exercise the real publisher/worker with injected Panda and sysfs I/O only.
   if GetOption('extras') or any(target.startswith('openpilot/selfdrive/pandad/tests/') for target in COMMAND_LINE_TARGETS):
     power_test = env.Clone()

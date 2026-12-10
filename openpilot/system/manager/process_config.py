@@ -145,6 +145,32 @@ def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
 
+_xcpd_latch: bool | None = None
+
+
+def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # The param is read once per onroad session, so a mid-drive toggle neither starts xcpd late nor kills it and leaves
+  # the drive with no XCP reads at all.
+  # The CarParams checks stay live: at the first onroad tick manager's carParams is not yet published for this drive.
+  global _xcpd_latch
+  if not started:
+    _xcpd_latch = None
+    return False
+  if _xcpd_latch is None:
+    _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist")  # combined toggle; AlphaHondaXcpDaemon is ignored
+  return _xcpd_latch and _xcpd_car_ok(CP)
+
+
+def _xcpd_car_ok(CP: car.CarParams) -> bool:
+  from opendbc.car.honda.values import HondaFlags
+  return (
+    CP.brand == "honda"
+    and bool(CP.flags & HondaFlags.BOSCH)
+    and not bool(CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD))
+    and not bool(CP.passive)
+  )
+
+
 def or_(*fns):
   return lambda *args: operator.or_(*(fn(*args) for fn in fns))
 
@@ -229,6 +255,7 @@ procs = [
   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
+  PythonProcess("xcpd", "openpilot.starpilot.car.honda.xcpd", xcpd_enabled),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("modem", "openpilot.common.hardware.comma.modem", always_run, enabled=COMMA_HARDWARE),
   PythonProcess("usage_stats", "openpilot.starpilot.analytics.runtime", always_run, enabled=COMMA_HARDWARE),

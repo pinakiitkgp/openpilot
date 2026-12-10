@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import math
+import time
 from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -138,6 +141,165 @@ POST_STANDSTILL_RADAR_LEAD_PERSISTENCE_FRAMES = 3
 POST_STANDSTILL_RADAR_LEAD_URGENT_TTC = 1.5
 POST_STANDSTILL_RADAR_LEAD_URGENT_DISTANCE = 1.5
 SPEED, ACCEL = (0, 1)
+XCP_SHM_PATH = Path("/dev/shm/xcp_radar_assist.json")
+XCP_ASSIST_MAX_SNAPSHOT_AGE_NS = 200_000_000
+XCP_ASSIST_MAX_FUTURE_SKEW_NS = 60_000_000
+XCP_ASSIST_MAX_KIN_AGE_MS = 200.0
+XCP_ASSIST_MIN_AGE = 5
+XCP_ASSIST_HOLD_FRAMES = 0
+XCP_ASSIST_MAX_DY_M = 1.2
+XCP_ASSIST_SCALE_ALIAS_MIN_D_M = 28.0
+XCP_ASSIST_SCALE_ALIAS_MAX_DY_M = 0.75
+XCP_ASSIST_MAX_DV_MPS = 3.0
+XCP_ASSIST_LOCKED_CLOSING_MAX_DV_MPS = 8.0
+XCP_ASSIST_LOCKED_CLOSING_MAX_DY_M = 1.0
+XCP_ASSIST_LOCKED_CLOSING_MAX_ABS_Y_M = 1.5
+XCP_ASSIST_LOCKED_CLOSING_MIN_DD_M = 3.0
+XCP_ASSIST_LOCKED_CLOSING_DD_RATIO = 0.12
+XCP_ASSIST_LOCKED_CLOSING_MIN_VREL_MPS = -1.0
+XCP_ASSIST_LOCKED_MIN_VLEAD_MPS = -0.5
+XCP_ASSIST_KF_JERK_Q_OVER_R = 30.0
+XCP_ASSIST_KF_MIN_DT_S = 0.02
+XCP_ASSIST_KF_MAX_DT_S = 0.20
+XCP_ASSIST_MAX_STEP_DV_MPS = 0.15
+XCP_ASSIST_MAX_STEP_DECEL_MPS2 = 7.0
+XCP_ASSIST_MAX_STEP_DV_CAP_MPS = 0.85
+XCP_ASSIST_LATCH_GUARD_ACCEL = -1.95
+XCP_TRAILER_OFFSET_M = 434.0 / 128.0
+
+
+def _xcp_target_qualifies(
+  t: dict[str, Any],
+  point,
+  v_ego: float,
+  *,
+  locked_slot_key: tuple[Any, Any] | None = None,
+) -> tuple[bool, float]:
+  """Check XCP Array B assist gates, lateral validity, track ID, and range/velocity consistency."""
+  if t.get("stage") != "measured":
+    return False, math.inf
+  if "lat_valid" in t and not bool(t.get("lat_valid")):
+    return False, math.inf
+  if "lat_updated_ns" in t and int(t.get("lat_updated_ns") or 0) <= 0:
+    return False, math.inf
+  if "yRel_m" not in t or t.get("yRel_m") is None:
+    return False, math.inf
+  try:
+    kin_age_ms = float(t.get("kin_age_ms", 9999.0))
+    flags = int(t.get("flags", 0))
+    age = int(t.get("age", 0))
+    xd = float(t["dRel_m"])
+    xy = float(t["yRel_m"])
+    xv = float(t["vRel_mps"])
+  except (KeyError, TypeError, ValueError):
+    return False, math.inf
+  if not (math.isfinite(kin_age_ms) and math.isfinite(xd) and math.isfinite(xy) and math.isfinite(xv)):
+    return False, math.inf
+  if "lat_valid" not in t and "lat_updated_ns" not in t and xy == 0.0:
+    return False, math.inf
+  if kin_age_ms > XCP_ASSIST_MAX_KIN_AGE_MS:
+    return False, math.inf
+  if bool(t.get("ghost", False)) or (flags & 0x1020) != 0:
+    return False, math.inf
+  if age < XCP_ASSIST_MIN_AGE:
+    return False, math.inf
+  slot_key = (t.get("slot"), t.get("rtid", t.get("radar_track_id")))
+  is_locked = locked_slot_key is not None and slot_key == locked_slot_key
+  pd = float(point.dRel)
+  py = float(point.yRel)
+  pv = float(point.vRel)
+  dy = abs(xy - py)
+  if dy > XCP_ASSIST_MAX_DY_M:
+    return False, math.inf
+  op_tid = t.get("op_track_id")
+  if op_tid is not None:
+    try:
+      if int(op_tid) != int(point.trackId):
+        return False, math.inf
+      op_confirmed = True
+    except (TypeError, ValueError):
+      op_confirmed = False
+  else:
+    op_confirmed = False
+  dd_raw = abs(xd - pd)
+  allow_scale_alias = xd >= pd and (
+    op_confirmed or (pd >= XCP_ASSIST_SCALE_ALIAS_MIN_D_M and dy <= XCP_ASSIST_SCALE_ALIAS_MAX_DY_M and abs(py) <= 1.0)
+  )
+  non_stationary_closing = v_ego < 3.0 or (v_ego + xv) >= XCP_ASSIST_LOCKED_MIN_VLEAD_MPS
+  locked_lat_valid = (
+    xy != 0.0
+    and dy <= XCP_ASSIST_LOCKED_CLOSING_MAX_DY_M
+    and abs(py) <= XCP_ASSIST_LOCKED_CLOSING_MAX_ABS_Y_M
+  )
+  allow_closing_dd = (
+    is_locked
+    and xd < pd
+    and xv < XCP_ASSIST_LOCKED_CLOSING_MIN_VREL_MPS
+    and locked_lat_valid
+    and non_stationary_closing
+  )
+  if allow_scale_alias:
+    dd = min(dd_raw, abs((xd - XCP_TRAILER_OFFSET_M) - pd))
+    max_dd = max(2.5, 0.12 * pd)
+  elif allow_closing_dd:
+    dd = dd_raw
+    max_dd = max(XCP_ASSIST_LOCKED_CLOSING_MIN_DD_M, XCP_ASSIST_LOCKED_CLOSING_DD_RATIO * pd)
+  else:
+    dd = dd_raw
+    max_dd = max(2.5, 0.08 * pd)
+  if dd > max_dd:
+    return False, math.inf
+  dv = abs(xv - pv)
+  if pv <= -11.5 and xv <= pv + 1.0:
+    if dv > 25.0:
+      return False, math.inf
+  elif is_locked and locked_lat_valid and (pv - xv) > 0.0 and non_stationary_closing:
+    if (pv - xv) > XCP_ASSIST_LOCKED_CLOSING_MAX_DV_MPS:
+      return False, math.inf
+  elif dv > XCP_ASSIST_MAX_DV_MPS:
+    return False, math.inf
+  return True, dd * dd + (2.0 * dy) ** 2 + (0.5 * dv) ** 2
+
+
+class _XcpDopplerKF:
+  """Variable-dt 2D constant-acceleration Kalman filter tuned for clean Bosch-A XCP Doppler velocity."""
+
+  def __init__(self, v0: float, a0: float = 0.0, q_over_r: float = XCP_ASSIST_KF_JERK_Q_OVER_R):
+    self.q = float(q_over_r)
+    self.v = float(v0)
+    self.a = float(a0)
+    self.p00 = 0.3
+    self.p01 = 0.5
+    self.p11 = 4.0
+
+  def reset(self, v0: float, a0: float = 0.0) -> None:
+    self.v = float(v0)
+    self.a = float(a0)
+    self.p00 = 0.3
+    self.p01 = 0.5
+    self.p11 = 4.0
+
+  def update(self, v_meas: float, dt: float, *, max_neg_step: float | None = None) -> tuple[float, float]:
+    dt_clamped = max(XCP_ASSIST_KF_MIN_DT_S, min(XCP_ASSIST_KF_MAX_DT_S, float(dt)))
+    v_pred = self.v + self.a * dt_clamped
+    a_pred = self.a
+    q = self.q
+    p00 = self.p00 + 2.0 * dt_clamped * self.p01 + dt_clamped * dt_clamped * self.p11 + q * (dt_clamped ** 3) / 3.0
+    p01 = self.p01 + dt_clamped * self.p11 + q * (dt_clamped ** 2) / 2.0
+    p11 = self.p11 + q * dt_clamped
+    s = p00 + 1.0
+    k0 = p00 / s
+    k1 = p01 / s
+    meas = float(v_meas)
+    if max_neg_step is not None:
+      meas = max(meas, self.v - max_neg_step)
+    innov = meas - v_pred
+    self.v = v_pred + k0 * innov
+    self.a = a_pred + k1 * innov
+    self.p00 = (1.0 - k0) * p00
+    self.p01 = (1.0 - k0) * p01
+    self.p11 = max(1e-6, p11 - k1 * p01)
+    return self.v, self.a
 
 
 class Track:
@@ -156,8 +318,29 @@ class Track:
     self.K_C = kalman_params.C
     self.K_K = kalman_params.K
     self.kf = KF1D([[v_lead], [0.0]], self.K_A, self.K_C, self.K_K)
+    self.base_kf = KF1D([[v_lead], [0.0]], self.K_A, self.K_C, self.K_K)
+    self.base_cnt = 0
+    self.xcp_var_kf = _XcpDopplerKF(v_lead, 0.0)
+    self.xcp_last_kin_ts_ns: int = 0
+    self.xcp_active = False
+    self.xcp_hold_frames = 0
+    self.last_xcp_match: dict[str, Any] | None = None
+    self.xcp_slot_key: tuple[Any, Any] | None = None
+    self.xcp_kin_sig: Any = None
+    self.xcp_v_lead: float = float(v_lead)
 
-  def update(self, d_rel: float, y_rel: float, v_rel: float, v_lead: float, measured: bool, measurement_update: bool | None = None):
+  def update(
+    self,
+    d_rel: float,
+    y_rel: float,
+    v_rel: float,
+    v_lead: float,
+    measured: bool,
+    measurement_update: bool | None = None,
+    *,
+    kf_v_lead: float | None = None,
+    xcp_kf_state: tuple[float, float] | None = None,
+  ):
     self.dRel = d_rel
     self.range_history.append(float(d_rel))
     self.yRel = y_rel
@@ -166,8 +349,10 @@ class Track:
     self.measured = measured
     if measurement_update is None:
       measurement_update = True
-    if measurement_update and self.cnt > 0:
-      self.kf.update(self.vLead)
+    if xcp_kf_state is not None:
+      self.kf.set_x([[float(xcp_kf_state[0])], [float(xcp_kf_state[1])]])
+    elif measurement_update and self.cnt > 0:
+      self.kf.update(self.vLead if kf_v_lead is None else float(kf_v_lead))
     self.vLeadK = float(self.kf.x[SPEED][0])
     self.aLeadK = float(self.kf.x[ACCEL][0])
     if measurement_update:
@@ -253,7 +438,7 @@ def urgency_v_rel(track: Track | None) -> float | None:
 
 def held_vrel_condition(track: Track) -> bool:
   """The held-vRel range-slope condition on one track this cycle (see HELD_VREL_*). Reads the raw track, not a lead."""
-  if track.direct or track.dRel < HELD_VREL_MIN_D or track.vRel > HELD_VREL_CLOSING:
+  if track.direct or track.xcp_active or track.dRel < HELD_VREL_MIN_D or track.vRel > HELD_VREL_CLOSING:
     return False
   slope = range_slope(track.range_history)
   if math.isnan(slope) or slope < HELD_VREL_SLOPE_MIN or slope - track.vRel < HELD_VREL_DISAGREE:
@@ -477,6 +662,15 @@ def get_lead(
   return lead_dict
 
 
+def _parse_ns_int(val: Any) -> int:
+  if val is None:
+    return 0
+  try:
+    return int(val)
+  except (TypeError, ValueError):
+    return 0
+
+
 class BoschALeadPolicy:
   def _reset_preferred_stale_evidence(self, lead_index: int, track_id: int = -1) -> None:
     self.preferred_stale_track_ids[lead_index] = track_id
@@ -562,7 +756,7 @@ class BoschALeadPolicy:
       self._was_standstill = False
       self._standstill_had_lead = False
 
-  def __init__(self):
+  def __init__(self, *, xcp_assist: bool = False, xcp_path: Path | None = XCP_SHM_PATH):
     self.starpilot_toggles = SimpleNamespace(lead_detection_probability=0.35)
     self.vision_state = SimpleNamespace(prev_aLeadK=0.0)
     self.prev_lead_track_ids = [-1, -1]
@@ -579,6 +773,137 @@ class BoschALeadPolicy:
     self.camera_slow_bound = CameraSlowBound()
     self.near_newborn_bound = NearNewbornBound()
     self.camera_ranges: list[deque[float]] = [deque(maxlen=TREND_SAMPLES) for _ in range(2)]  # model lead x per cycle
+    self.xcp_assist = bool(xcp_assist)
+    self._xcp_path = Path(xcp_path) if xcp_path is not None else None
+    self._xcp_file_sig: tuple[int, int] | None = None
+    self._xcp_snapshot: dict[str, Any] | None = None
+    self._replay_xcp_snapshot: dict[str, Any] | None = None
+
+  def set_xcp_snapshot(self, snapshot: dict[str, Any] | None, *, mono_ns: int | None = None) -> None:
+    """Inject an XCP snapshot (from rlog xcp_array_b_20hz or /dev/shm JSON) for offline replay/tests."""
+    if snapshot is None:
+      self._replay_xcp_snapshot = None
+      return
+    snap_mono = snapshot.get("mono_ns", 0) if mono_ns is None else mono_ns
+    targets = list(snapshot.get("targets") or ())
+    by_id = dict(snapshot.get("tracks_by_op_id") or {})
+    if not by_id and targets:
+      for t in targets:
+        op_tid = t.get("op_track_id")
+        if op_tid is not None and t.get("stage") == "measured" and not t.get("ghost", False):
+          by_id[str(op_tid)] = t
+    self._replay_xcp_snapshot = {"mono_ns": int(snap_mono), "tracks_by_op_id": by_id, "targets": targets}
+
+  def _read_xcp_snapshot(self, now_ns: int, *, used_boot_clock: bool = False) -> dict[str, Any] | None:
+    if not self.xcp_assist:
+      return None
+    from_disk = self._replay_xcp_snapshot is None
+    snap = self._replay_xcp_snapshot
+    if snap is None:
+      if self._xcp_path is None:
+        return None
+      try:
+        st = self._xcp_path.stat()
+      except OSError:
+        self._xcp_file_sig = None
+        self._xcp_snapshot = None
+        return None
+      sig = (int(getattr(st, "st_ino", 0)), int(st.st_mtime_ns))
+      if sig != self._xcp_file_sig:
+        try:
+          data = json.loads(self._xcp_path.read_bytes())
+          self._xcp_file_sig = sig
+          self._xcp_snapshot = data if isinstance(data, dict) else None
+        except Exception:
+          self._xcp_file_sig = None
+          self._xcp_snapshot = None
+          return None
+      snap = self._xcp_snapshot
+    if snap is None:
+      return None
+    try:
+      snap_mono = int(snap.get("mono_ns", 0))
+      if from_disk and used_boot_clock:
+        snap_mono += int(snap.get("boot_offset_ns", 0) or 0)
+    except (TypeError, ValueError):
+      return None
+    if not (-XCP_ASSIST_MAX_FUTURE_SKEW_NS <= (now_ns - snap_mono) <= XCP_ASSIST_MAX_SNAPSHOT_AGE_NS):
+      return None
+    return snap
+
+  @staticmethod
+  def _match_xcp_targets_one_to_one(
+    points: dict[int, Any],
+    xcp_snapshot: dict[str, Any] | None,
+    v_ego: float,
+    *,
+    locked_slot_keys: dict[int, tuple[Any, Any]] | None = None,
+  ) -> dict[int, dict[str, Any]]:
+    if xcp_snapshot is None or not points:
+      return {}
+    targets_raw = [t for t in (xcp_snapshot.get("targets") or ()) if isinstance(t, dict)]
+    candidates_list: list[dict[str, Any]] = list(targets_raw)
+    seen_keys: set[tuple[Any, Any]] = {
+      (t.get("slot"), t.get("rtid", t.get("radar_track_id")))
+      for t in candidates_list
+      if t.get("slot") is not None
+    }
+    by_id = xcp_snapshot.get("tracks_by_op_id")
+    if isinstance(by_id, dict):
+      for tid_str, dt in by_id.items():
+        if not isinstance(dt, dict):
+          continue
+        skey = (dt.get("slot"), dt.get("rtid", dt.get("radar_track_id")))
+        if dt.get("slot") is not None and skey in seen_keys:
+          continue
+        dt_copy = dict(dt)
+        if dt_copy.get("op_track_id") is None:
+          try:
+            dt_copy["op_track_id"] = int(tid_str)
+          except (TypeError, ValueError):
+            pass
+        candidates_list.append(dt_copy)
+        if dt_copy.get("slot") is not None:
+          seen_keys.add(skey)
+
+    pairs: list[tuple[int, float, int, int]] = []
+    for identifier, point in points.items():
+      locked_sk = locked_slot_keys.get(identifier) if locked_slot_keys else None
+      for ti, t in enumerate(candidates_list):
+        ok, cost = _xcp_target_qualifies(t, point, v_ego, locked_slot_key=locked_sk)
+        if not ok:
+          continue
+        op_tid = t.get("op_track_id")
+        try:
+          op_confirmed = op_tid is not None and int(op_tid) == int(identifier)
+        except (TypeError, ValueError):
+          op_confirmed = False
+        pairs.append((0 if op_confirmed else 1, cost, int(identifier), ti))
+    pairs.sort(key=lambda item: item)
+
+    used_points: set[int] = set()
+    used_targets: set[int] = set()
+    used_slots: set[Any] = set()
+    matched: dict[int, dict[str, Any]] = {}
+    for _, _, identifier, ti in pairs:
+      if identifier in used_points or ti in used_targets:
+        continue
+      t = candidates_list[ti]
+      slot = t.get("slot")
+      if slot is not None and slot in used_slots:
+        continue
+      used_points.add(identifier)
+      used_targets.add(ti)
+      if slot is not None:
+        used_slots.add(slot)
+      matched[identifier] = t
+    return matched
+
+  @classmethod
+  def _match_xcp_for_point(cls, point, xcp_snapshot: dict[str, Any] | None, v_ego: float) -> dict[str, Any] | None:
+    if point is None or xcp_snapshot is None:
+      return None
+    return cls._match_xcp_targets_one_to_one({int(point.trackId): point}, xcp_snapshot, v_ego).get(int(point.trackId))
 
   def update_tracks(self, sm, rr, radar):
     self.ready = radar.ready
@@ -594,13 +919,127 @@ class BoschALeadPolicy:
         del self.tracks[identifier]
     if len(sm['modelV2'].leadsV3) < 2:
       self._remember_post_standstill_state(bool(sm['carState'].standstill), False)
+    log_times = getattr(sm, 'logMonoTime', None)
+    now_ns = max(
+      int(log_times.get('modelV2', 0) or 0),
+      int(log_times.get('radarTracks', 0) or 0),
+    ) if isinstance(log_times, dict) else 0
+    used_boot_clock = now_ns > 0
+    if now_ns <= 0:
+      now_ns = time.monotonic_ns()
+    xcp_snapshot = self._read_xcp_snapshot(now_ns, used_boot_clock=used_boot_clock) if self.xcp_assist else None
+    locked_slot_keys = (
+      {
+        ident: tr.xcp_slot_key
+        for ident, tr in self.tracks.items()
+        if tr.xcp_active and tr.xcp_slot_key is not None
+      }
+      if xcp_snapshot is not None
+      else None
+    )
+    matches = (
+      self._match_xcp_targets_one_to_one(points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys)
+      if xcp_snapshot is not None
+      else {}
+    )
     for identifier, point in points.items():
-      v_lead = point.vRel + radar.v_ego_hist[0]
-      if identifier not in self.tracks:
-        self.tracks[identifier] = Track(identifier, v_lead, radar.kalman_params)
-      measured = bool(point.deprecated.measured and fresh)
-      track = self.tracks[identifier]
-      track.update(point.dRel, point.yRel, point.vRel, v_lead, measured, measured)
+      v_lead_base = float(point.vRel + radar.v_ego_hist[0])
+      measured_base = bool(point.deprecated.measured and fresh)
+      existing_track = self.tracks.get(identifier)
+      if not self.xcp_assist:
+        if existing_track is None:
+          existing_track = Track(identifier, v_lead_base, radar.kalman_params)
+          self.tracks[identifier] = existing_track
+        track = existing_track
+        track.xcp_active = False
+        track.update(point.dRel, point.yRel, point.vRel, v_lead_base, measured_base, measured_base)
+      else:
+        if existing_track is None:
+          existing_track = Track(identifier, v_lead_base, radar.kalman_params)
+          self.tracks[identifier] = existing_track
+        track = existing_track
+        if measured_base:
+          if track.base_cnt > 0:
+            track.base_kf.update(v_lead_base)
+          track.base_cnt += 1
+        xcp_match = matches.get(identifier)
+        if xcp_match is not None:
+          slot_key = (xcp_match.get("slot"), xcp_match.get("rtid", xcp_match.get("radar_track_id")))
+          kin_poll_ts_int = _parse_ns_int(xcp_match.get("kin_updated_ns"))
+          kin_chg_ts_int = _parse_ns_int(xcp_match.get("kin_changed_ns"))
+          kin_ts_int = kin_chg_ts_int if kin_chg_ts_int > 0 else kin_poll_ts_int
+          kin_sig = (
+            (slot_key, kin_chg_ts_int)
+            if kin_chg_ts_int > 0
+            else (slot_key, xcp_match.get("dRel_m"), xcp_match.get("vRel_mps"), xcp_match.get("ax_mps2"))
+          )
+          v_rel_raw = float(xcp_match["vRel_mps"])
+          v_lead_raw = v_rel_raw + float(radar.v_ego_hist[0])
+          handoff = (not track.xcp_active) or (track.xcp_slot_key != slot_key)
+          flat_heartbeat = (
+            not handoff
+            and kin_sig == track.xcp_kin_sig
+            and kin_poll_ts_int > 0
+            and track.xcp_last_kin_ts_ns > 0
+            and (kin_poll_ts_int - track.xcp_last_kin_ts_ns) >= int(XCP_ASSIST_KF_MAX_DT_S * 1e9)
+          )
+          if handoff:
+            init_a = float(track.base_kf.x[ACCEL][0]) if track.cnt > 0 else 0.0
+            track.xcp_var_kf.reset(v_lead_raw, init_a)
+            track.kf.set_x([[float(v_lead_raw)], [init_a]])
+            track.xcp_slot_key = slot_key
+            track.xcp_kin_sig = kin_sig
+            # seeded now: an old kin_changed_ns here would fire a dt=0.2 flat heartbeat next cycle and decay init_a
+            track.xcp_last_kin_ts_ns = max(kin_poll_ts_int, kin_ts_int)
+            track.xcp_v_lead = float(v_lead_raw)
+            track.xcp_active = True
+            track.last_xcp_match = xcp_match
+            track.update(point.dRel, point.yRel, v_rel_raw, v_lead_raw, measured_base, False)
+            if track.cnt == 0 and measured_base:
+              track.cnt = 1
+          elif kin_sig != track.xcp_kin_sig or flat_heartbeat:
+            step_ts_int = kin_poll_ts_int if flat_heartbeat else kin_ts_int
+            if step_ts_int > 0 and track.xcp_last_kin_ts_ns > 0 and step_ts_int > track.xcp_last_kin_ts_ns:
+              dt_real = max(
+                XCP_ASSIST_KF_MIN_DT_S,
+                min(XCP_ASSIST_KF_MAX_DT_S, (step_ts_int - track.xcp_last_kin_ts_ns) * 1e-9),
+              )
+            else:
+              dt_real = DT_MDL
+            max_neg_step = max(
+              XCP_ASSIST_MAX_STEP_DV_MPS,
+              min(XCP_ASSIST_MAX_STEP_DV_CAP_MPS, XCP_ASSIST_MAX_STEP_DECEL_MPS2 * dt_real),
+            )
+            vk, ak = track.xcp_var_kf.update(v_lead_raw, dt_real, max_neg_step=max_neg_step)
+            track.xcp_kin_sig = kin_sig
+            track.xcp_last_kin_ts_ns = step_ts_int
+            track.xcp_v_lead = float(v_lead_raw)
+            track.xcp_active = True
+            track.last_xcp_match = xcp_match
+            track.update(point.dRel, point.yRel, v_rel_raw, v_lead_raw, measured_base, True, xcp_kf_state=(vk, ak))
+          else:
+            v_lead_hold = float(track.xcp_v_lead)
+            v_rel_hold = v_lead_hold - float(radar.v_ego_hist[0])
+            track.xcp_active = True
+            track.last_xcp_match = xcp_match
+            track.update(point.dRel, point.yRel, v_rel_hold, v_lead_hold, measured_base, False)
+          a_base = float(track.base_kf.x[ACCEL][0]) if track.base_cnt > 0 else 0.0
+          if a_base > -2.0 and track.aLeadK <= -2.0:
+            track.aLeadK = XCP_ASSIST_LATCH_GUARD_ACCEL
+        else:
+          if track.xcp_active:
+            track.kf.set_x([[float(track.base_kf.x[SPEED][0])], [float(track.base_kf.x[ACCEL][0])]])
+            track.xcp_active = False
+            track.last_xcp_match = None
+            track.xcp_slot_key = None
+            track.xcp_kin_sig = None
+            track.xcp_last_kin_ts_ns = 0
+            track.update(point.dRel, point.yRel, point.vRel, v_lead_base, measured_base, False)
+            if track.cnt == 0 and measured_base:
+              track.cnt = 1
+          else:
+            track.xcp_active = False
+            track.update(point.dRel, point.yRel, point.vRel, v_lead_base, measured_base, measured_base)
       track.direct = bool(point.deprecated.measured)
       if track.direct:
         track.last_direct_vrel = float(point.vRel)

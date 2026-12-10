@@ -43,6 +43,21 @@ class SettingsGatewayTest(unittest.TestCase):
   def page(self, name):
     return self.gateway.page(name, self.session, self.generation)
 
+  def test_driving_personality_saves_with_identified_vehicle(self):
+    key = "LongitudinalPersonality"
+    for parked, page_name in ((True, "personalities"), (False, "profiles")):
+      self.context.value = replace(self.context.value, parked=parked)
+      for choice, expected in (("Aggressive", 0), ("Relaxed", 2), ("Standard", 1)):
+        with self.subTest(parked=parked, choice=choice):
+          page = self.page(page_name)
+          index = next(i for i, row in enumerate(page["rows"]) if row["label"] == "Driving Personality")
+          intent = self.gateway.preview(page["view"], index, 0, self.session, self.generation, value=choice)
+          self.assertTrue(self.gateway.confirm(intent["intent"], self.session, self.generation))
+          self.assertEqual(self.params.get(key), expected)
+          for name in ("personalities", "profiles"):
+            row = next(row for row in self.page(name)["rows"] if row["label"] == "Driving Personality")
+            self.assertEqual(row["value"], choice)
+
   def test_aol_steering_pause_actual_angle_gateway_save_and_default(self):
     from opendbc.car.car_helpers import interfaces
     from opendbc.car.ford.values import CAR as FORD
@@ -263,7 +278,7 @@ class SettingsGatewayTest(unittest.TestCase):
     self.assertEqual([row["page"] for row in hub["rows"]],
                      ["curve", "slc", "lane", "lane_change", "profiles", "conditional", "torque", "aol", "wheel", "night_star",
                       "vehicle", "personalities"])
-    self.assertEqual([row["page"] for row in self.page("personalities")["rows"]],
+    self.assertEqual([row["page"] for row in self.page("personalities")["rows"] if row["page"]],
                      ["aggressive", "standard", "relaxed", "traffic"])
     for page in ("slc", "lane", "lane_change", "profiles", "conditional", "conditional/cem", "conditional/ccm",
                  "curve", "torque", "aol", "appearance", "display", "sounds", "pip", "sentry", "personalities",

@@ -38,7 +38,8 @@ CARS = {'ioniq6': (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
         'crv': (HondaInterface, HONDA.HONDA_CRV_5G)}
 
 
-def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None, v_ego=V_EGO, model_should_stop=False):
+def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None, v_ego=V_EGO, model_should_stop=False,
+               plan_ahead=2.):
   sm, now = frame(tick)
   sm.all_checks = lambda services=None: True  # the upstream planner publishes with no service list
   sm['carState'].vEgo = v_ego
@@ -51,8 +52,8 @@ def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None
   sm['carControl'].longActive = True
   sm['modelV2'].velocity.x = [v_ego] * 33
   sm['modelV2'].orientationRate.z = [0.] * 33
-  sm['modelV2'].position.t = [10. * i / 32 for i in range(33)]  # a plan running 2 m/s ahead of holding the speed: Accel Boost's gate is open
-  sm['modelV2'].position.x = [(v_ego + 2.) * t for t in sm['modelV2'].position.t]
+  sm['modelV2'].position.t = [10. * i / 32 for i in range(33)]
+  sm['modelV2'].position.x = [(v_ego + plan_ahead) * t for t in sm['modelV2'].position.t]
   sm['modelV2'].action.desiredAcceleration = a_desired
   sm['modelV2'].action.shouldStop = model_should_stop
   if lead is not None:
@@ -114,9 +115,9 @@ class PlannerRun:
   """One planner instance with its hook calls recorded. enabled: the SetSpeedAssist param;
   None runs the hook as it was before this change (a baseline to compare against)."""
 
-  def __init__(self, module, cp, enabled, *, kind):
+  def __init__(self, module, cp, enabled, *, kind, init_v=V_EGO):
     self.kind, self.baseline = kind, enabled is None
-    self.planner = module.LongitudinalPlanner(cp, init_v=V_EGO)
+    self.planner = module.LongitudinalPlanner(cp, init_v=init_v)
     self.params = FakeParams(SetSpeedAssist=bool(enabled))
     self.planner.set_speed_assist = SetSpeedAssistController(params=self.params, dt=.05)
     self.calls = []
@@ -156,8 +157,8 @@ class HookTests:
     patcher.start()
     self.addCleanup(patcher.stop)
 
-  def new(self, cp, enabled):
-    return PlannerRun(PLANNERS[self.kind], cp, enabled, kind=self.kind)
+  def new(self, cp, enabled, *, init_v=V_EGO):
+    return PlannerRun(PLANNERS[self.kind], cp, enabled, kind=self.kind, init_v=init_v)
 
   @over_cars(*BOTH_CARS)
   def test_param_off_is_what_the_planner_did_before(self, cp):
@@ -262,6 +263,24 @@ class TestStarPilotPlannerHook(HookTests, unittest.TestCase):
 
 class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
   kind = 'upstream'
+
+  @over_cars('crv')
+  def test_zero_request_launch_bias_uses_plan_and_personality(self, cp):
+    for personality, bias in ((log.LongitudinalPersonality.relaxed, 0.), (STANDARD, 0.15), (AGGRESSIVE, 0.30)):
+      with self.subTest(personality=personality), self.new(cp, True, init_v=0.) as run:
+        args = {'v_ego': 0., 'a_desired': 0., 'personality': personality}
+        for tick in range(10):
+          self.assertEqual(run.step(tick, **args, model_should_stop=True)['candidate'], 0.)
+        self.assertEqual(run.step(10, **args, plan_ahead=0.)['output'], 0.)
+        for tick in range(11, 91):
+          out = run.step(tick, **args)
+          self.assertLessEqual(out['output'], bias + EPS)
+        self.assertAlmostEqual(out['output'], bias)
+        self.assertEqual(run.step(91, **args, plan_ahead=0.)['candidate'], 0.)
+        self.assertEqual(run.step(92, **args, lead=(3., 0.))['candidate'], 0.)
+        self.assertTrue(run.planner.output_should_stop)
+        braking = run.step(93, v_ego=0., a_desired=-0.05, personality=personality)
+        self.assertEqual(braking['candidate'], braking['args']['a_model'])
 
   @over_cars('crv')
   def test_crv_launch_assist_from_standstill_respects_stop_requests(self, cp):

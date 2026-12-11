@@ -108,6 +108,18 @@ class TestController(unittest.TestCase):
     self.assertAlmostEqual(run(ctl, 1, sm, a_model=a_model) - a_model, c.REENGAGE_JERK * DT)
     self.assertAlmostEqual(run(ctl, SETTLE_FRAMES, sm, a_model=a_model), A_CRUISE)
 
+  def test_launch_plan_bias_requires_a_valid_position_horizon(self):
+    msg = messaging.new_message('modelV2')
+    position = msg.modelV2.position
+    position.t = T_IDXS.tolist()
+    for distance, expected in ((0., 0.), (15., 0.075), (50., 0.15), (float('nan'), 0.)):
+      position.x = (distance * T_IDXS / T_IDXS[-1]).tolist()
+      self.assertAlmostEqual(c.launch_plan_bias(position, 0., 0.15), expected)
+    position.x = (5. * T_IDXS).tolist()
+    for times in ([], (0.1 * T_IDXS).tolist(), [0.] * len(T_IDXS)):
+      position.t = times
+      self.assertEqual(c.launch_plan_bias(position, 0., 0.15), 0.)
+
   def test_stopping_or_coasting_at_standstill_clears_the_launch_lift(self):
     sm = build_sm(0.)
     for a_model, should_stop in ((0.2, True), (0., False), (-0.05, False)):

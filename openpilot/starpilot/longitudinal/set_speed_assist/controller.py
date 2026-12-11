@@ -24,8 +24,9 @@ floor is chill mode's answer, the lower of the planner's own lead MPC and cruise
 drives and follows as chill does, closing on the target speed no harder than a production ACC
 (approach.py, a step gentler on Relaxed and firmer on Aggressive). Gain fades the lift out as
 the model eases off, now or over its plan (a stop, a light, a closing lead). At low speed,
-the lift can also help a launch when the model requests positive acceleration and the planner
-has released its stop. Fade reduces the lift as the road bends, now or ahead. The authority moves on a jerk
+the lift can also help a launch after the planner releases its stop. A forward plan can supply
+a small personality-dependent bias while immediate acceleration is zero. Fade reduces the lift
+as the road bends, now or ahead. The authority moves on a jerk
 budget, except to let go for the model (REENGAGE_JERK). Every slowdown is the
 model's: the lift only lets go of it, and a lead that brakes binds through the MPC candidate at
 once.
@@ -45,7 +46,7 @@ from opendbc.car import rate_limit
 from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import lead_slowing
+from openpilot.selfdrive.controls.lib.accel_boost import PLAN_GATE, lead_slowing
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 LaneChangeState = log.LaneChangeState
@@ -120,6 +121,17 @@ T_IDXS = np.asarray(ModelConstants.T_IDXS)
 HORIZON_MASK = T_IDXS <= HORIZON
 
 
+def launch_plan_bias(position, v_ego: float, bias_cap: float) -> float:
+  """Scale the launch bias with the excess average speed in the model's position plan."""
+  if len(position.x) != len(T_IDXS) or len(position.t) != len(T_IDXS):
+    return 0.
+  distance, duration = position.x[-1], position.t[-1]
+  if not math.isfinite(distance) or not math.isclose(duration, T_IDXS[-1], abs_tol=1e-4):
+    return 0.
+  ahead = distance / duration - max(v_ego, 1.)  # same standstill speed floor as Accel Boost
+  return bias_cap * float(np.interp(ahead, [0., PLAN_GATE[1]], [0., 1.]))
+
+
 def planned_slowdown(v_ego: float, plan_v: np.ndarray, lead) -> float:
   """m/s the car is set to shed over the horizon: down to the plan's lowest speed, or a closing
   lead's closing speed as it nears contact."""
@@ -180,7 +192,7 @@ class SetSpeedAssistController:
     return self.enabled or self.lift != 0.
 
   def update(self, sm, a_model: float, a_chill: float, is_e2e: bool, reset_state: bool,
-             steer_lat_accel: float = 0., lead_gate: bool = False, *, should_stop: bool = False) -> float:
+             steer_lat_accel: float = 0., lead_gate: bool = False, *, should_stop: bool = False, launch_bias_cap: float = 0.) -> float:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle.
@@ -222,9 +234,12 @@ class SetSpeedAssistController:
     self.plan_fade = float(np.interp(-planned_slowdown(v_ego, vel, sm['radarState'].leadOne) / HORIZON, GAIN_BP, [0., 1.]))
     speed_gain = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
     launch_gain = float(np.interp(a_model, [0., FULL_LAUNCH_ACCEL], [0., 1.]))
+    gap = max(0., self.floor - a_model)
+    if launch_bias_cap > 0. and v_ego < FULL_SPEED and 0. <= a_model < FULL_LAUNCH_ACCEL and gap > 0.:
+      bias = launch_plan_bias(md.position, v_ego, launch_bias_cap)
+      launch_gain = max(launch_gain, min(bias, gap) / gap)
     self.gain = (min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) *
                  max(speed_gain, launch_gain))
-    gap = max(0., self.floor - a_model)
     fade = float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.]))
     fade_step = self.fade_jerk * self.dt / max(gap, MIN_GAP)
     self.fade = fade if self._fresh else float(np.clip(fade, self.fade - fade_step, self.fade + fade_step))

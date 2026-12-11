@@ -20,4 +20,4 @@ Contact sunnypilot Support for permission requests.
 - The `LongitudinalPlanZP` telemetry struct and its `fill()` are dropped (no cereal change).
 - The enable flag is the param `SetSpeedAssist` (default off), re-read every second by the controller itself.
 - `hook.py` is new: one helper both longitudinal planners call at the Accel Boost site.
-- The lift is available from standstill when the model requests positive acceleration and the planner has released the stop.
+- After the planner releases a stop, a positive acceleration request enables launch assist. When the immediate request is zero, a position plan that runs ahead can supply the Accel Boost personality bias within the assist's existing limits.

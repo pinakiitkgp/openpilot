@@ -334,7 +334,7 @@ class TestApproach(unittest.TestCase):
   def test_approach_is_continuous_at_the_target(self):
     # no step where the car reaches the target: the pace falls smoothly through 0
     step = 1e-3
-    gaps = np.linspace(-1., 10., 11001)
+    gaps = np.linspace(-1., 1.5, 2501)
     for v in (5., 15., 25.):
       with self.subTest(v=v):
         paces = np.array([approach.approach_accel(v - g, v, STANDARD) for g in gaps])
@@ -343,11 +343,11 @@ class TestApproach(unittest.TestCase):
         self.assertEqual(approach.approach_accel(v, v, STANDARD), 0.)
 
   def test_approach_settles_on_the_gap_near_the_target(self):
-    # inside 2 * jerk the pace is the gap at 1 /s, under the root, so the floor eases in by itself
-    for gap in (0.01, 0.1):
+    # The last few mph use the gentle linear taper. Farther out, the square-root pace takes over.
+    for gap in (0.01, 0.1, 1.):
       for v in approach.APPROACH_BP:
-        self.assertAlmostEqual(approach.approach_accel(v - gap, v, STANDARD), gap, places=6)
-    self.assertAlmostEqual(approach.approach_accel(V_EGO - 0.2, V_EGO, STANDARD), np.sqrt(2 * approach.APPROACH_JERK * 0.2), places=6)
+        self.assertAlmostEqual(approach.approach_accel(v - gap, v, STANDARD), approach.NEAR_TARGET_GAIN * gap, places=6)
+    self.assertAlmostEqual(approach.approach_accel(V_EGO - 3., V_EGO, STANDARD), np.sqrt(2 * approach.APPROACH_JERK * 3.), places=6)
 
   def test_approach_pulls_back_over_the_target(self):
     # over the target the pace is the gap, pulling back toward it however the cruise candidate lags

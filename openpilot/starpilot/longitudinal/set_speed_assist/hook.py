@@ -10,6 +10,8 @@ toward chill mode's answer.
 
 Parts of this follow zoompilot's update_e2e_target (commit e6baf0b50, 2e9506a87); see NOTICE.md.
 """
+import math
+
 from openpilot.selfdrive.controls.lib.accel_boost import get_accel_boost
 from openpilot.starpilot.longitudinal.set_speed_assist.approach import approach_accel
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
@@ -46,9 +48,13 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   # angle offset and roll
   steer_lat_accel = sm['controlsState'].curvature * v_ego ** 2
   # chill mode's answer: the MPC candidate, and last frame's cruise candidate, capped at the approach pace
-  a_chill = min(float(a_mpc), float(a_cruise_prev),
-                approach_accel(v_ego, v_target, raw_personality(sm['selfdriveState'].personality)))
+  approach_limit = approach_accel(v_ego, v_target, raw_personality(sm['selfdriveState'].personality))
+  a_chill = min(float(a_mpc), float(a_cruise_prev), approach_limit)
   stopping = should_stop or sm['controlsState'].forceDecel or sm['carState'].brakePressed
   bias, _ = get_accel_boost(sm['selfdriveState'].personality)
-  return assist.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, bool(lead_gate),
-                       should_stop=stopping, launch_bias_cap=bias if curve_offset == 0. else 0.), True
+  candidate = assist.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, bool(lead_gate),
+                            should_stop=stopping, launch_bias_cap=bias if curve_offset == 0. else 0.)
+  if assist.enabled and is_e2e and not (reset_state or stopping) and math.isfinite(approach_limit):
+    # Apply the same positive ceiling to a stronger model request or residual lift.
+    candidate = min(candidate, max(0., approach_limit))
+  return candidate, True

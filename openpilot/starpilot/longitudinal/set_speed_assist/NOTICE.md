@@ -22,3 +22,4 @@ Contact sunnypilot Support for permission requests.
 - `hook.py` is new: one helper both longitudinal planners call at the Accel Boost site.
 - After the planner releases a stop, a positive acceleration request enables launch assist. When the immediate request is zero, a position plan that runs ahead can supply the Accel Boost personality bias within the assist's existing limits.
 - The speed-plan fade uses a five-second horizon. An active stop request clears the lift at any speed.
+- While the assist is on, the approach ceiling limits positive acceleration from the model and the lift. The ceiling starts lower at launch and tapers near set speed.

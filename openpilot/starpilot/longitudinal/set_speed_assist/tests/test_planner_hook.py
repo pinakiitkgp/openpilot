@@ -8,6 +8,9 @@ import functools
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HONDA
 from opendbc.car.hyundai.interface import CarInterface as HyundaiInterface
@@ -16,7 +19,7 @@ from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib import longitudinal_planner as starpilot_planner
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
-from openpilot.starpilot.longitudinal.set_speed_assist.tests.helpers import FakeParams
+from openpilot.starpilot.longitudinal.set_speed_assist.tests.helpers import T_IDXS, FakeParams
 from openpilot.starpilot.longitudinal.tests.test_encouragement import frame
 from openpilot.starpilot.longitudinal.upstream import planner as upstream_planner
 
@@ -39,10 +42,11 @@ CARS = {'ioniq6': (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
 
 
 def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None, v_ego=V_EGO, model_should_stop=False,
-               plan_ahead=2.):
+               plan_ahead=2., v_cruise=100., plan_v=None):
   sm, now = frame(tick)
   sm.all_checks = lambda services=None: True  # the upstream planner publishes with no service list
   sm['carState'].vEgo = v_ego
+  sm['carState'].vCruise = v_cruise
   sm['carState'].standstill = v_ego == 0.
   sm['carState'].aEgo = 0.
   sm['carState'].gasPressed = gas
@@ -50,7 +54,7 @@ def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None
   sm['selfdriveState'].enabled = True
   sm['selfdriveState'].personality = personality
   sm['carControl'].longActive = True
-  sm['modelV2'].velocity.x = [v_ego] * 33
+  sm['modelV2'].velocity.x = [v_ego] * len(T_IDXS) if plan_v is None else plan_v
   sm['modelV2'].orientationRate.z = [0.] * 33
   sm['modelV2'].position.t = [10. * i / 32 for i in range(33)]
   sm['modelV2'].position.x = [(v_ego + plan_ahead) * t for t in sm['modelV2'].position.t]
@@ -263,6 +267,30 @@ class TestStarPilotPlannerHook(HookTests, unittest.TestCase):
 
 class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
   kind = 'upstream'
+
+  @over_cars('crv')
+  def test_distant_stop_forecast_keeps_lift_until_the_plan_starts_slowing(self, cp):
+    v_ego = 30. * CV.MPH_TO_MS
+    distant_stop = np.interp(T_IDXS, [0., 6., 10.], [v_ego, v_ego, 0.]).tolist()
+    nearer_stop = np.interp(T_IDXS, [0., 2., 6.], [v_ego, v_ego, 0.]).tolist()
+    args = {'v_ego': v_ego, 'v_cruise': 45. * CV.MPH_TO_KPH}
+    with self.new(cp, True, init_v=v_ego) as run:
+      for tick in range(80):
+        distant = run.step(tick, **args, plan_v=distant_stop)
+      self.assertGreater(distant['output'], 0.)
+      self.assertEqual(run.planner.set_speed_assist.plan_fade, 1.)
+      nearer = run.step(80, **args, plan_v=nearer_stop)
+      self.assertEqual(nearer['candidate'], nearer['args']['a_model'])
+      self.assertEqual(run.planner.set_speed_assist.plan_fade, 0.)
+      braking = run.step(81, **args, plan_v=distant_stop, a_desired=-0.5)
+      self.assertEqual(braking['candidate'], braking['args']['a_model'])
+      self.assertLess(braking['output'], 0.)
+      for tick in range(82, 162):
+        run.step(tick, **args, plan_v=distant_stop)
+      self.assertGreater(run.planner.set_speed_assist.lift, 0.)
+      stopping = run.step(162, **args, plan_v=distant_stop, model_should_stop=True)
+      self.assertEqual(stopping['candidate'], stopping['args']['a_model'])
+      self.assertTrue(run.planner.output_should_stop)
 
   @over_cars('crv')
   def test_zero_request_launch_bias_uses_plan_and_personality(self, cp):

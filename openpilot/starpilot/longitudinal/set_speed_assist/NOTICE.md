@@ -21,3 +21,4 @@ Contact sunnypilot Support for permission requests.
 - The enable flag is the param `SetSpeedAssist` (default off), re-read every second by the controller itself.
 - `hook.py` is new: one helper both longitudinal planners call at the Accel Boost site.
 - After the planner releases a stop, a positive acceleration request enables launch assist. When the immediate request is zero, a position plan that runs ahead can supply the Accel Boost personality bias within the assist's existing limits.
+- The speed-plan fade uses a five-second horizon. An active stop request clears the lift at any speed.

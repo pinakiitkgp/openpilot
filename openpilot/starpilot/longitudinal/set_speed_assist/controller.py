@@ -22,8 +22,8 @@ This lifts the e2e candidate toward what chill mode would do and never lowers it
 floor is chill mode's answer, the lower of the planner's own lead MPC and cruise candidates
 (upstream's cruise law with SCC and SLA's targets), so with nothing to slow for experimental mode
 drives and follows as chill does, closing on the target speed no harder than a production ACC
-(approach.py, a step gentler on Relaxed and firmer on Aggressive). Gain fades the lift out as
-the model eases off, now or over its plan (a stop, a light, a closing lead). At low speed,
+(approach.py, a step gentler on Relaxed and firmer on Aggressive). Gain fades the lift out for
+current or near-term model deceleration and for a closing lead. At low speed,
 the lift can also help a launch after the planner releases its stop. A forward plan can supply
 a small personality-dependent bias while immediate acceleration is zero. Fade reduces the lift
 as the road bends, now or ahead. The authority moves on a jerk
@@ -88,9 +88,10 @@ GAIN_BP = [-0.3, -0.1]  # m/s^2
 # No lift where the road ahead bends harder than this at the current speed.
 FADE_LAT_BP = [0.6, 1.0]  # m/s^2
 HORIZON = 10.0  # s
-# The planned slowdown, read through GAIN_BP as its mean over HORIZON: the plan ending 1-3 m/s under
-# the current speed (its far end flickers by about 1 m/s on a straight road), or a lead closing this
-# fast. A lead counts in full under 15 s to contact and not at all past 25 s.
+# Judge when the model starts slowing down from the first 5 s of its speed plan.
+MODEL_SLOWDOWN_HORIZON = 5.0  # s
+# Scale lead closing speed over HORIZON before applying GAIN_BP. A lead counts in full
+# under 15 s to contact and not at all past 25 s.
 LEAD_TTC_BP = [15., 25.]  # s
 
 # The lift rises at upstream's cruise jerk, as the cruise candidate it stands in for. This is the
@@ -119,6 +120,7 @@ LEAD_GATE_FADE_IN_S = 2.0
 
 T_IDXS = np.asarray(ModelConstants.T_IDXS)
 HORIZON_MASK = T_IDXS <= HORIZON
+MODEL_SLOWDOWN_MASK = T_IDXS < MODEL_SLOWDOWN_HORIZON
 
 
 def launch_plan_bias(position, v_ego: float, bias_cap: float) -> float:
@@ -132,14 +134,16 @@ def launch_plan_bias(position, v_ego: float, bias_cap: float) -> float:
   return bias_cap * float(np.interp(ahead, [0., PLAN_GATE[1]], [0., 1.]))
 
 
-def planned_slowdown(v_ego: float, plan_v: np.ndarray, lead) -> float:
-  """m/s the car is set to shed over the horizon: down to the plan's lowest speed, or a closing
-  lead's closing speed as it nears contact."""
-  drop = v_ego - float(np.min(plan_v[HORIZON_MASK]))
+def planned_decel(v_ego: float, plan_v: np.ndarray, lead) -> float:
+  """Deceleration indicated by the early speed plan or a closing lead, in m/s²."""
+  end_speed = float(np.interp(MODEL_SLOWDOWN_HORIZON, T_IDXS, plan_v))
+  slowest = min(end_speed, float(np.min(plan_v[MODEL_SLOWDOWN_MASK])))
+  decel = (v_ego - slowest) / MODEL_SLOWDOWN_HORIZON
   if lead.present and math.isfinite(lead.vRel) and math.isfinite(lead.dRel) and lead.vRel < 0.:
     ttc = max(lead.dRel, 0.) / -lead.vRel
-    drop = max(drop, -lead.vRel * float(np.interp(ttc, LEAD_TTC_BP, [1., 0.])))
-  return drop
+    lead_decel = -lead.vRel * float(np.interp(ttc, LEAD_TTC_BP, [1., 0.])) / HORIZON
+    decel = max(decel, lead_decel)
+  return decel
 
 
 class SetSpeedAssistController:
@@ -197,7 +201,7 @@ class SetSpeedAssistController:
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle.
     lead_gate: fade the lift out toward a closing or braking lead (accel_boost.lead_slowing).
-    should_stop: clear the low-speed lift while a stop is requested."""
+    should_stop: clear the lift while a stop is requested."""
     if not self._polled:
       self.poll()
     self._polled = False
@@ -212,7 +216,7 @@ class SetSpeedAssistController:
 
     md = sm['modelV2']
     v_ego = sm['carState'].vEgo
-    if v_ego < FULL_SPEED and should_stop:
+    if should_stop:
       self._reset(Inhibit.stopping)
       return a_model
 
@@ -231,7 +235,7 @@ class SetSpeedAssistController:
 
     self.floor = a_chill
     # the model's decision, now and over its plan: a gentle coast toward a stop still lets go
-    self.plan_fade = float(np.interp(-planned_slowdown(v_ego, vel, sm['radarState'].leadOne) / HORIZON, GAIN_BP, [0., 1.]))
+    self.plan_fade = float(np.interp(-planned_decel(v_ego, vel, sm['radarState'].leadOne), GAIN_BP, [0., 1.]))
     speed_gain = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
     launch_gain = float(np.interp(a_model, [0., FULL_LAUNCH_ACCEL], [0., 1.]))
     gap = max(0., self.floor - a_model)

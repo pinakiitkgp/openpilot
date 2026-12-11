@@ -42,7 +42,7 @@ CARS = {'ioniq6': (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
 
 
 def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None, v_ego=V_EGO, model_should_stop=False,
-               plan_ahead=2., v_cruise=100., plan_v=None, launch_inputs_ok=True):
+               plan_ahead=2., v_cruise=100., plan_v=None, launch_inputs_ok=True, yaw_rate=0.):
   sm, now = frame(tick)
   sm.all_checks = lambda services=None: services is None or launch_inputs_ok
   sm['carState'].vEgo = v_ego
@@ -55,7 +55,7 @@ def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None
   sm['selfdriveState'].personality = personality
   sm['carControl'].longActive = True
   sm['modelV2'].velocity.x = [v_ego] * len(T_IDXS) if plan_v is None else plan_v
-  sm['modelV2'].orientationRate.z = [0.] * 33
+  sm['modelV2'].orientationRate.z = [yaw_rate] * len(T_IDXS)
   sm['modelV2'].position.t = [10. * i / 32 for i in range(33)]
   sm['modelV2'].position.x = [(v_ego + plan_ahead) * t for t in sm['modelV2'].position.t]
   sm['modelV2'].action.desiredAcceleration = a_desired
@@ -267,6 +267,23 @@ class TestStarPilotPlannerHook(HookTests, unittest.TestCase):
 
 class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
   kind = 'upstream'
+
+  @over_cars('crv')
+  def test_mild_bend_and_distant_closing_lead_leave_room_for_assist(self, cp):
+    v_ego = 30. * CV.MPH_TO_MS
+    args = {'v_ego': v_ego, 'v_cruise': 45. * CV.MPH_TO_KPH, 'yaw_rate': 0.85 / v_ego}
+    with self.new(cp, True, init_v=v_ego) as run:
+      for tick in range(100):
+        far = run.step(tick, **args, lead=(75., -3.75))
+      assist = run.planner.set_speed_assist
+      self.assertEqual((assist.fade, assist.plan_fade, assist.lead_scale), (1., 1., 1.))
+      self.assertGreater(far['output'], 0.)
+      self.assertLessEqual(far['output'], min(far['args']['a_mpc'], far['args']['a_cruise']) + EPS)
+
+      for tick in range(100, 120):
+        close = run.step(tick, **args, lead=(18., -3.75))
+      self.assertEqual((assist.plan_fade, assist.lead_scale, assist.lift), (0., 0., 0.))
+      self.assertLess(close['output'], 0.)
 
   @over_cars('crv')
   def test_comfort_ceiling_limits_assist_and_preserves_the_model_request(self, cp):

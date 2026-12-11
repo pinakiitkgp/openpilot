@@ -47,6 +47,7 @@ from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import PLAN_GATE, lead_slowing
+from openpilot.selfdrive.controls.lib.curve_speed import LOOKAHEAD_TIME as CURVE_LOOKAHEAD_TIME
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 LaneChangeState = log.LaneChangeState
@@ -89,14 +90,14 @@ PROMPT_LAUNCH_SPEED_GAIN = [0.15, 0.35]  # m/s
 # The model's acceleration wanders +-0.15 m/s^2 below 0.3 Hz in cruise and settles near -0.05..-0.1
 # at the set speed, where it pushes back toward its own pace; the gain ramps below both.
 GAIN_BP = [-0.3, -0.1]  # m/s^2
-# No lift where the road ahead bends harder than this at the current speed.
-FADE_LAT_BP = [0.6, 1.0]  # m/s^2
-HORIZON = 10.0  # s
+# Fade the lift on sharper bends within the stock curve look-ahead.
+FADE_LAT_BP = [1.0, 1.6]  # m/s^2
 # Judge when the model starts slowing down from the first 5 s of its speed plan.
 MODEL_SLOWDOWN_HORIZON = 5.0  # s
-# Scale lead closing speed over HORIZON before applying GAIN_BP. A lead counts in full
-# under 15 s to contact and not at all past 25 s.
-LEAD_TTC_BP = [15., 25.]  # s
+# Convert lead closing speed to an equivalent deceleration using a 10 s scale.
+# This comfort fade starts at 15 s to contact and reaches full weight at 10 s.
+LEAD_DECEL_SCALE = 10.0  # s
+LEAD_TTC_BP = [10., 15.]  # s
 
 # The lift rises at upstream's cruise jerk, as the cruise candidate it stands in for. This is the
 # slowest it eases off, e.g. on a lane change or a bend.
@@ -104,7 +105,7 @@ LIFT_FALL = 2.4  # m/s^3
 
 # With k = gain * fade, e2e = a_model + k * gap = (1 - k) * a_model + k * floor (gap = floor - a_model):
 # a blend of two smooth signals, plus k' * gap. That term is all the jerk the lift adds, and k is read
-# each frame from flickering inputs (the path's bends over 10 s, the model's wander), so k moves on a
+# each frame from flickering inputs (the path's bends and the model's wander), so k moves on a
 # jerk budget: it re-engages at most REENGAGE_JERK / gap a second, and the fade, a comfort gate (curve
 # speed is SCC's, through the floor), moves at most FADE_JERK / gap either way. Letting go for the
 # model (the gain, a lane change) is still at once. docs/zoompilot/e2e-set-speed.md, "Authority".
@@ -123,7 +124,7 @@ LEAD_GATE_FADE_OUT_S = 0.5
 LEAD_GATE_FADE_IN_S = 2.0
 
 T_IDXS = np.asarray(ModelConstants.T_IDXS)
-HORIZON_MASK = T_IDXS <= HORIZON
+CURVE_LOOKAHEAD_MASK = T_IDXS < CURVE_LOOKAHEAD_TIME
 MODEL_SLOWDOWN_MASK = T_IDXS < MODEL_SLOWDOWN_HORIZON
 
 
@@ -145,7 +146,7 @@ def planned_decel(v_ego: float, plan_v: np.ndarray, lead) -> float:
   decel = (v_ego - slowest) / MODEL_SLOWDOWN_HORIZON
   if lead.present and math.isfinite(lead.vRel) and math.isfinite(lead.dRel) and lead.vRel < 0.:
     ttc = max(lead.dRel, 0.) / -lead.vRel
-    lead_decel = -lead.vRel * float(np.interp(ttc, LEAD_TTC_BP, [1., 0.])) / HORIZON
+    lead_decel = -lead.vRel * float(np.interp(ttc, LEAD_TTC_BP, [1., 0.])) / LEAD_DECEL_SCALE
     decel = max(decel, lead_decel)
   return decel
 
@@ -235,7 +236,7 @@ class SetSpeedAssistController:
 
     # the road's geometry at the current speed, not the plan's speeds, which flicker. The path
     # reads a sustained bend 10-20% low, so the measured one counts too
-    kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[HORIZON_MASK]))
+    kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[CURVE_LOOKAHEAD_MASK]))
     lat_ahead = max(abs(steer_lat_accel), kappa_ahead * v_ego ** 2)
 
     self.floor = a_chill

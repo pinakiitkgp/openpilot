@@ -42,9 +42,9 @@ def _plan(f):
   return np.asarray([f(t) for t in T_IDXS])
 
 
-def bend_ahead(lat):
-  """A bend 5-8 s out that takes lat m/s^2 at today's speed."""
-  return _plan(lambda t: lat / V_EGO if 5. <= t <= 8. else 0.)
+def bend_ahead(lat, start=3.):
+  """A bend ahead that takes lat m/s^2 at today's speed."""
+  return _plan(lambda t: lat / V_EGO if start <= t <= start + 2. else 0.)
 
 
 class TestController(unittest.TestCase):
@@ -165,7 +165,7 @@ class TestController(unittest.TestCase):
     ctl = self.settled()
     lifts = []
     for i in range(100):
-      dip = 0.99 * -c.GAIN_BP[1] * c.HORIZON if (i // 5) % 2 else 0.
+      dip = 0.99 * -c.GAIN_BP[1] * T_IDXS[-1] if (i // 5) % 2 else 0.
       lifts.append(run(ctl, 1, build_sm(V_EGO, plan_v=plan_ramp(V_EGO, dip))))
     self.assertEqual(np.ptp(lifts), 0.)
     self.assertEqual(ctl.plan_fade, 1.)
@@ -187,7 +187,7 @@ class TestController(unittest.TestCase):
     drops = np.linspace(0., 6., 60)
     out = [run(ctl, 1, build_sm(V_EGO, plan_v=plan_ramp(V_EGO, d)), a_model=-0.05) for d in drops]
     self.assertGreaterEqual(min(out), -0.05)
-    self.assertTrue(all(o == -0.05 for o, d in zip(out, drops, strict=True) if d >= c.HORIZON * -c.GAIN_BP[0]))
+    self.assertTrue(all(o == -0.05 for o, d in zip(out, drops, strict=True) if d >= T_IDXS[-1] * -c.GAIN_BP[0]))
     self.assertEqual(ctl.lift, 0.)
 
   def test_closing_lead_fades_the_lift(self):
@@ -195,7 +195,8 @@ class TestController(unittest.TestCase):
       ((60., 0.), 1.),     # steady lead
       ((60., -0.9), 1.),   # barely closing
       ((30., -3.), 0.),    # closing hard, 10 s to contact
-      ((60., -3.), 0.75),  # closing hard, 20 s to contact
+      ((37.5, -3.), 0.75),  # closing hard, 12.5 s to contact
+      ((60., -3.), 1.),   # 20 s to contact
       ((150., -3.), 1.),   # 50 s to contact
       ((20., -2.), 0.5),   # closing gently, 10 s to contact
       ((60., 2.), 1.),     # pulling away
@@ -237,36 +238,41 @@ class TestController(unittest.TestCase):
   def test_closing_lead_fade_is_smooth(self):
     ctl = new_controller()
     fades = []
-    for d in np.linspace(120., 20., 101):  # closing at 3 m/s from 40 s to 7 s out
+    for d in np.linspace(60., 20., 101):  # closing at 3 m/s from 20 s to 7 s out
       run(ctl, 1, build_sm(V_EGO, lead=(d, -3.)))
       fades.append(ctl.plan_fade)
     self.assertEqual((fades[0], fades[-1]), (1., 0.))
-    self.assertLessEqual(max(np.abs(np.diff(fades))), 0.05 + 1e-9)  # 1 m of 100 per step
+    self.assertLessEqual(max(np.abs(np.diff(fades))), 0.05 + 1e-9)
 
   def test_a_bend_ahead_fades_the_lift(self):
-    for lat, fade in ((0.4, 1.), (0.8, 0.5), (1.2, 0.)):
+    for lat, fade in ((0.85, 1.), (1.3, 0.5), (1.8, 0.)):
       with self.subTest(lat=lat):
         ctl = new_controller()
         run(ctl, SETTLE_FRAMES, build_sm(V_EGO, yaw_rate=bend_ahead(lat)))
         self.assertAlmostEqual(ctl.fade, fade, places=6)
         self.assertAlmostEqual(ctl.lift, fade * A_CRUISE, places=6)
 
+  def test_bend_beyond_stock_lookahead_keeps_the_lift(self):
+    ctl = new_controller()
+    out = run(ctl, SETTLE_FRAMES, build_sm(V_EGO, yaw_rate=bend_ahead(2., start=7.)))
+    self.assertAlmostEqual(out, A_CRUISE)
+
   def test_bend_flicker_moves_the_lift_on_the_jerk_budget(self):
-    # the path's bend over 10 s flickering frame to frame across the fade's band: the lift follows on
+    # The path's bend flickers frame to frame across the fade's band. The lift follows on
     # the fade's budget, not at the frame rate
     for a_cruise in (0.5, 1.5):
       with self.subTest(a_cruise=a_cruise):
         ctl = self.settled(a_cruise=a_cruise)
         lifts = [ctl.lift]
         for i in range(200):
-          lat = 0.9 if i % 2 else 0.7
+          lat = 1.45 if i % 2 else 1.15
           lifts.append(run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(lat)), a_cruise=a_cruise))
         self.assertLessEqual(max(np.abs(np.diff(lifts))), c.FADE_JERK * DT + 1e-9)
         self.assertTrue(0.25 * a_cruise - 1e-9 <= ctl.lift <= 0.75 * a_cruise + 1e-9)  # inside the flicker's fades
 
   def test_bend_ahead_eases_the_lift_off_on_the_jerk_budget(self):
     ctl = self.settled(a_cruise=1.5)
-    lifts = [run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(1.2)), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
+    lifts = [run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(1.8)), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
     self.assertAlmostEqual(lifts[0], 1.5 - c.FADE_JERK * DT, places=6)
     self.assertEqual(lifts[-1], 0.)
 

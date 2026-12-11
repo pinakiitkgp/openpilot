@@ -269,17 +269,21 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
   kind = 'upstream'
 
   @over_cars('crv')
-  def test_comfort_ceiling_limits_a_strong_model_launch_and_tapers_near_set_speed(self, cp):
+  def test_comfort_ceiling_limits_assist_and_preserves_the_model_request(self, cp):
     cases = ((0., 0.45), (5., 0.45 + (5. * CV.MPH_TO_MS) * 0.05),
              (43., 2. * CV.MPH_TO_MS * 0.30), (44., CV.MPH_TO_MS * 0.30), (45., 0.))
     for mph, expected in cases:
       with self.subTest(mph=mph), self.new(cp, True, init_v=mph * CV.MPH_TO_MS) as run:
         args = {'v_ego': mph * CV.MPH_TO_MS, 'v_cruise': 45. * CV.MPH_TO_KPH}
-        for tick in range(30):
-          out = run.step(tick, **args, a_desired=1.2)
+        for tick in range(80):
+          out = run.step(tick, **args, a_desired=0.2 if mph < 10. else 0.)
+          self.assertLessEqual(out['candidate'], expected + 1e-6)
           self.assertLessEqual(out['output'], expected + 1e-6)
         self.assertAlmostEqual(out['candidate'], expected, places=6)
-        braking = run.step(30, **args, a_desired=-0.5)
+        strong = run.step(80, **args, a_desired=1.2)
+        self.assertEqual(strong['candidate'], strong['args']['a_model'])
+        self.assertLessEqual(strong['output'], min(strong['candidate'], strong['args']['a_mpc'], strong['args']['a_cruise']))
+        braking = run.step(81, **args, a_desired=-0.5)
         self.assertEqual(braking['candidate'], braking['args']['a_model'])
 
   @over_cars('crv')

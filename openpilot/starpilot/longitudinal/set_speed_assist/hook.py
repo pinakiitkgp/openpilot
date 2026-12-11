@@ -55,6 +55,6 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   candidate = assist.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, bool(lead_gate),
                             should_stop=stopping, launch_bias_cap=bias if curve_offset == 0. else 0.)
   if assist.enabled and is_e2e and not (reset_state or stopping) and math.isfinite(approach_limit):
-    # Apply the same positive ceiling to a stronger model request or residual lift.
-    candidate = min(candidate, max(0., approach_limit))
+    # Limit residual lift during the taper while preserving the model's request.
+    candidate = min(candidate, max(a_model, 0., approach_limit))
   return candidate, True

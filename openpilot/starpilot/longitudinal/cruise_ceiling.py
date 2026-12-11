@@ -3,7 +3,20 @@
 import math
 from dataclasses import dataclass
 
+from openpilot.common.constants import CV
+from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.starpilot.speed_limits.acceptance import Authority, authority_is_valid
+
+
+def driver_cruise_target_mps(CP, selected_kph: float) -> float:
+  target = min(selected_kph, V_CRUISE_MAX) * CV.KPH_TO_MS
+  if (CP.carFingerprint == "HONDA_CRV_5G" and CP.openpilotLongitudinalControl and not CP.pcmCruise and
+      selected_kph != V_CRUISE_UNSET and math.isfinite(target)):
+    # Route 000000ad: wheel speed read about 2.5% below GPS at 60–75 mph.
+    # Allow a small margin and blend into the correction below the observed range.
+    highway_weight = min(1., max(0., (target * CV.MS_TO_MPH - 45.) / 15.))
+    target *= 1. - 0.027 * highway_weight
+  return target
 
 
 @dataclass(frozen=True)

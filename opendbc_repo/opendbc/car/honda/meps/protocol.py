@@ -22,10 +22,10 @@ from enum import IntEnum
 # Build IDs that speak protocol v3 (0x6A4 layout 4). An explicit set, not "0x15 and newer": a future build ID stays unsupported
 # (it never steers) until it is added here after its behaviour is known. Builds below 0x15 are reported "flash build 0x15 or
 # newer" (eps_fault_text).
-V3_BUILDS = {0x15}
+V3_BUILDS = {0x15, 0x16}   # 0x16: 0x15 wire protocol + stock rate tracker and the faster override return (4/3 climb, 0.1 s hold), EPS side only
 KNOWN_BUILDS = V3_BUILDS
 MODE_ANGLE = 1      # 0x6A4 active MODE: 0 stock tables, 1 angle tables
-LINEAR_ANGLE_BUILDS = {0x15}  # builds that send 0x6A2 EPS_LINEAR_ANGLE (100 Hz): the rack-linear angle next to the published one
+LINEAR_ANGLE_BUILDS = {0x15, 0x16}  # builds that send 0x6A2 EPS_LINEAR_ANGLE (100 Hz): the rack-linear angle next to the published one
 
 
 class Reason(IntEnum):

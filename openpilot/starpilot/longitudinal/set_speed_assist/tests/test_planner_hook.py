@@ -42,9 +42,9 @@ CARS = {'ioniq6': (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
 
 
 def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None, v_ego=V_EGO, model_should_stop=False,
-               plan_ahead=2., v_cruise=100., plan_v=None):
+               plan_ahead=2., v_cruise=100., plan_v=None, launch_inputs_ok=True):
   sm, now = frame(tick)
-  sm.all_checks = lambda services=None: True  # the upstream planner publishes with no service list
+  sm.all_checks = lambda services=None: services is None or launch_inputs_ok
   sm['carState'].vEgo = v_ego
   sm['carState'].vCruise = v_cruise
   sm['carState'].standstill = v_ego == 0.
@@ -309,6 +309,27 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
       stopping = run.step(162, **args, plan_v=distant_stop, model_should_stop=True)
       self.assertEqual(stopping['candidate'], stopping['args']['a_model'])
       self.assertTrue(run.planner.output_should_stop)
+
+  @over_cars('crv')
+  def test_prompt_launch_uses_near_term_intent_on_first_released_frame(self, cp):
+    short_move = np.minimum(0.5 * T_IDXS, 0.5).tolist()
+    args = {'v_ego': 0., 'plan_ahead': 0.5, 'plan_v': short_move}
+    with self.new(cp, True, init_v=0.) as run:
+      for tick in range(10):
+        held = run.step(tick, **args, model_should_stop=True)
+        self.assertTrue(run.planner.output_should_stop)
+        self.assertEqual(held['output'], 0.)
+      launch = run.step(10, **args)
+      self.assertFalse(run.planner.output_should_stop)
+      self.assertAlmostEqual(launch['output'], 0.10)
+      held_again = run.step(11, **args, model_should_stop=True)
+      self.assertEqual(held_again['output'], 0.)
+      self.assertTrue(run.planner.output_should_stop)
+      with_lead = run.step(12, **args, lead=(3., 0.))
+      self.assertEqual(with_lead['candidate'], 0.)
+      self.assertTrue(run.planner.output_should_stop)
+      stale = run.step(13, **args, launch_inputs_ok=False)
+      self.assertEqual(stale['candidate'], 0.)
 
   @over_cars('crv')
   def test_zero_request_launch_bias_uses_plan_and_personality(self, cp):

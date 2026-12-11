@@ -23,3 +23,4 @@ Contact sunnypilot Support for permission requests.
 - After the planner releases a stop, a positive acceleration request enables launch assist. When the immediate request is zero, a position plan that runs ahead can supply the Accel Boost personality bias within the assist's existing limits.
 - The speed-plan fade uses a five-second horizon. An active stop request clears the lift at any speed.
 - The lift uses a lower approach ceiling at launch and tapers near set speed. A stronger model request passes through the assist unchanged.
+- At standstill with a clear road, a near-term prediction of movement can produce a small lift on the first eligible frame after the stop clears.

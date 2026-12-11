@@ -81,6 +81,10 @@ def op_long_cruise_jerk(v_ego: float) -> float:
 MIN_SPEED = 5.0  # m/s
 FULL_SPEED = 8.0  # m/s
 FULL_LAUNCH_ACCEL = 0.15  # m/s^2
+# A small first-frame lift for a predicted launch at standstill on an open road.
+PROMPT_LAUNCH_ACCEL = 0.10  # m/s^2
+PROMPT_LAUNCH_TIMES = [0.5, 1.0]  # s
+PROMPT_LAUNCH_SPEED_GAIN = [0.15, 0.35]  # m/s
 
 # The model's acceleration wanders +-0.15 m/s^2 below 0.3 Hz in cruise and settles near -0.05..-0.1
 # at the set speed, where it pushes back toward its own pace; the gain ramps below both.
@@ -215,7 +219,8 @@ class SetSpeedAssistController:
       return a_model
 
     md = sm['modelV2']
-    v_ego = sm['carState'].vEgo
+    car_state = sm['carState']
+    v_ego = car_state.vEgo
     if should_stop:
       self._reset(Inhibit.stopping)
       return a_model
@@ -235,13 +240,20 @@ class SetSpeedAssistController:
 
     self.floor = a_chill
     # the model's decision, now and over its plan: a gentle coast toward a stop still lets go
-    self.plan_fade = float(np.interp(-planned_decel(v_ego, vel, sm['radarState'].leadOne), GAIN_BP, [0., 1.]))
+    radar_state = sm['radarState']
+    self.plan_fade = float(np.interp(-planned_decel(v_ego, vel, radar_state.leadOne), GAIN_BP, [0., 1.]))
     speed_gain = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
     launch_gain = float(np.interp(a_model, [0., FULL_LAUNCH_ACCEL], [0., 1.]))
     gap = max(0., self.floor - a_model)
+    prompt_lift = 0.
     if launch_bias_cap > 0. and v_ego < FULL_SPEED and 0. <= a_model < FULL_LAUNCH_ACCEL and gap > 0.:
       bias = launch_plan_bias(md.position, v_ego, launch_bias_cap)
-      launch_gain = max(launch_gain, min(bias, gap) / gap)
+      if (car_state.standstill and 0. <= v_ego < 0.3 and not car_state.cruiseState.standstill and
+          not (radar_state.leadOne.present or radar_state.leadTwo.present) and
+          np.all(np.interp(PROMPT_LAUNCH_TIMES, T_IDXS, vel) - v_ego >= PROMPT_LAUNCH_SPEED_GAIN) and
+          sm.all_checks(['modelV2', 'radarState', 'carState'])):
+        prompt_lift = min(PROMPT_LAUNCH_ACCEL, launch_bias_cap, gap)
+      launch_gain = max(launch_gain, min(max(bias, prompt_lift), gap) / gap)
     self.gain = (min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) *
                  max(speed_gain, launch_gain))
     fade = float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.]))
@@ -269,4 +281,6 @@ class SetSpeedAssistController:
     # the lift may drop with it in one frame, so at gain 0 the model's braking is not delayed.
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
     self.lift = rate_limit(target, self.lift, -fall, op_long_cruise_jerk(v_ego) * self.dt)
+    if prompt_lift > 0. and self.inhibit == Inhibit.none:
+      self.lift = max(self.lift, prompt_lift * self.plan_fade * self.fade * self.lead_scale)
     return a_model + self.lift

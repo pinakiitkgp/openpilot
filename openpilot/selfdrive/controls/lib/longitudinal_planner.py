@@ -25,8 +25,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.navigation.intent import cruise_ceiling as navigation_ceiling
 from openpilot.starpilot.car.tesla.preap_adaptive import startup_owner as preap_adaptive_owner
 from openpilot.starpilot.longitudinal.vehicle_policy import forecast_should_stop, planner_cost_owner, far_follow_owner
-from openpilot.starpilot.longitudinal.cruise_ceiling import (CruiseCeiling, CurveCeiling, driver_cruise_target_mps,
-                                                           select_cruise_ceiling, select_curve_ceiling)
+from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling, select_cruise_ceiling, select_curve_ceiling
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
 from openpilot.starpilot.longitudinal.slc_coast import braking_lead_relevant
@@ -206,10 +205,10 @@ class LongitudinalPlanner:
 
     v_ego = sm['carState'].vEgo
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
-    v_cruise = driver_cruise_target_mps(self.CP, sm['carState'].vCruise)
-    if self.crv_imperial_cluster_center and sm['carState'].vCruise != V_CRUISE_UNSET and v_cruise_kph >= 15.0:
+    v_cruise = v_cruise_kph * CV.KPH_TO_MS
+    if self.crv_imperial_cluster_center and v_cruise_kph != V_CRUISE_UNSET and v_cruise_kph >= 15.0:
       display_mph = round(v_cruise_kph * CV.KPH_TO_MPH)
-      v_cruise = min(v_cruise, max(0.0, (display_mph - CRV_CLUSTER_CENTERING_MPH) * CV.MPH_TO_MS))
+      v_cruise = max(0.0, (display_mph - CRV_CLUSTER_CENTERING_MPH) * CV.MPH_TO_MS)
     ceiling = select_cruise_ceiling(
       cruise_ceiling, driver_v_cruise_kph=sm['carState'].vCruise, driver_cruise_mps=v_cruise,
       system_long_available=self.CP.openpilotLongitudinalControl,

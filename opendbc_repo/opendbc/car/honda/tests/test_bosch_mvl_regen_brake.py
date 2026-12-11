@@ -43,8 +43,8 @@ def settle(store):
 @pytest.mark.parametrize("identity", (CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022, CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G,
                                       CAR.HONDA_INSIGHT, CAR.ACURA_RDX_3G))
 def test_alpha_zero_is_identical_to_the_pre_port_gas_path(identity):
-  """With alpha == 0 (learning held off) accel, force and gas equal the formulas the code used before the port, for
-  every input. The reference below is the pre-port arithmetic; vEgo >= 3 and state pid keep the PID/ramp out."""
+  """With alpha == 0, each platform uses its usual gas mapping without any offset.
+  vEgo >= 3 and state pid keep the low-speed PID and stopping ramp out."""
   controller = owner(identity)
   controller._learn_gas_alpha = lambda *args: None
   min_gas = controller.params.BOSCH_GAS_LOOKUP_BP[0]
@@ -67,7 +67,7 @@ def test_alpha_zero_is_identical_to_the_pre_port_gas_path(identity):
           if controller.civic_learner is not None:
             wind = get_honda_bosch_wind_brake_mps2(v) * wind_before
             assert got_force == pytest.approx(got_accel + hill + wind, abs=1e-12)
-            lookup = gas_lookup_accel(got_force, hill, controller.civic_learner.gasfactor, min_gas)
+            lookup = gas_lookup_accel(got_force, hill, controller.civic_learner.gasfactor, min_gas, controller.civic_learner.calib)
           else:
             wind = 0.0 if radarless else get_honda_bosch_wind_brake_mps2(v) * wind_before
             assert got_force == pytest.approx(got_accel + hill + wind, abs=1e-12)

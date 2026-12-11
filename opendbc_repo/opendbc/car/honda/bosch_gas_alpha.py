@@ -32,16 +32,17 @@ def valid_alpha(v) -> bool:
 class GasAlphaStore:
   """Loads at init (never raises, bad data gives 0.0); saves atomically on a background thread."""
 
-  def __init__(self, path=None, clock=time.monotonic):
-    self.path = path or os.environ.get(PATH_ENV) or DEFAULT_PATH
+  def __init__(self, path=None, clock=time.monotonic, *, suffix=""):
+    base_path = os.fspath(path or os.environ.get(PATH_ENV) or DEFAULT_PATH)
+    self.path = base_path + suffix
     self.clock = clock
-    self.last_saved = self.load()
+    self.last_saved = self.load(base_path if suffix and not os.path.exists(self.path) else self.path)
     self.last_save_t = -math.inf
     self.thread = None
 
-  def load(self) -> float:
+  def load(self, path=None) -> float:
     try:
-      with open(self.path) as f:
+      with open(self.path if path is None else path) as f:
         v = json.load(f)["gas_alpha"]
       return float(v) if valid_alpha(v) else 0.0
     except Exception:

@@ -1,3 +1,4 @@
+import json
 import math
 from types import SimpleNamespace
 
@@ -31,9 +32,14 @@ def drive(controller, accels, measured, pitch=FLAT, speed=20.0):
     controller.update(cc, cs, a)
 
 
-def test_only_civic_bosch_gets_the_ns_learner():
+def test_civic_and_crv_get_their_own_lag_aligned_calibration():
   assert owner().civic_learner is not None and owner().learner_version == gl.LEARN_VERSION
-  for car in (CAR.HONDA_ACCORD, CAR.HONDA_INSIGHT, CAR.HONDA_CRV_5G):
+  crv = owner(CAR.HONDA_CRV_5G)
+  assert crv.civic_learner.calib is gl.CRV_CALIB
+  assert (crv.bosch_gas_factor, crv.bosch_wind_factor) == (0.3, 1.0)
+  crv.set_factors(0.1, 0.1)
+  assert (crv.bosch_gas_factor, crv.bosch_wind_factor) == (0.3, 0.6)
+  for car in (CAR.HONDA_ACCORD, CAR.HONDA_INSIGHT, CAR.HONDA_CRV_HYBRID):
     other = owner(car)
     assert other.civic_learner is None and other.learner_version is None
     other.set_factors(0.01, 5.0)  # the shared learner keeps its own range
@@ -116,6 +122,15 @@ def test_civic_keeps_star7_gas_table():
   assert c.params.BOSCH_GAS_LOOKUP_BP == [-0.2, 2.0] and c.params.BOSCH_GAS_LOOKUP_V == [0, 750]
 
 
+def test_crv_saturation_guard_uses_the_applied_gas_offset():
+  c = owner(CAR.HONDA_CRV_5G)
+  c.set_factors(1.6, 1.0)
+  c.gas_alpha = 0.15
+  cc, cs = inputs(speed=10., measured=0.)
+  c.update(cc, cs, 1.15)
+  assert c.bosch_gas_factor < 1.6
+
+
 class FakeParams:
   def __init__(self, gas, wind):
     self.values = {"HondaGasFactorParams": gas, "HondaWindFactorParams": wind}
@@ -146,3 +161,37 @@ def test_other_cars_never_reset_saved_factors(tmp_path):
   learning = BoschLearningParams(saved, owner(CAR.HONDA_ACCORD), meta_path=str(meta))
   assert (learning.owner.bosch_gas_factor, learning.owner.bosch_wind_factor) == (1.4, 0.7)
   assert not meta.exists()
+
+
+def test_crv_trial_factors_round_trip_without_changing_rollback_state(tmp_path):
+  from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+
+  meta = tmp_path / "legacy.json"
+  meta.write_text('{"version": 1}')
+  trial = tmp_path / "crv.json"
+  saved = FakeParams(1.4, 0.83)
+  c = owner(CAR.HONDA_CRV_5G)
+  learning = BoschLearningParams(saved, c, meta_path=meta, crv_trial_path=trial)
+  assert (c.bosch_gas_factor, c.bosch_wind_factor) == (0.3, 1.0)
+  c.set_factors(0.76, 0.91)
+  learning.persist(6000)
+  restarted = owner(CAR.HONDA_CRV_5G)
+  BoschLearningParams(saved, restarted, meta_path=meta, crv_trial_path=trial)
+  assert (restarted.bosch_gas_factor, restarted.bosch_wind_factor) == (0.76, 0.91)
+  assert saved.values == {"HondaGasFactorParams": 1.4, "HondaWindFactorParams": 0.83}
+  assert meta.read_text() == '{"version": 1}'
+  trial.write_text('{"version": 0, "gas": 1.2, "wind": 1.1}')
+  BoschLearningParams(saved, restarted, meta_path=meta, crv_trial_path=trial)
+  assert (restarted.bosch_gas_factor, restarted.bosch_wind_factor) == (0.3, 1.0)
+
+
+def test_crv_trial_inherits_then_saves_gas_alpha_separately(tmp_path, monkeypatch):
+  legacy = tmp_path / "gas-alpha.json"
+  legacy.write_text('{"gas_alpha": 0.08}')
+  monkeypatch.setenv("HONDA_GAS_ALPHA_PATH", str(legacy))
+  c = owner(CAR.HONDA_CRV_5G)
+  assert c.gas_alpha == 0.08
+  assert c.gas_alpha_store.maybe_save(0.12)
+  c.gas_alpha_store.thread.join()
+  assert owner(CAR.HONDA_CRV_5G).gas_alpha == 0.12
+  assert json.loads(legacy.read_text()) == {"gas_alpha": 0.08}

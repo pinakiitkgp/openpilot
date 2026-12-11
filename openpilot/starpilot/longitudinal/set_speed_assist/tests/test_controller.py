@@ -94,12 +94,28 @@ class TestController(unittest.TestCase):
     # the cruise candidate braking: nothing to lift toward
     self.assertEqual(run(new_controller(), SETTLE_FRAMES, build_sm(V_EGO), a_model=-0.05, a_cruise=-0.3), -0.05)
 
-  def test_lift_fades_in_above_walking_pace(self):
+  def test_coasting_lift_keeps_the_existing_speed_fade(self):
     for v, gain in (((c.MIN_SPEED + c.FULL_SPEED) / 2, 0.5), (c.MIN_SPEED - 1., 0.)):
       with self.subTest(v=v):
         ctl = new_controller()
         run(ctl, 1, build_sm(v), a_cruise=1.5)
         self.assertAlmostEqual(ctl.gain, gain, places=6)
+
+  def test_launch_lift_starts_at_zero_speed_on_the_jerk_budget(self):
+    ctl = new_controller()
+    sm = build_sm(0.)
+    a_model = c.FULL_LAUNCH_ACCEL
+    self.assertAlmostEqual(run(ctl, 1, sm, a_model=a_model) - a_model, c.REENGAGE_JERK * DT)
+    self.assertAlmostEqual(run(ctl, SETTLE_FRAMES, sm, a_model=a_model), A_CRUISE)
+
+  def test_stopping_or_coasting_at_standstill_clears_the_launch_lift(self):
+    sm = build_sm(0.)
+    for a_model, should_stop in ((0.2, True), (0., False), (-0.05, False)):
+      with self.subTest(a_model=a_model, should_stop=should_stop):
+        ctl = new_controller()
+        self.assertGreater(run(ctl, 5, sm, a_model=0.2), 0.2)
+        self.assertEqual(run(ctl, 1, sm, a_model=a_model, should_stop=should_stop), a_model)
+        self.assertEqual(ctl.lift, 0.)
 
   def test_leaves_stop_and_go_braking_alone(self):
     # a gentle stop under walking pace: nothing pulls the model's braking toward the cruise candidate

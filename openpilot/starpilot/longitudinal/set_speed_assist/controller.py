@@ -22,9 +22,10 @@ This lifts the e2e candidate toward what chill mode would do and never lowers it
 floor is chill mode's answer, the lower of the planner's own lead MPC and cruise candidates
 (upstream's cruise law with SCC and SLA's targets), so with nothing to slow for experimental mode
 drives and follows as chill does, closing on the target speed no harder than a production ACC
-(approach.py, a step gentler on Relaxed and firmer on Aggressive). gain fades the lift out as
-the model eases off, now or over its plan (a stop, a light, a closing lead), and below walking
-pace, and fade as the road bends, now or ahead, at the current speed. The authority moves on a jerk
+(approach.py, a step gentler on Relaxed and firmer on Aggressive). Gain fades the lift out as
+the model eases off, now or over its plan (a stop, a light, a closing lead). At low speed,
+the lift can also help a launch when the model requests positive acceleration and the planner
+has released its stop. Fade reduces the lift as the road bends, now or ahead. The authority moves on a jerk
 budget, except to let go for the model (REENGAGE_JERK). Every slowdown is the
 model's: the lift only lets go of it, and a lead that brakes binds through the MPC candidate at
 once.
@@ -61,6 +62,7 @@ class Inhibit(IntEnum):
   inactive = 2
   laneChange = 3
   invalid = 4
+  stopping = 5
 
 
 # The cruise candidate's jerk limit table: zoompilot's smart_cruise_control/limits.py _OP_LONG_J_BP/_VALS,
@@ -73,9 +75,11 @@ def op_long_cruise_jerk(v_ego: float) -> float:
   """The cruise candidate's jerk limit at this speed."""
   return float(np.interp(v_ego, _OP_LONG_J_BP, _OP_LONG_J_VALS))
 
-# The lift fades in above walking pace: stop-and-go stays the model's.
+# Keep the existing speed fade when the model coasts. A positive launch request opens
+# the gate progressively even at standstill.
 MIN_SPEED = 5.0  # m/s
 FULL_SPEED = 8.0  # m/s
+FULL_LAUNCH_ACCEL = 0.15  # m/s^2
 
 # The model's acceleration wanders +-0.15 m/s^2 below 0.3 Hz in cruise and settles near -0.05..-0.1
 # at the set speed, where it pushes back toward its own pace; the gain ramps below both.
@@ -176,11 +180,12 @@ class SetSpeedAssistController:
     return self.enabled or self.lift != 0.
 
   def update(self, sm, a_model: float, a_chill: float, is_e2e: bool, reset_state: bool,
-             steer_lat_accel: float = 0., lead_gate: bool = False) -> float:
+             steer_lat_accel: float = 0., lead_gate: bool = False, *, should_stop: bool = False) -> float:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle.
-    lead_gate: fade the lift out toward a closing or braking lead (accel_boost.lead_slowing)."""
+    lead_gate: fade the lift out toward a closing or braking lead (accel_boost.lead_slowing).
+    should_stop: clear the low-speed lift while a stop is requested."""
     if not self._polled:
       self.poll()
     self._polled = False
@@ -195,6 +200,10 @@ class SetSpeedAssistController:
 
     md = sm['modelV2']
     v_ego = sm['carState'].vEgo
+    if v_ego < FULL_SPEED and should_stop:
+      self._reset(Inhibit.stopping)
+      return a_model
+
     vel = np.asarray(md.velocity.x, dtype=float)
     yaw_rate = np.asarray(md.orientationRate.z, dtype=float)
     if (len(vel) != ModelConstants.IDX_N or len(yaw_rate) != ModelConstants.IDX_N or
@@ -211,9 +220,10 @@ class SetSpeedAssistController:
     self.floor = a_chill
     # the model's decision, now and over its plan: a gentle coast toward a stop still lets go
     self.plan_fade = float(np.interp(-planned_slowdown(v_ego, vel, sm['radarState'].leadOne) / HORIZON, GAIN_BP, [0., 1.]))
-    # stop-and-go stays the model's: the gain fades in above walking pace
+    speed_gain = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
+    launch_gain = float(np.interp(a_model, [0., FULL_LAUNCH_ACCEL], [0., 1.]))
     self.gain = (min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) *
-                 float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.])))
+                 max(speed_gain, launch_gain))
     gap = max(0., self.floor - a_model)
     fade = float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.]))
     fade_step = self.fade_jerk * self.dt / max(gap, MIN_GAP)

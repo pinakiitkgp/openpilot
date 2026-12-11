@@ -21,7 +21,7 @@ def raw_personality(personality) -> int:
 
 def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model: float, a_mpc: float,
                   a_cruise_prev: float, a_cruise: float, v_target: float, is_e2e: bool,
-                  reset_state: bool, lead_gate: bool = False, curve_offset: float = 0.0) -> tuple[float, bool]:
+                  reset_state: bool, should_stop: bool, lead_gate: bool = False, curve_offset: float = 0.0) -> tuple[float, bool]:
   """The e2e candidate acceleration, and whether Set Speed Assist owns it this frame.
 
   a_model: the raw model acceleration Accel Boost would have boosted.
@@ -31,6 +31,7 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   v_target: the cruise target speed after every ceiling, the speed the cruise candidate aims at.
   is_e2e: the planner takes the e2e candidate into its minimum (experimentalMode).
   reset_state: the planner is not engaged or the driver is controlling the speed.
+  should_stop: any active planner candidate still requests a stop.
   lead_gate: the planner's Bosch-A lead-gate flag (bosch_a_toggles.vehicle_supported); gates the lift.
   curve_offset: the Curve Speed offset already inside a_model (0.0 where the planner has none); AccelBoost's input.
 
@@ -46,4 +47,5 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   # chill mode's answer: the MPC candidate, and last frame's cruise candidate, capped at the approach pace
   a_chill = min(float(a_mpc), float(a_cruise_prev),
                 approach_accel(v_ego, v_target, raw_personality(sm['selfdriveState'].personality)))
-  return assist.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, bool(lead_gate)), True
+  stopping = should_stop or sm['controlsState'].forceDecel or sm['carState'].brakePressed
+  return assist.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, bool(lead_gate), should_stop=stopping), True

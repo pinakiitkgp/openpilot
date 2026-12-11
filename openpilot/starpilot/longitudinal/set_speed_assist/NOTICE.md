@@ -3,7 +3,7 @@
 Set Speed Assist (SSA) is ported from zoompilot's `e2e_set_speed` package
 (`openpilot/sunnypilot/selfdrive/controls/lib/e2e_set_speed/`), commits `e6baf0b50`
 (Set Speed Assist, lift-only toward chill's answer) and `2e9506a87` (approach pace and plan fade).
-The algorithm and every constant are unchanged. Copyright (c) 2026-, Zeph Leggett (zoompilot).
+Copyright (c) 2026-, Zeph Leggett (zoompilot).
 
 zoompilot's `LICENSE.md` is the sunnypilot Custom MIT License (Copyright (c) 2024, Haibin Wen, SUNNYPILOT LLC),
 which requires permission for commercial, for-profit or closed-source use and requires these acknowledgments:
@@ -20,3 +20,4 @@ Contact sunnypilot Support for permission requests.
 - The `LongitudinalPlanZP` telemetry struct and its `fill()` are dropped (no cereal change).
 - The enable flag is the param `SetSpeedAssist` (default off), re-read every second by the controller itself.
 - `hook.py` is new: one helper both longitudinal planners call at the Accel Boost site.
+- The lift is available from standstill when the model requests positive acceleration and the planner has released the stop.

@@ -33,32 +33,36 @@ def car_params(factory, car):
   return cp
 
 
-CARS = {'ioniq6': (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6), 'civic': (HondaInterface, HONDA.HONDA_CIVIC)}
+CARS = {'ioniq6': (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
+        'civic': (HondaInterface, HONDA.HONDA_CIVIC),
+        'crv': (HondaInterface, HONDA.HONDA_CRV_5G)}
 
 
-def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None):
+def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None, v_ego=V_EGO, model_should_stop=False):
   sm, now = frame(tick)
   sm.all_checks = lambda services=None: True  # the upstream planner publishes with no service list
-  sm['carState'].vEgo = V_EGO
+  sm['carState'].vEgo = v_ego
+  sm['carState'].standstill = v_ego == 0.
   sm['carState'].aEgo = 0.
   sm['carState'].gasPressed = gas
   sm['controlsState'].curvature = 0.
   sm['selfdriveState'].enabled = True
   sm['selfdriveState'].personality = personality
   sm['carControl'].longActive = True
-  sm['modelV2'].velocity.x = [V_EGO] * 33
+  sm['modelV2'].velocity.x = [v_ego] * 33
   sm['modelV2'].orientationRate.z = [0.] * 33
   sm['modelV2'].position.t = [10. * i / 32 for i in range(33)]  # a plan running 2 m/s ahead of holding the speed: Accel Boost's gate is open
-  sm['modelV2'].position.x = [(V_EGO + 2.) * t for t in sm['modelV2'].position.t]
+  sm['modelV2'].position.x = [(v_ego + 2.) * t for t in sm['modelV2'].position.t]
   sm['modelV2'].action.desiredAcceleration = a_desired
+  sm['modelV2'].action.shouldStop = model_should_stop
   if lead is not None:
     d_rel, v_rel = lead
     sm['radarState'].leadOne.present = True
     sm['radarState'].leadOne.radar = True
     sm['radarState'].leadOne.dRel = d_rel
     sm['radarState'].leadOne.vRel = v_rel
-    sm['radarState'].leadOne.vLead = V_EGO + v_rel
-    sm['radarState'].leadOne.vLeadK = V_EGO + v_rel
+    sm['radarState'].leadOne.vLead = v_ego + v_rel
+    sm['radarState'].leadOne.vLeadK = v_ego + v_rel
     sm['radarState'].leadOne.aLeadK = 0.
     sm['radarState'].leadOne.aLeadTau = 1.5
     sm['radarState'].leadOne.modelProb = 1.
@@ -258,6 +262,22 @@ class TestStarPilotPlannerHook(HookTests, unittest.TestCase):
 
 class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
   kind = 'upstream'
+
+  @over_cars('crv')
+  def test_crv_launch_assist_from_standstill_respects_stop_requests(self, cp):
+    with self.new(cp, True) as run:
+      for tick in range(10):
+        held = run.step(tick, v_ego=0., a_desired=0.2, model_should_stop=True)
+        self.assertEqual(held['candidate'], held['args']['a_model'])
+        self.assertTrue(run.planner.output_should_stop)
+      launch = run.step(10, v_ego=0., a_desired=0.2)
+      self.assertFalse(run.planner.output_should_stop)
+      self.assertGreater(launch['candidate'], launch['args']['a_model'])
+      self.assertGreater(launch['output'], launch['args']['a_model'])
+      self.assertLessEqual(launch['output'], min(launch['args']['a_mpc'], launch['args']['a_cruise']))
+      lead_stop = run.step(11, v_ego=0., a_desired=0.2, lead=(3., 0.))
+      self.assertEqual(lead_stop['candidate'], lead_stop['args']['a_model'])
+      self.assertTrue(run.planner.output_should_stop)
 
 
 if __name__ == "__main__":

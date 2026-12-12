@@ -172,7 +172,7 @@ class HookTests:
           'openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
         for tick in range(40):
           clock.return_value = frame(tick)[1]
-          out = run.step(tick, lead=(58., -1.))
+          out = run.step(tick, lead=(53.5, -1.))
         self.assertEqual(out['args']['follow_seconds'], follow)
         self.assertLessEqual(out['candidate'], min(out['args']['a_cruise'], out['args']['a_mpc']) + EPS)
         outputs.append(out['candidate'])
@@ -428,8 +428,21 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
 
 
 class TestClosingLift(unittest.TestCase):
+  def test_allowance_tapers_to_the_following_margin_and_planner_limits(self):
+    # At 20 m/s, the 1.45 s MPC target for a lead closing at 1 m/s is 42.8 m.
+    cases = ((47.8, .6, .6, 0.), (52.8, .6, .6, .15), (57.8, .6, .6, .30),
+             (57.8, .08, .6, .08), (57.8, .6, .08, .08))
+    for distance, floor, cruise, expected in cases:
+      with self.subTest(distance=distance, floor=floor, cruise=cruise), patch(
+          'openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+        assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+        for tick in range(30):
+          sm, clock.return_value = make_frame(tick, lead=(distance, -1.))
+          candidate = assist.update(sm, 0., floor, True, False, lead_gate=True, a_cruise=cruise, follow_seconds=1.45)
+        self.assertAlmostEqual(candidate, expected)
+
   def test_allowance_drops_on_conflict_or_deceleration(self):
-    for event in ('braking', 'second', 'stale', 'vision', 'closing', 'coast', 'near', 'stop', 'invalid', 'legacy'):
+    for event in ('braking', 'second', 'stale', 'vision', 'closing', 'coast', 'near', 'stop', 'invalid', 'legacy', 'mpc', 'cruise'):
       with self.subTest(event=event), patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
         assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
         for tick in range(31):
@@ -453,10 +466,12 @@ class TestClosingLift(unittest.TestCase):
               radar.leadOne.aLeadK = float('nan')
           model = -.05 if tick == 30 and event == 'coast' else 0.
           follow = None if tick == 30 and event == 'legacy' else 1.45
-          candidate = assist.update(sm, model, .6, True, False, lead_gate=True, a_cruise=.6, follow_seconds=follow,
+          floor = 0. if tick == 30 and event == 'mpc' else .6
+          cruise = 0. if tick == 30 and event == 'cruise' else .6
+          candidate = assist.update(sm, model, floor, True, False, lead_gate=True, a_cruise=cruise, follow_seconds=follow,
                                     should_stop=tick == 30 and event == 'stop')
           if tick == 29:
-            self.assertAlmostEqual(candidate, .15)
+            self.assertAlmostEqual(candidate, .30)
         self.assertEqual(candidate, model)
 
 

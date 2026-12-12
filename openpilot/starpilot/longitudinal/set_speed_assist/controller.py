@@ -118,8 +118,10 @@ MIN_GAP = 0.05  # m/s^2, only to bound the step at a closed gap
 
 # Preserve the four-second gate for braking and rapid closing. A gently closing
 # radar lead well outside the CR-V MPC target can retain limited assistance.
-CLOSING_LIFT_MAX = .15  # m/s²
+CLOSING_LIFT_MAX = .30  # m/s²
 CLOSING_SPEED_MAX = 1.5  # m/s
+CLOSING_HEADWAY_MARGIN = .25  # s beyond the active MPC target
+CLOSING_HEADWAY_RAMP = .50  # s of additional headway to reach full lift
 LEAD_GATE_FADE_OUT_S = 0.5
 LEAD_GATE_FADE_IN_S = 2.0
 
@@ -172,11 +174,10 @@ def closing_lift_limit(sm, v_ego: float, follow_seconds: float) -> float:
       return 0.
     closing = max(0., -lead.vRel)
     # Match both MPCs' stopping-distance difference (2.5 m/s²) and 6 m standstill gap.
-    # Do not discount the target for an opening lead. Leave another half second
-    # beyond the target, then blend in across the next half second.
+    # Keep the same target for an opening lead. Ramp in beyond the MPC target and margin.
     target = 6. + follow_seconds * v_ego + (v_ego ** 2 - (v_ego - closing) ** 2) / 5.
     margin = (lead.dRel - target) / v_ego
-    scale = min(scale, (margin - .5) / .5, (CLOSING_SPEED_MAX - closing) / .5)
+    scale = min(scale, (margin - CLOSING_HEADWAY_MARGIN) / CLOSING_HEADWAY_RAMP, (CLOSING_SPEED_MAX - closing) / .5)
   return CLOSING_LIFT_MAX * max(0., scale)
 
 

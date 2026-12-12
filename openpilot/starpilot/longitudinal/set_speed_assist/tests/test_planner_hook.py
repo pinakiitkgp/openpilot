@@ -165,6 +165,20 @@ class HookTests:
     return PlannerRun(PLANNERS[self.kind], cp, enabled, kind=self.kind, init_v=init_v)
 
   @over_cars('crv')
+  def test_saved_extra_boost_does_not_disable_set_speed_assist(self, cp):
+    speed = 31. * CV.MPH_TO_MS
+    with self.new(cp, True, init_v=speed) as regular, self.new(cp, True, init_v=speed) as both_saved:
+      both_saved.params.values['ConvergeToSetSpeed'] = True
+      for tick in range(60):
+        args = {'v_ego': speed, 'v_cruise': 40. * CV.MPH_TO_KPH, 'a_desired': .09}
+        expected = regular.step(tick, **args)
+        result = both_saved.step(tick, **args)
+        self.assertTrue(result['owned'])
+        self.assertEqual(result['published'], 0.)
+        self.assertAlmostEqual(result['output'], expected['output'])
+      self.assertGreater(result['output'], .4)
+
+  @over_cars('crv')
   def test_gently_closing_lead_uses_active_mpc_follow_time(self, cp):
     outputs = []
     for follow in (1.25, 1.45, 1.75):

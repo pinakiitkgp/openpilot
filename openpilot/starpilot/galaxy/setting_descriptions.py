@@ -76,7 +76,8 @@ DESCRIPTIONS = {
   'AggressivePersonalityBoostStrength': 'Sets the strength of Experimental acceleration assistance for Aggressive.',
   'RelaxedPersonalityBoostStrength': 'Sets the strength of Add Extra Boost for Relaxed.',
   'TrafficPersonalityBoost': 'Sets the strength of clear-road Experimental acceleration assistance in Traffic Mode.',
-  'ConvergeToSetSpeed': ('Helps Experimental mode return to set speed when there is room ahead. ' +
+  'GentleCurveSlowdown': 'Gently slows for curves in End to End when Curve Speed Controller has no speed target.',
+  'ConvergeToSetSpeed': ('Helps Experimental mode return to set speed with the StarPilot longitudinal planner. ' +
                          'Choose Boost Strength in your driving personality. ' +
                          'Lead spacing, stops, speed limits, curves and driver overrides still apply. ' +
                          'Turning this on turns off Set Speed Assist.'),

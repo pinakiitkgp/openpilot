@@ -269,62 +269,15 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
   kind = 'upstream'
 
   @over_cars('crv')
-  def test_stock_accel_boost_scales_only_the_added_acceleration(self, cp):
-    self.enterContext(patch.object(upstream_planner, 'set_speed_assist_candidate', REAL_HOOK['upstream']))
-    published = []
-    for scale in (0., .5, 1., 2.):
-      planner = upstream_planner.LongitudinalPlanner(cp, init_v=V_EGO)
-      planner.set_speed_assist = SetSpeedAssistController(params=FakeParams())
-      planner.personality_boost_scale = scale
-      for tick in range(100):
-        sm, now = make_frame(tick, a_desired=.1)
-        planner.update(sm, now_ns=now, drive_id=1)
-      published.append(planner.accel_boost_added)
-    self.assertGreater(published[2], 0.)
-    for scale, boost in zip((0., .5, 1., 2.), published, strict=True):
-      self.assertAlmostEqual(boost, scale * published[2])
-
-  @over_cars('crv')
-  def test_extra_boost_runs_in_stock_planner_and_yields_to_assist_and_stops(self, cp):
-    self.enterContext(patch.object(upstream_planner, 'set_speed_assist_candidate', REAL_HOOK['upstream']))
-    planner = upstream_planner.LongitudinalPlanner(cp, init_v=V_EGO)
-    params = FakeParams(ConvergeToSetSpeed=True)
-    planner.set_speed_assist = SetSpeedAssistController(params=params)
-    for tick in range(120):
-      sm, now = make_frame(tick, personality=log.LongitudinalPersonality.relaxed)
-      planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=True)
-    self.assertGreater(planner.output_a_target, .05)
-    self.assertEqual(planner.accel_boost_added, 0.)
-    self.assertLessEqual(planner.output_a_target, planner.a_cruise)
-
-    params.values['SetSpeedAssist'] = True  # The persisted conflict gives neither option authority.
-    for tick in range(120, 160):
-      sm, now = make_frame(tick, personality=log.LongitudinalPersonality.relaxed)
-      planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=False)
-    self.assertFalse(planner.set_speed_assist_active)
-    self.assertEqual(planner.encouragement.boost, 0.)
-
-    params.values['ConvergeToSetSpeed'] = False
-    for tick in range(160, 200):
-      sm, now = make_frame(tick)
-      planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=False)
-    self.assertTrue(planner.set_speed_assist_active)
-    self.assertGreater(planner.set_speed_assist.lift, 0.)
-    params.values.update(SetSpeedAssist=False, ConvergeToSetSpeed=True)
-    sm, now = make_frame(200)
-    planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=True)
-    self.assertTrue(planner.set_speed_assist_active)
-    self.assertEqual(planner.encouragement.boost, 0.)
-
-    for tick in range(201, 320):
-      sm, now = make_frame(tick, personality=log.LongitudinalPersonality.relaxed)
-      planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=True)
-    self.assertGreater(planner.encouragement.boost, 0.)
-    sm, now = make_frame(320, a_desired=-.5, model_should_stop=True)
-    planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=True)
-    self.assertEqual(planner.encouragement.boost, 0.)
-    self.assertTrue(planner.output_should_stop)
-    self.assertLess(planner.output_a_target, 0.)
+  def test_saved_extra_boost_does_not_change_stock_accel_boost(self, cp):
+    with self.new(cp, False) as regular, self.new(cp, False) as extra_saved:
+      extra_saved.params.values['ConvergeToSetSpeed'] = True
+      for tick in range(FRAMES):
+        regular_result = regular.step(tick, personality=AGGRESSIVE)
+        extra_saved_result = extra_saved.step(tick, personality=AGGRESSIVE)
+        self.assertEqual(regular_result['output'], extra_saved_result['output'])
+        self.assertEqual(regular_result['published'], extra_saved_result['published'])
+      self.assertGreater(regular_result['published'], 0.)
 
   @over_cars('crv')
   def test_mild_bend_and_distant_closing_lead_leave_room_for_assist(self, cp):

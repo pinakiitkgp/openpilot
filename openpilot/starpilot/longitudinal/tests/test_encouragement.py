@@ -93,8 +93,8 @@ def test_native_planner_normal_acceleration_is_unchanged(factory, car):
     sm['carState'].aEgo = .4
     sm['modelV2'].action.desiredAcceleration = .4
     with patch.object(original.encouragement, 'update', side_effect=lambda *a, **kw: kw['model_accel']):
-      original.update(sm, now_ns=now)
-    current.update(sm, now_ns=now)
+      original.update(sm, now_ns=now, experimental_speed_nudge=True)
+    current.update(sm, now_ns=now, experimental_speed_nudge=True)
     assert current.output_a_target == original.output_a_target
     assert current.output_should_stop == original.output_should_stop
     assert current.encouragement.boost == 0.
@@ -193,8 +193,8 @@ def test_real_native_planner_clear_road_across_families(factory, car):
   for tick in range(120):
     sm, now = frame(tick)
     with patch.object(original.encouragement, 'update', side_effect=lambda *a, **kw: kw['model_accel']):
-      original.update(sm, now_ns=now)
-    current.update(sm, now_ns=now)
+      original.update(sm, now_ns=now, experimental_speed_nudge=True)
+    current.update(sm, now_ns=now, experimental_speed_nudge=True)
     assert current.mpc.solution_status == original.mpc.solution_status == 0
     assert current.output_a_target >= original.output_a_target
     assert current.output_a_target <= current.a_cruise + 1e-6
@@ -241,8 +241,8 @@ def test_native_planner_limits_and_immediate_withdrawal(case):
       if case == 'traffic':
         options['traffic_mode'] = None
     with patch.object(original.encouragement, 'update', side_effect=lambda *a, **kw: kw['model_accel']):
-      original.update(sm, now_ns=now, **options)
-    current.update(sm, now_ns=now, **options)
+      original.update(sm, now_ns=now, experimental_speed_nudge=True, **options)
+    current.update(sm, now_ns=now, experimental_speed_nudge=True, **options)
     assert current.mpc.solution_status == original.mpc.solution_status == 0
     if tick >= 90:
       assert current.output_a_target <= original.output_a_target + 1e-6
@@ -259,16 +259,16 @@ def test_native_planner_override_release_uses_higher_request_without_stacking(fa
   planner = LongitudinalPlanner(params, init_v=20.)
   for tick in range(220):
     sm, now = frame(tick)
-    planner.update(sm, now_ns=now)
+    planner.update(sm, now_ns=now, experimental_speed_nudge=True)
   assert planner.encouragement.boost == pytest.approx(MAX_BOOST)
   for tick in range(220, 260):
     sm, now = frame(tick)
     sm['carState'].gasPressed = True
-    planner.update(sm, now_ns=now)
+    planner.update(sm, now_ns=now, experimental_speed_nudge=True)
     assert planner.encouragement.boost == 0.
   for tick in range(260, 480):
     sm, now = frame(tick)
-    planner.update(sm, now_ns=now)
+    planner.update(sm, now_ns=now, experimental_speed_nudge=True)
     assert planner.mpc.solution_status == 0
     assert planner.output_a_target <= max(planner.accel_boost_added, planner.encouragement.boost) + 1e-6
     assert planner.output_a_target <= planner.a_cruise + 1e-6
@@ -276,7 +276,7 @@ def test_native_planner_override_release_uses_higher_request_without_stacking(fa
   assert planner.output_a_target == pytest.approx(MAX_BOOST, abs=.01)
   sm, now = frame(480)
   sm['selfdriveState'].enabled = False
-  planner.update(sm, now_ns=now)
+  planner.update(sm, now_ns=now, experimental_speed_nudge=True)
   assert planner.encouragement.boost == 0.
 
 
@@ -285,13 +285,13 @@ def test_native_planner_preserves_manual_override_input_and_boost():
   for tick in range(120):
     sm, now = frame(tick)
     with patch.object(planner.accel_boost, 'update', wraps=planner.accel_boost.update) as manual:
-      planner.update(sm, now_ns=now)
+      planner.update(sm, now_ns=now, experimental_speed_nudge=True)
     assert manual.call_args.args[1] == 0.
   assert planner.encouragement.boost > 0.
   for tick in range(120, 160):
     sm, now = frame(tick)
     sm['carState'].gasPressed = True
-    planner.update(sm, now_ns=now)
+    planner.update(sm, now_ns=now, experimental_speed_nudge=True)
     assert planner.encouragement.boost == 0.
 
 
@@ -304,7 +304,7 @@ def test_native_planner_reaches_clear_road_boost_plateau(factory, car):
   planner = LongitudinalPlanner(params, init_v=20.)
   for tick in range(220):
     sm, now = frame(tick)
-    planner.update(sm, now_ns=now)
+    planner.update(sm, now_ns=now, experimental_speed_nudge=True)
     assert planner.mpc.solution_status == 0
     assert planner.output_a_target <= planner.a_cruise + 1e-6
   assert planner.encouragement.boost == pytest.approx(MAX_BOOST)
@@ -324,7 +324,8 @@ def test_native_planner_recovers_despite_recorded_acceleration_noise(factory, ca
     sm, now = frame(tick)
     sm['carState'].vEgo = tape['rows'][0][0]
     sm['modelV2'].action.desiredAcceleration = -.1
-    planner.update(sm, now_ns=now, curve_ceiling=CurveCeiling(20., sm.logMonoTime['modelV2']))
+    planner.update(sm, now_ns=now, experimental_speed_nudge=True,
+                   curve_ceiling=CurveCeiling(20., sm.logMonoTime['modelV2']))
     assert planner.encouragement.boost == 0.
     assert planner.output_a_target <= planner.a_cruise + 1e-6
   for offset, (speed, accel, model_accel, set_kph, experimental) in enumerate(tape['rows']):
@@ -332,7 +333,7 @@ def test_native_planner_recovers_despite_recorded_acceleration_noise(factory, ca
     sm['carState'].vEgo, sm['carState'].aEgo, sm['carState'].vCruise = speed, accel, set_kph
     sm['selfdriveState'].experimentalMode = experimental
     sm['modelV2'].action.desiredAcceleration = model_accel
-    planner.update(sm, now_ns=now)
+    planner.update(sm, now_ns=now, experimental_speed_nudge=True)
     assert planner.mpc.solution_status == 0
     assert planner.output_a_target <= planner.a_cruise + 1e-6
     assert not planner.output_should_stop
@@ -369,7 +370,7 @@ def test_native_planner_speed_nudge_off_removes_entire_automatic_floor(factory, 
   planner = LongitudinalPlanner(params, init_v=20.)
   for tick in range(220):
     sm, now = frame(tick)
-    planner.update(sm, now_ns=now)
+    planner.update(sm, now_ns=now, experimental_speed_nudge=True)
   assert planner.encouragement.boost > 0.
   for tick in range(220, 300):
     sm, now = frame(tick)

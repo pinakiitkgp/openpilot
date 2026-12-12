@@ -17,7 +17,7 @@ from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
 @pytest.fixture(params=[
   ("LeadApproachBuffer", "Approaching lead buffer", "Off"),
   ("FasterLeadTakeoff", "Faster Takeoffs", "Off"),
-  ("ConvergeToSetSpeed", "Add Extra Boost", "Off"),
+  ("ConvergeToSetSpeed", "Add Extra Boost", "On"),
   ("ExperimentalEngage66Mph", "Engage at 66 mph in Experimental", "On"),
   ("SetSpeedAssist", "Set Speed Assist", "Off"),
   ("DisengageOnAccelerator", "Disengage on Accelerator Pedal", "Off"),
@@ -51,11 +51,11 @@ def test_galaxy_switches_between_extra_boost_and_set_speed_assist(tmp_path):
     assert params.get_bool("ConvergeToSetSpeed") is (label == "Add Extra Boost")
 
 
-def test_galaxy_boost_strength_uses_upstream_range_and_scaling_on_stock_planner(tmp_path):
+def test_galaxy_boost_strength_requires_starpilot_planner(tmp_path):
   from openpilot.starpilot.longitudinal.encouragement import BOOST_KEYS, BOOST_STRENGTH_KEYS, NudgePreferences
 
   params = Params(str(tmp_path))
-  params.put_bool("UseStarPilotLongitudinalPlanner", False, block=True)
+  params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
   cp = CarInterface.get_non_essential_params(CAR.HONDA_CRV_5G)
   cp.openpilotLongitudinalControl = True
   context = SimpleNamespace(sample=lambda: AuthorityContext(True, cp, b"current-honda-cp"))
@@ -65,16 +65,25 @@ def test_galaxy_boost_strength_uses_upstream_range_and_scaling_on_stock_planner(
   _, _, legacy = page_row(gateway, "End to End Boost Strength", "standard")
   assert float(legacy["value"]) == 75.
   params.remove(BOOST_KEYS["standard"])
-  for name, default in (("relaxed", 0), ("standard", 50), ("aggressive", 100)):
+  for name, default in (("relaxed", 0), ("standard", 50), ("aggressive", 100), ("traffic", 200)):
     page, index, row = page_row(gateway, "End to End Boost Strength", name)
     assert row["available"]
     assert (float(row["value"]), row["minimum"], row["maximum"], row["step"], row["unit"]) == (default, 0, 200, 5, "%")
     intent = gateway.preview(page["view"], index, 0, "session", b"generation", value="100")
     assert gateway.confirm(intent["intent"], "session", b"generation")
-    assert params.get(BOOST_STRENGTH_KEYS[name]) == 100.
+    assert params.get(BOOST_STRENGTH_KEYS.get(name, BOOST_KEYS[name])) == 100.
   preferences = NudgePreferences(params)
   assert not preferences.sample(1_000_000_000)
-  assert preferences.boost_scales == {"relaxed": 2., "standard": 1.5, "aggressive": 1., "traffic": 2.}
+  assert preferences.boost_scales == {"relaxed": 2., "standard": 1.5, "aggressive": 1., "traffic": 1.}
+
+  page, index, _ = page_row(gateway, "End to End Boost Strength", "standard")
+  intent = gateway.preview(page["view"], index, 0, "session", b"generation", value="50")
+  params.put_bool("UseStarPilotLongitudinalPlanner", False, block=True)
+  assert not gateway.confirm(intent["intent"], "session", b"generation")
+  assert params.get(BOOST_STRENGTH_KEYS["standard"]) == 100.
+  for name in ("relaxed", "standard", "aggressive", "traffic"):
+    _, _, row = page_row(gateway, "End to End Boost Strength", name)
+    assert not row["available"]
 
 
 def test_galaxy_get_select_apply_without_cp_or_profile_health(setup):

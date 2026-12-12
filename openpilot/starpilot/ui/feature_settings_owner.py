@@ -78,7 +78,7 @@ from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.ui import blendful_settings
 from openpilot.starpilot.curve_speed.preferences import (
   DOCUMENT_KEY as CURVE_DOCUMENT_KEY, LEGACY_KEY as CURVE_LEGACY_KEY,
-  MASTER_KEY as CURVE_MASTER_KEY, NO_LEAD_KEY as CURVE_NO_LEAD_KEY,
+  MASTER_KEY as CURVE_MASTER_KEY, NO_LEAD_KEY as CURVE_NO_LEAD_KEY, GENTLE_KEY,
   DOCUMENT_LIMIT as CURVE_DOCUMENT_LIMIT, read_learning,
 )
 from openpilot.starpilot.curve_speed.actions import ACTION_KEYS as CURVE_ACTION_KEYS, apply_learning, learning_snapshot
@@ -112,21 +112,23 @@ BOOL_DEFAULTS = {
   "CustomPersonalities": False, PLANNER_SELECTION_KEY: True,
   LEAD_APPROACH_KEY: False,
   LEAD_TAKEOFF_KEY: False,
-  NUDGE_KEY: False,
+  NUDGE_KEY: True,
   SET_SPEED_ASSIST_KEY: False,
   ENGAGE_66_KEY: True,
   "DisengageOnAccelerator": False,
   CURVE_MASTER_KEY: False, CURVE_NO_LEAD_KEY: False,
+  GENTLE_KEY: True,
   "ShowCSCStatus": False,
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   "HondaBoschLaunchTune": False,
 }
+BOOST_CONTROL_KEYS = (*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"])
 FLOAT_SPECS = {
   "ForceStopDistanceOffset": (-20, 20, 1, "ft"),
   "LaneCenterOffset": (-0.3, 0.3, 0.01, "m"),
   "LaneCenteringE2EAuthority": (0.0, 1.0, 0.05, "fraction"),
   "LaneCenteringStrength": (0.5, STRENGTH_MAX, 0.015, "fraction"),
-  **dict.fromkeys((*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]), (0.0, MAX_BOOST_PERCENT, 5.0, "%")),
+  **dict.fromkeys(BOOST_CONTROL_KEYS, (0.0, MAX_BOOST_PERCENT, 5.0, "%")),
   **{f"{name}{suffix}": (0.5, 3.0, 0.05, "s")
      for name in ("Aggressive", "Standard", "Relaxed") for suffix in ("Follow", "FollowHigh")},
   **{f"{name}{suffix}": (25.0, 200.0, 5.0, "%")
@@ -149,7 +151,7 @@ TORQUE_NUMBERS = LEGACY_KEYS
 LANE_LIVE_KEYS = frozenset(("LaneCentering", "LaneCenteringPauseOnSignal", "LaneCenterOffset",
                             "LaneCenteringE2EAuthority", "LaneCenteringStrength", "Blendful"))
 CURVE_KEYS = frozenset((CURVE_MASTER_KEY, CURVE_NO_LEAD_KEY))
-CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus"}
+CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY}
 CRUISE_KEYS = frozenset(("CustomCruise", "CustomCruiseLong"))
 
 
@@ -1177,6 +1179,8 @@ class FeatureSettingsOwner:
                                  "Invalid saved learning" if not learning.valid else
                                  "Pauses curve speed adjustments while following a lead vehicle" if allowed else
                                  "Unavailable with the current vehicle or feature settings"))
+      rows.append(self._bool_row(GENTLE_KEY, "Gentle Curve Slowdown", allowed,
+                                 reason="Gently slows for curves in End to End when Curve Speed Controller has no speed target"))
       rows.append(self._bool_row("ShowCSCStatus", "Show Curve status", allowed,
                                  reason="Display preference only; it does not enable control"))
       rows.append(FeatureRow("", "Saved learning", "Valid" if learning.valid else "Unavailable",
@@ -1369,9 +1373,8 @@ class FeatureSettingsOwner:
                                 reason="Improves launches from a stop and responds sooner when a lead starts moving. " +
                                        "Selected acceleration profiles, stop detection and vehicle limits still apply."))
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
-                                reason="Helps Experimental mode return to set speed when there is room ahead. " +
-                                       "Choose Boost Strength in your driving personality. " +
-                                       "Turning this on turns off Set Speed Assist."))
+                                reason="Turning this on turns off Set Speed Assist. " +
+                                       "Add Extra Boost runs with the StarPilot longitudinal planner."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
                                 reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
                                        "model holds back. Turns off Accel Boost and Add Extra Boost while on."))
@@ -1428,7 +1431,8 @@ class FeatureSettingsOwner:
                                       "Saved document unreadable or too large"))
     elif page == FeaturePage.TRAFFIC:
       title = "Traffic Profile"
-      rows.append(self._number_row(BOOST_KEYS["traffic"], "End to End Boost Strength", configurable and system_long))
+      rows.append(self._number_row(BOOST_KEYS["traffic"], "End to End Boost Strength",
+                                   configurable and system_long and self._value(PLANNER_SELECTION_KEY)[0] == "1"))
       rows.extend(self.traffic_profiles.rows(configurable, system_long, repair_allowed=parked))
       for category in PRESETS:
         rows.append(FeatureRow("", category.title(), ""))
@@ -1437,7 +1441,8 @@ class FeatureSettingsOwner:
     elif page in PROFILE_NAMES:
       allowed = configurable and system_long
       name = page.title()
-      boost = self._number_row(BOOST_STRENGTH_KEYS[page], "End to End Boost Strength", allowed)
+      boost = self._number_row(BOOST_STRENGTH_KEYS[page], "End to End Boost Strength",
+                               allowed and self._value(PLANNER_SELECTION_KEY)[0] == "1")
       if boost.source is None:
         legacy = self._finite(self._raw(BOOST_KEYS[page]))
         if legacy is not None:
@@ -1869,6 +1874,8 @@ class FeatureSettingsOwner:
             return False
         encoded = "1" if request.value == "On" else "0"
       elif key in FLOAT_SPECS:
+        if key in BOOST_CONTROL_KEYS and self._value(PLANNER_SELECTION_KEY)[0] != "1":
+          return False
         current, _, valid = self._value(key)
         low, high, _, _ = FLOAT_SPECS[key]
         number = float(request.value)

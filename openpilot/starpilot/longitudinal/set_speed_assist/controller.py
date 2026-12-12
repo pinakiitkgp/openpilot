@@ -116,12 +116,15 @@ REENGAGE_JERK = 0.3  # m/s^3
 FADE_JERK = 0.3  # m/s^3
 MIN_GAP = 0.05  # m/s^2, only to bound the step at a closed gap
 
-# Preserve the four-second gate for braking and rapid closing. A gently closing
-# radar lead well outside the CR-V MPC target can retain limited assistance.
-CLOSING_LIFT_MAX = .30  # m/s²
+# Preserve the four-second gate for braking and rapid closing. A radar lead
+# well outside the CR-V MPC target can retain limited assistance.
+RADAR_LIFT_MAX = .30  # m/s²
 CLOSING_SPEED_MAX = 1.5  # m/s
-CLOSING_HEADWAY_MARGIN = .25  # s beyond the active MPC target
-CLOSING_HEADWAY_RAMP = .50  # s of additional headway to reach full lift
+OPENING_SPEED_MIN = .5  # m/s
+OPENING_SPEED_FULL = 1.0  # m/s
+OPENING_LIFT_JERK = .45  # m/s³
+RADAR_HEADWAY_MARGIN = .25  # s beyond the active MPC target
+RADAR_HEADWAY_RAMP = .50  # s of additional headway to reach full lift
 LEAD_GATE_FADE_OUT_S = 0.5
 LEAD_GATE_FADE_IN_S = 2.0
 
@@ -153,7 +156,7 @@ def planned_decel(v_ego: float, plan_v: np.ndarray, lead) -> float:
   return decel
 
 
-def closing_lift_limit(sm, v_ego: float, follow_seconds: float) -> float:
+def radar_lift_limit(sm, v_ego: float, follow_seconds: float, *, opening: bool) -> float:
   """Use the most restrictive of both radar leads. The MPC still limits the final command."""
   car, radar = sm['carState'], sm['radarState']
   now = monotonic_ns()
@@ -177,8 +180,10 @@ def closing_lift_limit(sm, v_ego: float, follow_seconds: float) -> float:
     # Keep the same target for an opening lead. Ramp in beyond the MPC target and margin.
     target = 6. + follow_seconds * v_ego + (v_ego ** 2 - (v_ego - closing) ** 2) / 5.
     margin = (lead.dRel - target) / v_ego
-    scale = min(scale, (margin - CLOSING_HEADWAY_MARGIN) / CLOSING_HEADWAY_RAMP, (CLOSING_SPEED_MAX - closing) / .5)
-  return CLOSING_LIFT_MAX * max(0., scale)
+    speed_scale = ((lead.vRel - OPENING_SPEED_MIN) / (OPENING_SPEED_FULL - OPENING_SPEED_MIN)
+                   if opening else (CLOSING_SPEED_MAX - closing) / .5)
+    scale = min(scale, (margin - RADAR_HEADWAY_MARGIN) / RADAR_HEADWAY_RAMP, speed_scale)
+  return RADAR_LIFT_MAX * max(0., scale)
 
 
 class SetSpeedAssistController:
@@ -202,6 +207,7 @@ class SetSpeedAssistController:
     self.lift = 0.
     self.lead_scale = 1.
     self.closing_lift = 0.
+    self.opening_lift = 0.
     self.clear_seconds = 0.
     self.last_model_ns = 0
     self.inhibit = reason
@@ -350,14 +356,20 @@ class SetSpeedAssistController:
     self.lift = rate_limit(target, self.lift, -fall, op_long_cruise_jerk(v_ego) * self.dt)
     if prompt_lift > 0. and self.inhibit == Inhibit.none:
       self.lift = max(self.lift, prompt_lift * self.plan_fade * self.fade * self.lead_scale)
-    # Keep this allowance separate from the normal lift so it cannot carry
-    # into a braking frame or stack on top of the existing assistance.
-    limit = 0.
-    if ((closing or self.closing_lift > 0.) and follow_seconds is not None and self.inhibit == Inhibit.none and self.plan_fade == 1. and
+    closing_limit = opening_limit = 0.
+    if (follow_seconds is not None and self.inhibit == Inhibit.none and self.plan_fade == 1. and
         math.isfinite(a_cruise) and 0. <= a_model < min(self.floor, a_cruise)):
-      limit = min(closing_lift_limit(sm, v_ego, follow_seconds), gap, a_cruise - a_model) * min(self.fade, fade)
+      curve_scale = min(self.fade, fade)
+      available = min(gap, a_cruise - a_model)
+      if closing or self.closing_lift > 0.:
+        closing_limit = min(radar_lift_limit(sm, v_ego, follow_seconds, opening=False), available) * curve_scale
+      if lead_gate and not closing and (radar_state.leadOne.present or radar_state.leadTwo.present):
+        # Restore a bounded lift while the normal lead gate is still recovering, as soon
+        # as both radar slots permit it. The MPC, cruise, and curve limits still apply.
+        opening_limit = min(radar_lift_limit(sm, v_ego, follow_seconds, opening=True), available) * curve_scale
     # Blend back to normal as closing speed crosses the gate, but always
     # honor a falling limit immediately (braking, cut-in, stale radar).
     step = self.reengage_jerk * self.dt
-    self.closing_lift = min(limit, self.closing_lift + step if closing else max(0., self.closing_lift - step))
-    return a_model + max(self.lift, self.closing_lift)
+    self.closing_lift = min(closing_limit, self.closing_lift + step if closing else max(0., self.closing_lift - step))
+    self.opening_lift = min(opening_limit, self.opening_lift + OPENING_LIFT_JERK * self.dt)
+    return a_model + max(self.lift, self.closing_lift, self.opening_lift)

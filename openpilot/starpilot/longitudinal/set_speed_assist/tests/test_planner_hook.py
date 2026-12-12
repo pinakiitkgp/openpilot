@@ -180,6 +180,24 @@ class HookTests:
     self.assertGreater(outputs[1], outputs[2])
     self.assertAlmostEqual(outputs[2], 0.)
 
+  @over_cars('crv')
+  def test_pulling_away_lead_restores_lift_before_the_lead_gate_recovers(self, cp):
+    with self.new(cp, True) as run, patch.object(run.planner.crv_follow_distance, 'follow_seconds', return_value=1.25), patch(
+        'openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+      for tick in range(40):
+        clock.return_value = frame(tick)[1]
+        run.step(tick, lead=(38., -2.))
+      self.assertEqual(run.planner.set_speed_assist.lead_scale, 0.)
+
+      for tick in range(40, 52):
+        clock.return_value = frame(tick)[1]
+        out = run.step(tick, lead=(58., 1.3), a_desired=.15)
+      assist = run.planner.set_speed_assist
+      self.assertLess(assist.lead_scale, 1.)
+      self.assertGreater(assist.opening_lift, assist.lift)
+      self.assertGreater(out['output'], out['args']['a_model'])
+      self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
+
   @over_cars(*BOTH_CARS)
   def test_param_off_is_what_the_planner_did_before(self, cp):
     # (a) a scripted sequence with boosts: aggressive personality (initial boost), gas while eligible
@@ -427,7 +445,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
       self.assertTrue(run.planner.output_should_stop)
 
 
-class TestClosingLift(unittest.TestCase):
+class TestRadarLift(unittest.TestCase):
   def test_allowance_tapers_to_the_following_margin_and_planner_limits(self):
     # At 20 m/s, the 1.45 s MPC target for a lead closing at 1 m/s is 42.8 m.
     cases = ((47.8, .6, .6, 0.), (52.8, .6, .6, .15), (57.8, .6, .6, .30),
@@ -473,6 +491,51 @@ class TestClosingLift(unittest.TestCase):
           if tick == 29:
             self.assertAlmostEqual(candidate, .30)
         self.assertEqual(candidate, model)
+
+  def test_opening_lift_obeys_curve_speed_and_headway_limits(self):
+    for distance, relative_speed, lat_accel, floor, cruise, expected in (
+        (40., 1., 0., .6, .6, 0.), (45., 1., 0., .6, .6, .15), (50., .75, 0., .6, .6, .15),
+        (50., 1., 0., .6, .6, .30), (50., 1., 1.625, .6, .6, .15), (50., 1., 1.8, .6, .6, 0.),
+        (50., 1., 0., .08, .6, .08), (50., 1., 0., .6, .08, .08)):
+      with self.subTest(distance=distance, relative_speed=relative_speed, lat_accel=lat_accel, floor=floor, cruise=cruise), patch(
+          'openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+        assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+        for tick in range(20):
+          sm, clock.return_value = make_frame(tick, lead=(distance, relative_speed))
+          assist.update(sm, 0., floor, True, False, steer_lat_accel=lat_accel, lead_gate=True, a_cruise=cruise, follow_seconds=1.45)
+        self.assertAlmostEqual(assist.opening_lift, expected)
+
+  def test_opening_lift_releases_when_a_lead_no_longer_qualifies(self):
+    for event in ('braking', 'slower', 'second', 'stale', 'vision', 'driver_brake', 'lane_change', 'stop', 'mpc'):
+      with self.subTest(event=event), patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+        assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+        for tick in range(16):
+          sm, clock.return_value = make_frame(tick, lead=(50., 1.2))
+          floor = .6
+          if tick == 15:
+            radar = sm['radarState']
+            if event == 'braking':
+              radar.leadOne.aLeadK = -.6
+            elif event == 'slower':
+              radar.leadOne.vRel = .4
+            elif event == 'second':
+              radar.leadTwo.present = radar.leadTwo.radar = True
+              radar.leadTwo.dRel, radar.leadTwo.vRel = 20., -1.
+            elif event == 'stale':
+              sm.logMonoTime['radarState'] -= 300_000_000
+            elif event == 'vision':
+              radar.leadOne.radar = False
+            elif event == 'driver_brake':
+              sm['carState'].brakePressed = True
+            elif event == 'lane_change':
+              sm['modelV2'].meta.laneChangeState = log.LaneChangeState.laneChangeStarting
+            elif event == 'mpc':
+              floor = -.3
+          assist.update(sm, 0., floor, True, False, lead_gate=True, a_cruise=.6, follow_seconds=1.45,
+                        should_stop=tick == 15 and event == 'stop')
+          if tick == 14:
+            self.assertAlmostEqual(assist.opening_lift, .30)
+        self.assertEqual(assist.opening_lift, 0.)
 
 
 class TestStockCurveSpeed(unittest.TestCase):

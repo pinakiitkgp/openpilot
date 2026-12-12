@@ -53,7 +53,8 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   stopping = should_stop or sm['controlsState'].forceDecel or sm['carState'].brakePressed
   bias, _ = get_accel_boost(sm['selfdriveState'].personality)
   candidate = assist.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, bool(lead_gate),
-                            should_stop=stopping, launch_bias_cap=bias if curve_offset == 0. else 0.)
+                            should_stop=stopping, launch_bias_cap=bias if curve_offset == 0. else 0.,
+                            speed_gap=v_target - v_ego if curve_offset == 0. else 0., a_cruise=a_cruise)
   if assist.enabled and is_e2e and not (reset_state or stopping) and math.isfinite(approach_limit):
     # Limit residual lift during the taper while preserving the model's request.
     candidate = min(candidate, max(a_model, 0., approach_limit))

@@ -39,6 +39,7 @@ docs/zoompilot/e2e-set-speed.md.
 """
 import math
 from enum import IntEnum
+from time import monotonic_ns
 
 import numpy as np
 
@@ -49,6 +50,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import PLAN_GATE, lead_slowing
 from openpilot.selfdrive.controls.lib.curve_speed import LOOKAHEAD_TIME as CURVE_LOOKAHEAD_TIME
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.starpilot.longitudinal import encouragement as recovery
 from openpilot.starpilot.longitudinal.encouragement import KEY as EXTRA_BOOST_PARAM
 
 LaneChangeState = log.LaneChangeState
@@ -107,7 +109,7 @@ LIFT_FALL = 2.4  # m/s^3
 # With k = gain * fade, e2e = a_model + k * gap = (1 - k) * a_model + k * floor (gap = floor - a_model):
 # a blend of two smooth signals, plus k' * gap. That term is all the jerk the lift adds, and k is read
 # each frame from flickering inputs (the path's bends and the model's wander), so k moves on a
-# jerk budget: it re-engages at most REENGAGE_JERK / gap a second, and the fade, a comfort gate (curve
+# jerk budget: clear-road recovery can raise REENGAGE_JERK to 0.6. The fade, a comfort gate (curve
 # speed is SCC's, through the floor), moves at most FADE_JERK / gap either way. Letting go for the
 # model (the gain, a lane change) is still at once. docs/zoompilot/e2e-set-speed.md, "Authority".
 REENGAGE_JERK = 0.3  # m/s^3
@@ -172,8 +174,41 @@ class SetSpeedAssistController:
     self.authority = 0.
     self.lift = 0.
     self.lead_scale = 1.
+    self.clear_seconds = 0.
+    self.last_model_ns = 0
     self.inhibit = reason
     self._fresh = True  # the fade starts from the road as it is, with nothing to smooth yet
+
+  def _recovery_jerk(self, sm, speed_gap: float, lat_ahead: float, a_model: float, a_cruise: float) -> float:
+    """Only accelerate the return to the existing floor after sustained clear-road hesitation."""
+    car, radar, model = sm['carState'], sm['radarState'], sm['modelV2']
+    eligible = (self.inhibit == Inhibit.none and self.plan_fade == 1. and self.lead_scale == 1. and
+                car.vEgo >= FULL_SPEED and math.isfinite(speed_gap) and speed_gap > recovery.FAST_RECOVERY_MIN_GAP and
+                0. <= a_model < min(self.floor, a_cruise, recovery.HESITATION_ACCEL) and
+                math.isfinite(a_cruise) and abs(car.aEgo) < recovery.HESITATION_ACCEL and
+                lat_ahead < recovery.FAST_RECOVERY_MAX_LATERAL_ACCEL and
+                not (radar.leadOne.present or radar.leadTwo.present or car.standstill or car.gasPressed or car.brakePressed or
+                     car.canTimeout or model.action.shouldStop or sm['controlsState'].forceDecel) and
+                car.canValid and sm['carControl'].longActive and sm['selfdriveState'].enabled and
+                not any(radar.radarErrors.to_dict().values()) and recovery.steady_road_forecast(model, car.vEgo))
+    if eligible:
+      now = monotonic_ns()
+      eligible = (sm.all_checks(list(recovery.SOURCES)) and
+                  all(0 < sm.logMonoTime[key] <= now and now - sm.logMonoTime[key] <= recovery.MAX_SOURCE_AGE_NS
+                      for key in recovery.SOURCES))
+    model_ns = sm.logMonoTime['modelV2'] if eligible else 0
+    if not self.last_model_ns or not 0 < model_ns - self.last_model_ns <= recovery.MAX_SOURCE_AGE_NS:
+      self.clear_seconds = 0.
+    else:
+      self.clear_seconds += min(self.dt, (model_ns - self.last_model_ns) * 1e-9)
+    self.last_model_ns = model_ns
+    if self.clear_seconds < recovery.LARGE_STEADY_SETTLE_SECONDS:
+      return self.reengage_jerk
+
+    scale = min(1., (speed_gap - recovery.FAST_RECOVERY_MIN_GAP) /
+                (recovery.FAST_RECOVERY_FULL_GAP - recovery.FAST_RECOVERY_MIN_GAP))
+    fast_jerk = recovery.BOOST_RATE + recovery.FAST_RECOVERY_EXTRA_RATE
+    return self.reengage_jerk + scale * (fast_jerk - self.reengage_jerk)
 
   def _update_params(self) -> None:
     if self.frame % self.params_frames == 0:
@@ -202,7 +237,8 @@ class SetSpeedAssistController:
     return self.enabled or self.lift != 0.
 
   def update(self, sm, a_model: float, a_chill: float, is_e2e: bool, reset_state: bool,
-             steer_lat_accel: float = 0., lead_gate: bool = False, *, should_stop: bool = False, launch_bias_cap: float = 0.) -> float:
+             steer_lat_accel: float = 0., lead_gate: bool = False, *, should_stop: bool = False, launch_bias_cap: float = 0.,
+             speed_gap: float = 0., a_cruise: float = 0.) -> float:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle.
@@ -277,7 +313,8 @@ class SetSpeedAssistController:
     else:
       self.lead_scale = 1.
     authority = self.gain * self.fade * self.lead_scale if self.inhibit == Inhibit.none else 0.
-    self.authority = min(authority, self.authority + self.reengage_jerk * self.dt / max(gap, MIN_GAP))
+    jerk = self._recovery_jerk(sm, speed_gap, lat_ahead, a_model, a_cruise)
+    self.authority = min(authority, self.authority + jerk * self.dt / max(gap, MIN_GAP))
     target = self.authority * gap
     # Normally the lift eases off at LIFT_FALL. When the model starts to brake the gain drops, and
     # the lift may drop with it in one frame, so at gain 0 the model's braking is not delayed.

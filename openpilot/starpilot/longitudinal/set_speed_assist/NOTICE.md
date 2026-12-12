@@ -25,3 +25,4 @@ Contact sunnypilot Support for permission requests.
 - The lift uses a lower approach ceiling at launch and tapers near set speed. A stronger model request passes through the assist unchanged.
 - At standstill with a clear road, a near-term prediction of movement can produce a small lift on the first eligible frame after the stop clears.
 - The curve fade uses the stock Curve Speed look-ahead and eases off on sharper bends. The lead time-to-contact fade starts at 15 seconds, with the separate Honda close-lead gate still active.
+- On a clear, steady road with sustained weak acceleration and a large speed deficit, the assist can return to its existing floor faster using Add Extra Boost’s recovery thresholds. It adds no second acceleration command.

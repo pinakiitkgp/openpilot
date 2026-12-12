@@ -226,6 +226,23 @@ class HookTests:
       self.assertEqual(out['output'], out['candidate'])
       self.assertGreater(args['v_target'], V_EGO)  # the cruise target after every ceiling, above today's speed here
 
+  @over_cars('crv')
+  def test_clear_road_recovery_after_slowdown(self, cp):
+    speed = 30. * CV.MPH_TO_MS
+    with self.new(cp, True, init_v=speed) as run, patch(
+        'openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+      for tick in range(100):
+        clock.return_value = frame(tick)[1]
+        out = run.step(tick, v_ego=speed, v_cruise=45. * CV.MPH_TO_KPH, a_desired=-.4 if tick < 50 else 0.)
+        if tick >= 50:
+          self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
+          self.assertLessEqual(out['candidate'], run.planner.set_speed_assist.floor + EPS)
+        if tick == 64:
+          self.assertAlmostEqual(out['output'], .225)
+        if tick == 80:
+          self.assertAlmostEqual(out['output'], .705)
+      self.assertAlmostEqual(out['candidate'], run.planner.set_speed_assist.floor)
+
   @over_cars(*BOTH_CARS)
   def test_param_on_uses_the_previous_frames_cruise_candidate(self, cp):
     with self.new(cp, True) as run:
@@ -396,3 +413,42 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class TestRecovery(unittest.TestCase):
+  def test_interruption_requires_fresh_hesitation(self):
+    for event in ('leadOne', 'leadTwo', 'bend', 'slowdown', 'stop', 'accelerating', 'stale', 'duplicate', 'near', 'gas', 'brake'):
+      with self.subTest(event=event), patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+        assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+        for tick in range(19):
+          sm, now = make_frame(tick)
+          clock.return_value = now
+          gap = 5.
+          if tick == 17:
+            if event in ('leadOne', 'leadTwo'):
+              getattr(sm['radarState'], event).present = True
+            elif event == 'bend':
+              sm['modelV2'].orientationRate.z = [.06] * len(T_IDXS)
+            elif event == 'slowdown':
+              sm['modelV2'].velocity.x = (V_EGO - T_IDXS).tolist()
+            elif event == 'accelerating':
+              sm['carState'].aEgo = .5
+            elif event == 'stale':
+              sm.logMonoTime['radarState'] -= 300_000_000
+            elif event == 'duplicate':
+              sm.logMonoTime['modelV2'] -= 50_000_000
+            elif event == 'near':
+              gap = 1.
+            elif event in ('gas', 'brake'):
+              setattr(sm['carState'], event + 'Pressed', True)
+          candidate = assist.update(sm, 0., 1., True, False, speed_gap=gap, a_cruise=1.,
+                                    should_stop=tick == 17 and event == 'stop')
+          if tick == 16:
+            self.assertAlmostEqual(candidate, .285)
+          if tick == 17:
+            self.assertEqual(assist.clear_seconds, 0.)
+            if event in ('stop', 'slowdown'):
+              self.assertEqual(candidate, 0.)
+            prior = candidate
+          if tick == 18:
+            self.assertLessEqual(candidate - prior, .015 + EPS)

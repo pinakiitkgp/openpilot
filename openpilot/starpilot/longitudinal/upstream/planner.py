@@ -19,6 +19,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
+from openpilot.starpilot.longitudinal.encouragement import Encouragement
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -98,6 +99,7 @@ class LongitudinalPlanner:
     self.accel_boost_added = 0.0  # what the boost added to the e2e target this frame; published as accelBoost
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
+    self.encouragement = Encouragement()
     # ---- end BOSCH-A HOOK ----
     self.fcw = False
     self.dt = dt
@@ -113,7 +115,7 @@ class LongitudinalPlanner:
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
 
-  def update(self, sm, *, cruise_ceiling=None):
+  def update(self, sm, *, cruise_ceiling=None, now_ns=0, drive_id=0, add_extra_boost=False):
     if len(sm['carControl'].orientationNED) == 3:
       accel_coast = get_coast_accel(sm['carControl'].orientationNED[1])
     else:
@@ -213,6 +215,18 @@ class LongitudinalPlanner:
       should_stop=output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop,
       lead_gate=self.boost_lead_gate, curve_offset=curve_offset)
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)
+
+    lateral_accel = (v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD / (self.CP.steerRatio * self.CP.wheelbase)
+                     if self.CP.steerRatio > 0 and self.CP.wheelbase > 0 else math.inf)
+    extra_boost_model = self.encouragement.update(
+      sm, self.CP, now_ns=now_ns, drive_id=drive_id, dt=self.dt, target_speed=v_cruise,
+      model_accel=unboosted_e2e, mpc_accel=output_a_target_mpc, cruise_accel=self.a_cruise, lateral_accel=lateral_accel,
+      blocked=(not add_extra_boost or self.set_speed_assist_active or reset_state or self.fcw or not self.allow_throttle or
+               output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or self.mpc.solution_status != 0 or curve_offset < 0.),
+      converge=True, follow_seconds=float(self.mpc.params[0, 4]), uncapped=ceiling.effective_mps is None,
+      slc_limited=ceiling.effective_mps is not None)
+    if add_extra_boost and not self.set_speed_assist_active:
+      output_a_target_e2e = max(output_a_target_e2e, extra_boost_model)
 
     # Stock Brake Feel depth cap on the lead MPC candidate only (no need floor here; the build rate is in step()); d2 t1297.6 red-light let-off, 2026-11-15
     lead_a = output_a_target_mpc

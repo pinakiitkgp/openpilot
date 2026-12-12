@@ -269,6 +269,48 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
   kind = 'upstream'
 
   @over_cars('crv')
+  def test_extra_boost_runs_in_stock_planner_and_yields_to_assist_and_stops(self, cp):
+    self.enterContext(patch.object(upstream_planner, 'set_speed_assist_candidate', REAL_HOOK['upstream']))
+    planner = upstream_planner.LongitudinalPlanner(cp, init_v=V_EGO)
+    params = FakeParams(ConvergeToSetSpeed=True)
+    planner.set_speed_assist = SetSpeedAssistController(params=params)
+    for tick in range(120):
+      sm, now = make_frame(tick, personality=log.LongitudinalPersonality.relaxed)
+      planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=True)
+    self.assertGreater(planner.output_a_target, .05)
+    self.assertEqual(planner.accel_boost_added, 0.)
+    self.assertLessEqual(planner.output_a_target, planner.a_cruise)
+
+    params.values['SetSpeedAssist'] = True  # The persisted conflict gives neither option authority.
+    for tick in range(120, 160):
+      sm, now = make_frame(tick, personality=log.LongitudinalPersonality.relaxed)
+      planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=False)
+    self.assertFalse(planner.set_speed_assist_active)
+    self.assertEqual(planner.encouragement.boost, 0.)
+
+    params.values['ConvergeToSetSpeed'] = False
+    for tick in range(160, 200):
+      sm, now = make_frame(tick)
+      planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=False)
+    self.assertTrue(planner.set_speed_assist_active)
+    self.assertGreater(planner.set_speed_assist.lift, 0.)
+    params.values.update(SetSpeedAssist=False, ConvergeToSetSpeed=True)
+    sm, now = make_frame(200)
+    planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=True)
+    self.assertTrue(planner.set_speed_assist_active)
+    self.assertEqual(planner.encouragement.boost, 0.)
+
+    for tick in range(201, 320):
+      sm, now = make_frame(tick, personality=log.LongitudinalPersonality.relaxed)
+      planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=True)
+    self.assertGreater(planner.encouragement.boost, 0.)
+    sm, now = make_frame(320, a_desired=-.5, model_should_stop=True)
+    planner.update(sm, now_ns=now, drive_id=1, add_extra_boost=True)
+    self.assertEqual(planner.encouragement.boost, 0.)
+    self.assertTrue(planner.output_should_stop)
+    self.assertLess(planner.output_a_target, 0.)
+
+  @over_cars('crv')
   def test_mild_bend_and_distant_closing_lead_leave_room_for_assist(self, cp):
     v_ego = 30. * CV.MPH_TO_MS
     args = {'v_ego': v_ego, 'v_cruise': 45. * CV.MPH_TO_KPH, 'yaw_rate': 0.85 / v_ego}

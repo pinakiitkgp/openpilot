@@ -340,20 +340,22 @@ def test_native_planner_recovers_despite_recorded_acceleration_noise(factory, ca
   assert maximum_extra > .05
 
 
-@pytest.mark.parametrize('raw,readable,enabled', [(None, True, True), (b'1', True, True), (b'0', True, False),
-                                               (b'true', True, False), (None, False, False)])
-def test_speed_nudge_preference_defaults_on_and_rejects_invalid_sources(raw, readable, enabled):
-  with patch('openpilot.starpilot.longitudinal.encouragement.read_saved', return_value=(raw, readable)) as read:
+@pytest.mark.parametrize('raw,readable,enabled', [(None, True, False), (b'1', True, True), (b'0', True, False),
+                                                 (b'true', True, False), (None, False, False)])
+def test_extra_boost_preference_defaults_off_and_rejects_invalid_sources(raw, readable, enabled):
+  values = {'ConvergeToSetSpeed': (raw, readable), 'SetSpeedAssist': (None, True)}
+  with patch('openpilot.starpilot.longitudinal.encouragement.read_saved', side_effect=lambda _, key, limit: values[key]) as read:
     preferences = NudgePreferences(object())
     assert preferences.sample(1_000_000_000) is enabled
     assert preferences.sample(1_500_000_000) is enabled
-    assert read.call_count == 1
-    read.return_value = (b'0', True)
-    assert not preferences.sample(2_000_000_000)
     assert read.call_count == 2
-    read.return_value = (b'1', True)
+    values['ConvergeToSetSpeed'] = b'1', True
+    values['SetSpeedAssist'] = b'1', True
+    assert not preferences.sample(2_000_000_000)
+    assert read.call_count == 4
+    values['SetSpeedAssist'] = b'0', True
     assert preferences.sample(500_000_000)
-    assert read.call_count == 3
+    assert read.call_count == 6
 
 
 @pytest.mark.parametrize('factory,car', [(HondaInterface, HONDA.HONDA_CIVIC),

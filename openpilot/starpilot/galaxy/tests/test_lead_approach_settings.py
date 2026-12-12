@@ -17,7 +17,7 @@ from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
 @pytest.fixture(params=[
   ("LeadApproachBuffer", "Approaching lead buffer", "Off"),
   ("FasterLeadTakeoff", "Faster Takeoffs", "Off"),
-  ("ExperimentalSpeedNudge", "Experimental Speed Nudge", "On"),
+  ("ConvergeToSetSpeed", "Add Extra Boost", "Off"),
   ("ExperimentalEngage66Mph", "Engage at 66 mph in Experimental", "On"),
   ("SetSpeedAssist", "Set Speed Assist", "Off"),
   ("DisengageOnAccelerator", "Disengage on Accelerator Pedal", "Off"),
@@ -36,6 +36,19 @@ def page_row(gateway, label):
   page = gateway.page("profiles", "session", b"generation")
   index = next(index for index, row in enumerate(page["rows"]) if row["label"] == label)
   return page, index, page["rows"][index]
+
+
+def test_galaxy_switches_between_extra_boost_and_set_speed_assist(tmp_path):
+  params = Params(str(tmp_path))
+  context = SimpleNamespace(sample=lambda: AuthorityContext(True, None, None))
+  gateway = SettingsGateway(params, Mock(wraps=context), clock=lambda: 10.0)
+  labels = ("Set Speed Assist", "Add Extra Boost", "Set Speed Assist")
+  for label in labels:
+    page, index, _ = page_row(gateway, label)
+    intent = gateway.preview(page["view"], index, 0, "session", b"generation", value="On")
+    assert gateway.confirm(intent["intent"], "session", b"generation")
+    assert params.get_bool("SetSpeedAssist") is (label == "Set Speed Assist")
+    assert params.get_bool("ConvergeToSetSpeed") is (label == "Add Extra Boost")
 
 
 def test_galaxy_get_select_apply_without_cp_or_profile_health(setup):

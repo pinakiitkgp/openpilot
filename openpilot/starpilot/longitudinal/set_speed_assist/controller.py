@@ -49,6 +49,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import PLAN_GATE, lead_slowing
 from openpilot.selfdrive.controls.lib.curve_speed import LOOKAHEAD_TIME as CURVE_LOOKAHEAD_TIME
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.starpilot.longitudinal.encouragement import KEY as EXTRA_BOOST_PARAM
 
 LaneChangeState = log.LaneChangeState
 
@@ -183,7 +184,7 @@ class SetSpeedAssistController:
     try:
       if self.params is None:
         self.params = Params()
-      return bool(self.params.get_bool(PARAM))
+      return bool(self.params.get_bool(PARAM)) and not self.params.get_bool(EXTRA_BOOST_PARAM)
     except Exception:
       return False
 

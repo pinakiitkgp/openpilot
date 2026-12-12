@@ -446,14 +446,6 @@ class LongitudinalPlanner:
     self.a_cruise = get_cruise_accel(*cruise_args, **cruise_kwargs)  # ty: ignore[invalid-argument-type]
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    encouraged_model = self.encouragement.update(
-      sm, self.CP, now_ns=sample_now_ns, drive_id=drive_id, dt=self.dt, target_speed=v_cruise,
-      model_accel=output_a_target_e2e, mpc_accel=output_a_target_mpc, cruise_accel=self.a_cruise,
-      lateral_accel=(v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD / (self.CP.steerRatio * self.CP.wheelbase)
-                     if self.CP.steerRatio > 0 and self.CP.wheelbase > 0 else math.inf),
-      blocked=bool(experimental_speed_nudge is not True or reset_state or self.fcw or not self.allow_throttle or self.force_stop_plan.forcing or
-                   output_should_stop_mpc or cruise_should_stop or self.mpc.solution_status != 0 or
-                   curve.effective_mps is not None or traffic_mode is not False))
     # Stock Brake Feel depth cap and need floor shape the lead MPC candidate only, so e2e / cruise braking is never
     # let off by a calm far lead (d2 t1297.6 red-light let-off, 2026-11-15). Every other use of output_a_target_mpc is raw.
     lead_a = self.bosch_a_long.lead(
@@ -463,7 +455,7 @@ class LongitudinalPlanner:
     # Set Speed Assist (param SetSpeedAssist, default off) or Accel Boost, never both: with it off and no lift left to
     # ease out this is exactly the Accel Boost call. is_e2e is the condition below under which the e2e candidate is
     # taken (experimentalMode); a_mpc is the MPC candidate above at the planner's action time; v_target is v_cruise
-    # after every ceiling, the target of get_cruise_accel. The Experimental Speed Nudge floor still takes the max.
+    # after every ceiling, the target of get_cruise_accel. Add Extra Boost is gated separately below.
     unboosted_e2e = output_a_target_e2e
     manual_model, self.set_speed_assist_active = set_speed_assist_candidate(
       self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
@@ -473,6 +465,17 @@ class LongitudinalPlanner:
                    self.force_stop_plan.should_stop or self.force_stop_plan.forcing),
       lead_gate=self.boost_lead_gate, curve_offset=0.0)  # this planner has no Curve Speed offset in its e2e target
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(manual_model - unboosted_e2e)
+    encouraged_model = self.encouragement.update(
+      sm, self.CP, now_ns=sample_now_ns, drive_id=drive_id, dt=self.dt, target_speed=v_cruise,
+      model_accel=unboosted_e2e, mpc_accel=output_a_target_mpc, cruise_accel=self.a_cruise,
+      lateral_accel=(v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD / (self.CP.steerRatio * self.CP.wheelbase)
+                     if self.CP.steerRatio > 0 and self.CP.wheelbase > 0 else math.inf),
+      blocked=bool(experimental_speed_nudge is not True or self.set_speed_assist_active or reset_state or self.fcw or
+                   not self.allow_throttle or self.force_stop_plan.forcing or self.force_stop_plan.should_stop or
+                   self.force_stop_plan.approach_distance_m > 0. or output_should_stop_mpc or cruise_should_stop or
+                   self.mpc.solution_status != 0 or curve.effective_mps is not None or traffic_mode is not False),
+      converge=True, follow_seconds=float(self.mpc.params[0, 4]), uncapped=ceiling.effective_mps is None,
+      slc_limited=ceiling.effective_mps is not None)
     output_a_target_e2e = max(manual_model, encouraged_model)
 
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
@@ -521,7 +524,7 @@ class LongitudinalPlanner:
       takeoff_frame = project_takeoff(
         sm, self.CP, now_ns=sample_now_ns, drive_id=takeoff_drive_id, stop_plan=self.force_stop_plan,
         acceleration_max=takeoff_max, mpc_accel=output_a_target_mpc, follow_seconds=float(self.mpc.params[0, 4]),
-        blocked=bool(experimental_speed_nudge is not True or reset_state or self.fcw or not self.allow_throttle or traffic_mode is not False or
+        blocked=bool(reset_state or self.fcw or not self.allow_throttle or traffic_mode is not False or
                      self.mpc.solution_status != 0))
       output_a_target, self.output_should_stop = self.lead_takeoff.step(
         True, takeoff_frame, output_a_target, self.output_should_stop)

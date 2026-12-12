@@ -34,7 +34,7 @@ class WriteResult:
 
 
 def commit_exact(params, *, key: str, max_bytes: int, raw: bytes, expected: bytes | None,
-                 authorized: Callable[[], bool], temp_prefix: str) -> WriteResult:
+                 authorized: Callable[[], bool], temp_prefix: str, disable_bool: str | None = None) -> WriteResult:
   """Stage outside the lock; recheck authority and source before replacement."""
   if not authorized():
     return WriteResult(False, False)
@@ -42,6 +42,7 @@ def commit_exact(params, *, key: str, max_bytes: int, raw: bytes, expected: byte
   if not readable or source != expected:
     return WriteResult(False, False)
   temporary = None
+  temporary_off = None
   lock_fd = None
   committed = False
   try:
@@ -52,12 +53,29 @@ def commit_exact(params, *, key: str, max_bytes: int, raw: bytes, expected: byte
       stage.write(raw)
       stage.flush()
       os.fsync(stage.fileno())
+    if disable_bool is not None:
+      with tempfile.NamedTemporaryFile(prefix=temp_prefix, dir=root, delete=False) as stage:
+        temporary_off = stage.name
+        stage.write(b"0")
+        stage.flush()
+        os.fsync(stage.fileno())
     lock_fd = os.open(root / ".lock", os.O_CREAT | os.O_RDONLY, 0o775)
     acquire_native_lock(lock_fd)
     if not authorized():
       return WriteResult(False, False)
     source, readable = read_saved(params, key, max_bytes)
-    if not readable or source != expected or not authorized():
+    if not readable or source != expected:
+      return WriteResult(False, False)
+    if disable_bool is not None:
+      other, other_readable = read_saved(params, disable_bool, max_bytes)
+      if not other_readable or other not in (None, b"0", b"1"):
+        return WriteResult(False, False)
+      if other == b"1" and temporary_off is not None:
+        if not authorized():
+          return WriteResult(False, False)
+        os.replace(temporary_off, params.get_param_path(disable_bool))
+        temporary_off = None
+    if not authorized():
       return WriteResult(False, False)
     os.replace(temporary, destination)
     temporary = None
@@ -74,8 +92,9 @@ def commit_exact(params, *, key: str, max_bytes: int, raw: bytes, expected: byte
   finally:
     if lock_fd is not None:
       os.close(lock_fd)
-    if temporary is not None:
-      try:
-        os.unlink(temporary)
-      except OSError:
-        pass
+    for staged in (temporary, temporary_off):
+      if staged is not None:
+        try:
+          os.unlink(staged)
+        except OSError:
+          pass

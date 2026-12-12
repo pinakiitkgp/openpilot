@@ -72,10 +72,11 @@ DESCRIPTIONS = {
   'ExperimentalEngage66Mph': ('With the upstream planner in Experimental mode, engaging sets 66 mph or the current speed if faster. ' +
                               'Off uses the saved initial cruise speed. ' +
                               'With Set Speed Assist on, engaging sets the current speed instead.'),
-  'ExperimentalSpeedNudge': ('Gently recovers toward set speed when Experimental mode hesitates on a clear road. ' +
-                            'Leads, stops, curve limits and driver overrides retain priority.'),
+  'ConvergeToSetSpeed': ('Helps Experimental mode return to set speed when there is room ahead. ' +
+                         'Lead spacing, stops, speed limits, curves and driver overrides still apply. ' +
+                         'Turning this on turns off Set Speed Assist.'),
   'SetSpeedAssist': ('In Experimental mode, pulls toward your set speed and following distance when the driving model holds back. ' +
-                     'The model still makes every slowdown. Turns off Accel Boost while on.'),
+                     'Turns off Accel Boost and Add Extra Boost while on.'),
   'FasterLeadTakeoff': ('Improves launches from a stop and responds sooner when a lead starts moving. ' +
                         'Selected acceleration profiles, stop detection and vehicle limits still apply.'),
   'LongitudinalPersonality': 'Selects the active driving personality (Aggressive, Standard, or Relaxed).',

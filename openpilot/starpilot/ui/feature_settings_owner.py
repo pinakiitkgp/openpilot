@@ -89,6 +89,7 @@ from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_c
 
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, SET_SPEED_ASSIST_KEY, ENGAGE_66_KEY,
                                     "DisengageOnAccelerator"))
+EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
 LONGITUDINAL_PERSONALITY_KEY = "LongitudinalPersonality"
 LONGITUDINAL_PERSONALITIES = (("0", "Aggressive"), ("1", "Standard"), ("2", "Relaxed"))
 _PERSONALITY_BY_RAW = dict(LONGITUDINAL_PERSONALITIES)
@@ -111,7 +112,7 @@ BOOL_DEFAULTS = {
   "CustomPersonalities": False, PLANNER_SELECTION_KEY: True,
   LEAD_APPROACH_KEY: False,
   LEAD_TAKEOFF_KEY: False,
-  NUDGE_KEY: True,
+  NUDGE_KEY: False,
   SET_SPEED_ASSIST_KEY: False,
   ENGAGE_66_KEY: True,
   "DisengageOnAccelerator": False,
@@ -609,9 +610,10 @@ class FeatureSettingsOwner:
       return False
     def authorized() -> bool:
       return self.authority("preferences")
+    disable = EXCLUSIVE_PREFERENCES.get(request.key) if request.value == "On" else None
     result = commit_exact(self.params, key=request.key, max_bytes=8,
                           raw=b"1" if request.value == "On" else b"0", expected=request.expected,
-                          authorized=authorized, temp_prefix=".global-preference-")
+                          authorized=authorized, temp_prefix=".global-preference-", disable_bool=disable)
     return result.committed and result.verified
 
   def _longitudinal_personality_row(self) -> FeatureRow:
@@ -1365,12 +1367,12 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(LEAD_TAKEOFF_KEY, "Faster Takeoffs", self.authority("preferences"),
                                 reason="Improves launches from a stop and responds sooner when a lead starts moving. " +
                                        "Selected acceleration profiles, stop detection and vehicle limits still apply."))
-      rows.append(self._bool_row(NUDGE_KEY, "Experimental Speed Nudge", self.authority("preferences"),
-                                reason="Gently recovers toward set speed when Experimental mode hesitates on a clear road. " +
-                                       "Leads, stops, curve limits and driver overrides retain priority."))
+      rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
+                                reason="Helps Experimental mode return to set speed when there is room ahead. " +
+                                       "Turning this on turns off Set Speed Assist."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
                                 reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
-                                       "model holds back. The model still makes every slowdown. Turns off Accel Boost while on."))
+                                       "model holds back. Turns off Accel Boost and Add Extra Boost while on."))
       rows.append(self._bool_row(ENGAGE_66_KEY, "Engage at 66 mph in Experimental", self.authority("preferences"),
                                 reason="With the upstream planner in Experimental mode, engaging sets 66 mph or the current " +
                                        "speed if faster. Off uses the saved initial cruise speed. " +

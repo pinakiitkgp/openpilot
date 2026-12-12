@@ -245,12 +245,19 @@ class TestController(unittest.TestCase):
     self.assertLessEqual(max(np.abs(np.diff(fades))), 0.05 + 1e-9)
 
   def test_a_bend_ahead_fades_the_lift(self):
-    for lat, fade in ((0.85, 1.), (1.3, 0.5), (1.8, 0.)):
+    for lat, fade in ((0.85, 1.), (1.3, 1.), (1.44, 1.), (1.625, 0.5), (1.68, 12/35), (1.8, 0.), (2.5, 0.)):
       with self.subTest(lat=lat):
         ctl = new_controller()
         run(ctl, SETTLE_FRAMES, build_sm(V_EGO, yaw_rate=bend_ahead(lat)))
         self.assertAlmostEqual(ctl.fade, fade, places=6)
         self.assertAlmostEqual(ctl.lift, fade * A_CRUISE, places=6)
+
+  def test_measured_bend_and_model_braking_still_limit_assist(self):
+    ctl = new_controller()
+    gentle = build_sm(V_EGO, yaw_rate=bend_ahead(1.4))
+    self.assertAlmostEqual(run(ctl, SETTLE_FRAMES, gentle, steer_lat_accel=-1.4), A_CRUISE)
+    self.assertEqual(run(ctl, 1, gentle, a_model=-.4), -.4)
+    self.assertEqual(run(ctl, SETTLE_FRAMES, gentle, steer_lat_accel=-1.9), 0.)
 
   def test_bend_beyond_stock_lookahead_keeps_the_lift(self):
     ctl = new_controller()
@@ -265,7 +272,7 @@ class TestController(unittest.TestCase):
         ctl = self.settled(a_cruise=a_cruise)
         lifts = [ctl.lift]
         for i in range(200):
-          lat = 1.45 if i % 2 else 1.15
+          lat = 1.71 if i % 2 else 1.54
           lifts.append(run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(lat)), a_cruise=a_cruise))
         self.assertLessEqual(max(np.abs(np.diff(lifts))), c.FADE_JERK * DT + 1e-9)
         self.assertTrue(0.25 * a_cruise - 1e-9 <= ctl.lift <= 0.75 * a_cruise + 1e-9)  # inside the flicker's fades

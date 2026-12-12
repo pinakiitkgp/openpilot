@@ -94,7 +94,7 @@ PROMPT_LAUNCH_SPEED_GAIN = [0.15, 0.35]  # m/s
 # at the set speed, where it pushes back toward its own pace; the gain ramps below both.
 GAIN_BP = [-0.3, -0.1]  # m/s^2
 # Fade the lift on sharper bends within the stock curve look-ahead.
-FADE_LAT_BP = [1.0, 1.6]  # m/s^2
+FADE_LAT_BP = [1.45, 1.8]  # m/s^2
 # Judge when the model starts slowing down from the first 5 s of its speed plan.
 MODEL_SLOWDOWN_HORIZON = 5.0  # s
 # Convert lead closing speed to an equivalent deceleration using a 10 s scale.

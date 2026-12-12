@@ -299,7 +299,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
   @over_cars('crv')
   def test_mild_bend_and_distant_closing_lead_leave_room_for_assist(self, cp):
     v_ego = 30. * CV.MPH_TO_MS
-    args = {'v_ego': v_ego, 'v_cruise': 45. * CV.MPH_TO_KPH, 'yaw_rate': 0.85 / v_ego}
+    args = {'v_ego': v_ego, 'v_cruise': 45. * CV.MPH_TO_KPH, 'yaw_rate': 1.4 / v_ego}
     with self.new(cp, True, init_v=v_ego) as run:
       for tick in range(100):
         far = run.step(tick, **args, lead=(75., -3.75))
@@ -411,8 +411,18 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
       self.assertTrue(run.planner.output_should_stop)
 
 
-if __name__ == "__main__":
-  unittest.main()
+class TestStockCurveSpeed(unittest.TestCase):
+  def test_curve_offset_clears_existing_lift(self):
+    assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+    sm, _ = make_frame(0, yaw_rate=1.4 / V_EGO)
+    args = {'a_mpc': .6, 'a_cruise_prev': .6, 'a_cruise': .6, 'v_target': 28., 'is_e2e': True, 'reset_state': False, 'should_stop': False}
+    for _ in range(60):
+      REAL_HOOK['upstream'](assist, None, sm, a_model=0., **args)
+    self.assertGreater(assist.lift, .5)
+    candidate, owned = REAL_HOOK['upstream'](assist, None, sm, a_model=-.025, curve_offset=-.025, **args)
+    self.assertTrue(owned)
+    self.assertEqual(candidate, -.025)
+    self.assertEqual(assist.lift, 0.)
 
 
 class TestRecovery(unittest.TestCase):
@@ -452,3 +462,7 @@ class TestRecovery(unittest.TestCase):
             prior = candidate
           if tick == 18:
             self.assertLessEqual(candidate - prior, .015 + EPS)
+
+
+if __name__ == "__main__":
+  unittest.main()

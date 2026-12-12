@@ -495,7 +495,7 @@ class TestRadarLift(unittest.TestCase):
   def test_opening_lift_obeys_curve_speed_and_headway_limits(self):
     for distance, relative_speed, lat_accel, floor, cruise, expected in (
         (40., 1., 0., .6, .6, 0.), (45., 1., 0., .6, .6, .15), (50., .75, 0., .6, .6, .15),
-        (50., 1., 0., .6, .6, .30), (50., 1., 1.625, .6, .6, .15), (50., 1., 1.8, .6, .6, 0.),
+        (50., 1., 0., .6, .6, .30), (50., 1., 1.65, .6, .6, .30), (50., 1., 1.725, .6, .6, .15), (50., 1., 1.8, .6, .6, 0.),
         (50., 1., 0., .08, .6, .08), (50., 1., 0., .6, .08, .08)):
       with self.subTest(distance=distance, relative_speed=relative_speed, lat_accel=lat_accel, floor=floor, cruise=cruise), patch(
           'openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
@@ -541,15 +541,19 @@ class TestRadarLift(unittest.TestCase):
 class TestStockCurveSpeed(unittest.TestCase):
   def test_curve_offset_clears_existing_lift(self):
     assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
-    sm, _ = make_frame(0, yaw_rate=1.4 / V_EGO)
-    args = {'a_mpc': .6, 'a_cruise_prev': .6, 'a_cruise': .6, 'v_target': 28., 'is_e2e': True, 'reset_state': False, 'should_stop': False}
-    for _ in range(60):
-      REAL_HOOK['upstream'](assist, None, sm, a_model=0., **args)
+    hook = functools.partial(REAL_HOOK['upstream'], assist, None, a_mpc=.6, a_cruise_prev=.6, a_cruise=.6,
+                             v_target=28., is_e2e=True, reset_state=False, should_stop=False, lead_gate=True, follow_seconds=1.45)
+    with patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+      for tick in range(60):
+        sm, clock.return_value = make_frame(tick, yaw_rate=1.64 / V_EGO, lead=(50., 1.2))
+        hook(sm, a_model=0.)
     self.assertGreater(assist.lift, .5)
-    candidate, owned = REAL_HOOK['upstream'](assist, None, sm, a_model=-.025, curve_offset=-.025, **args)
+    self.assertAlmostEqual(assist.opening_lift, .30)
+    candidate, owned = hook(sm, a_model=-.025, curve_offset=-.025)
     self.assertTrue(owned)
     self.assertEqual(candidate, -.025)
     self.assertEqual(assist.lift, 0.)
+    self.assertEqual(assist.opening_lift, 0.)
 
 
 class TestRecovery(unittest.TestCase):

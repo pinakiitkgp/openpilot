@@ -100,6 +100,7 @@ class LongitudinalPlanner:
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
     self.encouragement = Encouragement()
+    self.personality_boost_scale = 1.0
     # ---- end BOSCH-A HOOK ----
     self.fcw = False
     self.dt = dt
@@ -214,6 +215,9 @@ class LongitudinalPlanner:
       is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
       should_stop=output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop,
       lead_gate=self.boost_lead_gate, curve_offset=curve_offset)
+    if not self.set_speed_assist_active:
+      scale = self.personality_boost_scale if unboosted_e2e > 0. else min(self.personality_boost_scale, 1.0)
+      output_a_target_e2e = unboosted_e2e + scale * (output_a_target_e2e - unboosted_e2e)
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)
 
     lateral_accel = (v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD / (self.CP.steerRatio * self.CP.wheelbase)
@@ -221,9 +225,11 @@ class LongitudinalPlanner:
     extra_boost_model = self.encouragement.update(
       sm, self.CP, now_ns=now_ns, drive_id=drive_id, dt=self.dt, target_speed=v_cruise,
       model_accel=unboosted_e2e, mpc_accel=output_a_target_mpc, cruise_accel=self.a_cruise, lateral_accel=lateral_accel,
-      blocked=(not add_extra_boost or self.set_speed_assist_active or reset_state or self.fcw or not self.allow_throttle or
+      blocked=(not add_extra_boost or self.personality_boost_scale == 0. or self.set_speed_assist_active or
+               reset_state or self.fcw or not self.allow_throttle or
                output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or self.mpc.solution_status != 0 or curve_offset < 0.),
-      converge=True, follow_seconds=float(self.mpc.params[0, 4]), uncapped=ceiling.effective_mps is None,
+      scale=self.personality_boost_scale, converge=add_extra_boost, follow_seconds=float(self.mpc.params[0, 4]),
+      uncapped=ceiling.effective_mps is None,
       slc_limited=ceiling.effective_mps is not None)
     if add_extra_boost and not self.set_speed_assist_active:
       output_a_target_e2e = max(output_a_target_e2e, extra_boost_model)

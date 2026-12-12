@@ -32,8 +32,8 @@ def setup(tmp_path, request):
   return params, current, SettingsGateway(params, Mock(wraps=context), clock=lambda: 10.0)
 
 
-def page_row(gateway, label):
-  page = gateway.page("profiles", "session", b"generation")
+def page_row(gateway, label, name="profiles"):
+  page = gateway.page(name, "session", b"generation")
   index = next(index for index, row in enumerate(page["rows"]) if row["label"] == label)
   return page, index, page["rows"][index]
 
@@ -49,6 +49,32 @@ def test_galaxy_switches_between_extra_boost_and_set_speed_assist(tmp_path):
     assert gateway.confirm(intent["intent"], "session", b"generation")
     assert params.get_bool("SetSpeedAssist") is (label == "Set Speed Assist")
     assert params.get_bool("ConvergeToSetSpeed") is (label == "Add Extra Boost")
+
+
+def test_galaxy_boost_strength_uses_upstream_range_and_scaling_on_stock_planner(tmp_path):
+  from openpilot.starpilot.longitudinal.encouragement import BOOST_KEYS, BOOST_STRENGTH_KEYS, NudgePreferences
+
+  params = Params(str(tmp_path))
+  params.put_bool("UseStarPilotLongitudinalPlanner", False, block=True)
+  cp = CarInterface.get_non_essential_params(CAR.HONDA_CRV_5G)
+  cp.openpilotLongitudinalControl = True
+  context = SimpleNamespace(sample=lambda: AuthorityContext(True, cp, b"current-honda-cp"))
+  gateway = SettingsGateway(params, Mock(wraps=context), clock=lambda: 10.)
+
+  params.put(BOOST_KEYS["standard"], 150., block=True)
+  _, _, legacy = page_row(gateway, "End to End Boost Strength", "standard")
+  assert float(legacy["value"]) == 75.
+  params.remove(BOOST_KEYS["standard"])
+  for name, default in (("relaxed", 0), ("standard", 50), ("aggressive", 100)):
+    page, index, row = page_row(gateway, "End to End Boost Strength", name)
+    assert row["available"]
+    assert (float(row["value"]), row["minimum"], row["maximum"], row["step"], row["unit"]) == (default, 0, 200, 5, "%")
+    intent = gateway.preview(page["view"], index, 0, "session", b"generation", value="100")
+    assert gateway.confirm(intent["intent"], "session", b"generation")
+    assert params.get(BOOST_STRENGTH_KEYS[name]) == 100.
+  preferences = NudgePreferences(params)
+  assert not preferences.sample(1_000_000_000)
+  assert preferences.boost_scales == {"relaxed": 2., "standard": 1.5, "aggressive": 1., "traffic": 2.}
 
 
 def test_galaxy_get_select_apply_without_cp_or_profile_health(setup):

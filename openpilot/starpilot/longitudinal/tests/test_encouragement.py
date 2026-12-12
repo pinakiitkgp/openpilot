@@ -13,7 +13,7 @@ from opendbc.car.toyota.interface import CarInterface as ToyotaInterface
 from opendbc.car.toyota.values import CAR as TOYOTA
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling
-from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement, MAX_BOOST, SOURCES, NudgePreferences
+from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement, MAX_BOOST, SETTLE_SECONDS, SOURCES, NudgePreferences
 from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame, NOW
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import ACTIVE
 
@@ -21,13 +21,14 @@ from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import ACTIVE
 class PlannerOptions(TypedDict, total=False):
   curve_ceiling: CurveCeiling
   cruise_ceiling: CruiseCeiling
-  traffic_mode: bool
+  traffic_mode: bool | None
 
 
 def frame(tick):
   sm = Frame()
   now = NOW + tick * 50_000_000
   sm.logMonoTime = dict.fromkeys(sm, now - 5_000_000)
+  sm.freq_ok = dict.fromkeys(sm, True)
   sm['selfdriveState'].experimentalMode = True
   sm['modelV2'].action.desiredAcceleration = 0.
   sm['modelV2'].action.shouldStop = False
@@ -61,11 +62,11 @@ def test_minor_deficit_and_short_hesitation_do_not_trigger():
   owner = Encouragement()
   for tick in range(120):
     assert step(owner, tick, target_speed=20.8) == 0.
-  for tick in range(120, 170):
+  for tick in range(120, 140):
     assert step(owner, tick) == 0.
-  assert step(owner, 170, observed_accel=.4) == 0.
+  assert step(owner, 140, observed_accel=.7) == 0.
   assert owner.clear_seconds == owner.boost == 0.
-  for tick in range(171, 221):
+  for tick in range(141, 161):
     assert step(owner, tick) == 0.
 
 
@@ -102,7 +103,8 @@ def test_native_planner_normal_acceleration_is_unchanged(factory, car):
 def test_ramp_settling_bound_and_near_target_taper():
   owner = Encouragement()
   values = [step(owner, tick) for tick in range(250)]
-  assert values[:40] == [0.] * 40
+  settling_ticks = int(SETTLE_SECONDS / .05) - 1
+  assert values[:settling_ticks] == [0.] * settling_ticks
   assert values[-1] == pytest.approx(MAX_BOOST)
   assert all(0 <= b - a <= BOOST_RATE * .05 + 1e-9 for a, b in zip(values, values[1:], strict=False))
   assert step(owner, 250, target_speed=20.3) == pytest.approx(MAX_BOOST / 18.)
@@ -223,7 +225,7 @@ def test_native_planner_limits_and_immediate_withdrawal(case):
       if case == 'slc':
         options['cruise_ceiling'] = CruiseCeiling(19., ACTIVE)
       if case == 'turn':
-        sm['carState'].steeringAngleDeg = 5.
+        sm['carState'].steeringAngleDeg = 20.
       if case == 'force':
         sm['controlsState'].forceDecel = True
       if case == 'throttle':
@@ -237,7 +239,7 @@ def test_native_planner_limits_and_immediate_withdrawal(case):
       if case == 'stale':
         sm.logMonoTime['modelV2'] = now - 250_000_001
       if case == 'traffic':
-        options['traffic_mode'] = True
+        options['traffic_mode'] = None
     with patch.object(original.encouragement, 'update', side_effect=lambda *a, **kw: kw['model_accel']):
       original.update(sm, now_ns=now, **options)
     current.update(sm, now_ns=now, **options)
@@ -344,18 +346,18 @@ def test_native_planner_recovers_despite_recorded_acceleration_noise(factory, ca
                                                  (b'true', True, False), (None, False, False)])
 def test_extra_boost_preference_defaults_off_and_rejects_invalid_sources(raw, readable, enabled):
   values = {'ConvergeToSetSpeed': (raw, readable), 'SetSpeedAssist': (None, True)}
-  with patch('openpilot.starpilot.longitudinal.encouragement.read_saved', side_effect=lambda _, key, limit: values[key]) as read:
-    preferences = NudgePreferences(object())
+  with patch('openpilot.starpilot.longitudinal.encouragement.read_saved', side_effect=lambda _, key, limit: values.get(key, (None, True))) as read:
+    preferences = NudgePreferences(Mock(get_default_value=lambda _: 100.))
     assert preferences.sample(1_000_000_000) is enabled
     assert preferences.sample(1_500_000_000) is enabled
-    assert read.call_count == 2
+    assert read.call_count == 10
     values['ConvergeToSetSpeed'] = b'1', True
     values['SetSpeedAssist'] = b'1', True
     assert not preferences.sample(2_000_000_000)
-    assert read.call_count == 4
+    assert read.call_count == 20
     values['SetSpeedAssist'] = b'0', True
     assert preferences.sample(500_000_000)
-    assert read.call_count == 6
+    assert read.call_count == 30
 
 
 @pytest.mark.parametrize('factory,car', [(HondaInterface, HONDA.HONDA_CIVIC),

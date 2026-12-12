@@ -96,8 +96,10 @@ def main():
         output = slc.step(sm, now_ns, pending_actions, pending_cruise, drive_changed=drive_changed) if slc is not None else None
         ceiling = output.result.ceiling if output is not None else None
         status = output.message if output is not None else None
-        longitudinal_planner.update(sm, cruise_ceiling=ceiling, now_ns=now_ns, drive_id=drive_id,
-                                    add_extra_boost=extra_boost.sample(now_ns))
+        add_extra_boost = extra_boost.sample(now_ns)
+        personality = str(sm['selfdriveState'].personality)
+        longitudinal_planner.personality_boost_scale = extra_boost.boost_scales.get(personality, 1.0)
+        longitudinal_planner.update(sm, cruise_ceiling=ceiling, now_ns=now_ns, drive_id=drive_id, add_extra_boost=add_extra_boost)
         if conditional is not None and clocks is not None:
           _, boot_ns, skew_ns = clocks
           proposal, snapshot = conditional.sample(

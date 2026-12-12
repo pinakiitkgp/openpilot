@@ -6,12 +6,15 @@ from dataclasses import replace
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
+from openpilot.cereal import log
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
+from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
+from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import Encouragement
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
@@ -52,6 +55,7 @@ from openpilot.starpilot.longitudinal.honda_bosch_a_long import _model_lead0
 from openpilot.starpilot.longitudinal.bosch_a_stop_gap import BoschAStopGap
 from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
+from openpilot.starpilot.conditional_mode.ui_action import fresh_service
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -138,6 +142,10 @@ class LongitudinalPlanner:
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
     self.encouragement = Encouragement()
+    self.personality_accel_boost = PersonalityAccelBoost(dt)
+    self.personality_boost_scale = 1.0
+    self.curve_speed = CurveSpeed(dt)
+    self.gentle_curve_slowdown = True
     self.plan_drive_id = 0
     self.planner_cruise_speed, self.planner_cruise_speed_valid = 0.0, False  # final v_cruise of the last update()
     self.throttle_gate = ModelThrottleGate()
@@ -464,19 +472,52 @@ class LongitudinalPlanner:
       should_stop=(output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or
                    self.force_stop_plan.should_stop or self.force_stop_plan.forcing),
       lead_gate=self.boost_lead_gate, curve_offset=0.0)  # this planner has no Curve Speed offset in its e2e target
-    self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(manual_model - unboosted_e2e)
+    cs = sm['carState']
+    e2e_active = sm['selfdriveState'].experimentalMode
+    roll = sm['vehicleParameters'].roll
+    stopping = output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop
+    curve_offset = 0.0
+    if (self.gentle_curve_slowdown and e2e_active and profile_eligible and not reset_state and not self.set_speed_assist_active and
+        curve.effective_mps is None and not sm['controlsState'].forceDecel and not self.force_stop_plan.forcing and
+        not self.force_stop_plan.should_stop and not stopping and cs.canValid and not cs.canTimeout and
+        not cs.gasPressed and not cs.brakePressed and math.isfinite(roll) and
+        all(fresh_service(sm, service, drive_id, sample_now_ns) for service in ('modelV2', 'vehicleParameters'))):
+      curve_offset = self.curve_speed.update(sm['modelV2'], roll)
+    else:
+      self.curve_speed.reset()
+
+    boost_blocked = (
+      self.set_speed_assist_active or not e2e_active or not profile_eligible or reset_state or self.fcw or not self.allow_throttle or
+      self.force_stop_plan.forcing or stopping or self.mpc.solution_status != 0 or curve.effective_mps is not None or
+      curve_offset < 0. or traffic_mode is None or sm['controlsState'].forceDecel or not cs.canValid or cs.canTimeout or
+      cs.gasPressed or cs.brakePressed or not all(getattr(sm, health, {}).get(service, False)
+        for health in ('alive', 'valid', 'freq_ok') for service in ('modelV2', 'carState', 'radarState'))
+    )
+    converge = experimental_speed_nudge is True
+    convergence_blocked = converge and (self.force_stop_plan.should_stop or self.force_stop_plan.approach_distance_m > 0. or
+      (coast_plan is not None and (coast_plan.force_decel or coast_plan.pulse_coasting or coast_plan.brake_floor is not None)))
     encouraged_model = self.encouragement.update(
       sm, self.CP, now_ns=sample_now_ns, drive_id=drive_id, dt=self.dt, target_speed=v_cruise,
       model_accel=unboosted_e2e, mpc_accel=output_a_target_mpc, cruise_accel=self.a_cruise,
       lateral_accel=(v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD / (self.CP.steerRatio * self.CP.wheelbase)
                      if self.CP.steerRatio > 0 and self.CP.wheelbase > 0 else math.inf),
-      blocked=bool(experimental_speed_nudge is not True or self.set_speed_assist_active or reset_state or self.fcw or
-                   not self.allow_throttle or self.force_stop_plan.forcing or self.force_stop_plan.should_stop or
-                   self.force_stop_plan.approach_distance_m > 0. or output_should_stop_mpc or cruise_should_stop or
-                   self.mpc.solution_status != 0 or curve.effective_mps is not None or traffic_mode is not False),
-      converge=True, follow_seconds=float(self.mpc.params[0, 4]), uncapped=ceiling.effective_mps is None,
-      slc_limited=ceiling.effective_mps is not None)
-    output_a_target_e2e = max(manual_model, encouraged_model)
+      blocked=bool(boost_blocked or convergence_blocked or
+                   not (converge or traffic_mode is True) or self.personality_boost_scale == 0.0),
+      scale=self.personality_boost_scale, converge=converge, follow_seconds=float(self.mpc.params[0, 4]) if converge else None,
+      uncapped=ceiling.effective_mps is None and navigation_target is None,
+      slc_limited=ceiling.effective_mps is not None and navigation_target is None)
+    scale = self.personality_boost_scale if unboosted_e2e > 0. else min(self.personality_boost_scale, 1.0)
+    if (boost_blocked or sm['selfdriveState'].personality == log.LongitudinalPersonality.relaxed or
+        traffic_mode is True or self.personality_boost_scale == 0.0):
+      self.personality_accel_boost.reset()
+    else:
+      boosted_model = self.personality_accel_boost.update(sm, unboosted_e2e, 0.0)
+      personality_model = unboosted_e2e + scale * (boosted_model - unboosted_e2e)
+      encouraged_model = max(personality_model, encouraged_model)
+    if not self.set_speed_assist_active:
+      manual_model = unboosted_e2e + scale * (manual_model - unboosted_e2e)
+    self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(manual_model - unboosted_e2e)
+    output_a_target_e2e = unboosted_e2e + curve_offset if curve_offset < 0. else max(manual_model, encouraged_model)
 
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]

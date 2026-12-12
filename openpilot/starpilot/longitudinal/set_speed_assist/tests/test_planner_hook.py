@@ -269,6 +269,22 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
   kind = 'upstream'
 
   @over_cars('crv')
+  def test_stock_accel_boost_scales_only_the_added_acceleration(self, cp):
+    self.enterContext(patch.object(upstream_planner, 'set_speed_assist_candidate', REAL_HOOK['upstream']))
+    published = []
+    for scale in (0., .5, 1., 2.):
+      planner = upstream_planner.LongitudinalPlanner(cp, init_v=V_EGO)
+      planner.set_speed_assist = SetSpeedAssistController(params=FakeParams())
+      planner.personality_boost_scale = scale
+      for tick in range(100):
+        sm, now = make_frame(tick, a_desired=.1)
+        planner.update(sm, now_ns=now, drive_id=1)
+      published.append(planner.accel_boost_added)
+    self.assertGreater(published[2], 0.)
+    for scale, boost in zip((0., .5, 1., 2.), published, strict=True):
+      self.assertAlmostEqual(boost, scale * published[2])
+
+  @over_cars('crv')
   def test_extra_boost_runs_in_stock_planner_and_yields_to_assist_and_stops(self, cp):
     self.enterContext(patch.object(upstream_planner, 'set_speed_assist_candidate', REAL_HOOK['upstream']))
     planner = upstream_planner.LongitudinalPlanner(cp, init_v=V_EGO)

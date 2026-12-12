@@ -3,23 +3,25 @@
 import math
 
 from opendbc.car.gm.values import NO_ACC_BOLT_CAR, is_bolt_pedal_profile
+from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "ConvergeToSetSpeed"
 # Set Speed Assist (set_speed_assist.controller.PARAM): mutually exclusive with this; while it is on, this is off.
 SET_SPEED_ASSIST_KEY = "SetSpeedAssist"
+BOOST_KEYS = {name: name.title() + "PersonalityBoost" for name in ("relaxed", "standard", "aggressive", "traffic")}
+MAX_BOOST_PERCENT = 200.0
+BOOST_DEFAULT_PERCENT = {"relaxed": 0.0, "standard": 50.0, "aggressive": 100.0}
+BOOST_STRENGTH_KEYS = {name: BOOST_KEYS[name] + "Strength" for name in BOOST_DEFAULT_PERCENT}
+
 SOURCES = ('carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState', 'modelV2')
 MAX_SOURCE_AGE_NS = 250_000_000
 MAX_BOOST = .6
-BOOST_RATE = .1
-SETTLE_SECONDS = 3.
-CONVERGENCE_BOOST_RATE = .25
-CONVERGENCE_SETTLE_SECONDS = 1.5
+BOOST_RATE = .25
+SETTLE_SECONDS = 1.5
 MIN_HESITATION_GAP = 1.
-HESITATION_ACCEL = .15
-RECOVERY_ACCEL = .3
-CONVERGENCE_HESITATION_ACCEL = .3
-CONVERGENCE_RECOVERY_ACCEL = .6
+HESITATION_ACCEL = .3
+RECOVERY_ACCEL = .6
 HESITATION_FILTER_SECONDS = .5
 MIN_BRIEF_COAST_ACCEL = -.02
 MAX_BRIEF_COAST_SECONDS = .5
@@ -108,7 +110,7 @@ class Encouragement:
     self.coast_seconds = 0.
 
   def update(self, sm, cp, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
-             lateral_accel, blocked, converge=False, follow_seconds=None, uncapped=False, slc_limited=False):
+             lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False):
     eligible = False
     model_ns = 0
     steady_road = False
@@ -147,9 +149,7 @@ class Encouragement:
                   not any(radar.radarErrors.to_dict().values()) and
                   all(math.isfinite(x) for x in (dt, target_speed, model_accel, mpc_accel, cruise_accel, lateral_accel, car.vEgo, car.aEgo)) and
                   0 < dt <= .1 and car.vEgo >= 4.5 and target_speed - car.vEgo > .2 and
-                  (abs(lateral_accel) < .5 or
-                   (converge and abs(lateral_accel) < CONVERGENCE_MAX_LATERAL_ACCEL and
-                    steady_road_forecast(model, car.vEgo, CONVERGENCE_MAX_LATERAL_ACCEL))) and
+                  abs(lateral_accel) < (CONVERGENCE_MAX_LATERAL_ACCEL if converge else .5) and
                   min(mpc_accel, cruise_accel) > max(0., model_accel))
       speed_gap = target_speed - car.vEgo
       deeper_slc_coast = (slc_limited and not leads and speed_gap >= LARGE_STEADY_SPEED_GAP and
@@ -206,34 +206,31 @@ class Encouragement:
                                   (FAST_RECOVERY_FULL_GAP - FAST_RECOVERY_MIN_GAP))) if recovery_road else 0.)
     extra_accel = FAST_RECOVERY_EXTRA_ACCEL * recovery_scale
     boost_limit = MAX_BOOST + extra_accel
-    recovery_accel = CONVERGENCE_RECOVERY_ACCEL if converge else RECOVERY_ACCEL
-    hesitation_accel = CONVERGENCE_HESITATION_ACCEL if converge else HESITATION_ACCEL
-    hesitation_limit = recovery_accel + extra_accel if recovery_road else hesitation_accel
+    hesitation_limit = RECOVERY_ACCEL + extra_accel if recovery_road else HESITATION_ACCEL
     if self.boost == 0. and (speed_gap < hesitation_gap or
-                            car.aEgo >= recovery_accel + extra_accel or self.hesitation_accel > hesitation_limit):
+                            car.aEgo >= RECOVERY_ACCEL + extra_accel or self.hesitation_accel > hesitation_limit):
       self.clear_seconds = 0.
       return model_accel
     self.clear_seconds += dt
-    settle = CONVERGENCE_SETTLE_SECONDS if converge else SETTLE_SECONDS
-    if (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP:
-      settle = LARGE_STEADY_SETTLE_SECONDS
-    if (self.clear_seconds > settle and car.aEgo < recovery_accel + extra_accel and
+    settle = LARGE_STEADY_SETTLE_SECONDS if (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP else SETTLE_SECONDS
+    if (self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel and
         (not steady_road or speed_gap >= MIN_STEADY_HESITATION_GAP)):
-      boost_rate = CONVERGENCE_BOOST_RATE if converge else BOOST_RATE
-      self.boost += (boost_rate + FAST_RECOVERY_EXTRA_RATE * recovery_scale) * dt
+      self.boost += (BOOST_RATE + FAST_RECOVERY_EXTRA_RATE * recovery_scale) * dt
     self.boost = min(self.boost, boost_limit)
     taper_range = STEADY_TAPER_RANGE if steady_road else 1.8
     gap_scale = min(1., max(0., (speed_gap - .2) / taper_range))
     turn_scale = min(1., (CONVERGENCE_MAX_LATERAL_ACCEL - abs(lateral_accel)) / .25) if converge else 1.
-    # Preserve the stronger model request and leave the final MPC and cruise limits in charge.
-    boost = model_accel + self.boost * gap_scale * turn_scale if model_accel < 0. else self.boost * gap_scale * turn_scale
-    return min(max(model_accel, boost), mpc_accel, cruise_accel)
+    bonus = max(0.0, self.boost * gap_scale * turn_scale - max(0., model_accel))
+    return min(model_accel + scale * bonus, mpc_accel, cruise_accel)
 
 
 class NudgePreferences:
   def __init__(self, params):
     self.params = params
     self.enabled = False
+    self.gentle_curve_slowdown = True
+    self.boost_scales = dict.fromkeys(BOOST_KEYS, 1.0)
+    self.boost_strengths: dict[str, float | None] = {}
     self.next_ns = 0
     self.last_ns = 0
 
@@ -246,7 +243,34 @@ class NudgePreferences:
       try:
         raw, readable = read_saved(self.params, KEY, 16)
         assist, assist_readable = read_saved(self.params, SET_SPEED_ASSIST_KEY, 8)
-        self.enabled = readable and raw == b'1' and assist_readable and assist in (None, b'0')
+        self.enabled = readable and raw == b'1' and not (assist_readable and assist == b'1')
       except (OSError, RuntimeError, TypeError, ValueError):
         self.enabled = False
+      try:
+        raw, readable = read_saved(self.params, GENTLE_KEY, 8)
+        self.gentle_curve_slowdown = readable and raw in (None, b'1')
+      except (OSError, RuntimeError, TypeError, ValueError):
+        self.gentle_curve_slowdown = False
+      for name, key in BOOST_KEYS.items():
+        try:
+          raw, readable = read_saved(self.params, key, 16)
+          percent = float(self.params.get_default_value(key) if raw is None else raw)
+          self.boost_scales[name] = percent / 100.0 if readable and 0.0 <= percent <= MAX_BOOST_PERCENT else 0.0
+        except (OSError, RuntimeError, TypeError, ValueError):
+          self.boost_scales[name] = 0.0
+      for name, key in BOOST_STRENGTH_KEYS.items():
+        try:
+          raw, readable = read_saved(self.params, key, 16)
+          if readable and raw is None:
+            self.boost_strengths[name] = None
+            continue
+          percent = float(raw) if readable and raw is not None else -1.0
+          if not 0.0 <= percent <= MAX_BOOST_PERCENT:
+            raise ValueError("Invalid saved Boost Strength")
+          self.boost_strengths[name] = percent / 100.0
+          baseline = BOOST_DEFAULT_PERCENT[name]
+          extra_scale = 1.0 + (percent - baseline) / 100.0
+          self.boost_scales[name] = min(MAX_BOOST_PERCENT / 100.0, extra_scale)
+        except (OSError, RuntimeError, TypeError, ValueError):
+          self.boost_strengths[name] = self.boost_scales[name] = 0.0
     return self.enabled

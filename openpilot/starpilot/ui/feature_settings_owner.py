@@ -22,7 +22,7 @@ from openpilot.starpilot.longitudinal.accel_profile import A_CRUISE_MAX_VALS_TRA
 from openpilot.starpilot.longitudinal.profile_runtime import TRAFFIC_CRUISE_BRAKE_MAGNITUDE
 from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_APPROACH_KEY
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as LEAD_TAKEOFF_KEY
-from openpilot.starpilot.longitudinal.encouragement import KEY as NUDGE_KEY
+from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT, BOOST_KEYS, BOOST_STRENGTH_KEYS, KEY as NUDGE_KEY, MAX_BOOST_PERCENT
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
 from openpilot.selfdrive.car.cruise import ENGAGE_66_KEY
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
@@ -126,6 +126,7 @@ FLOAT_SPECS = {
   "LaneCenterOffset": (-0.3, 0.3, 0.01, "m"),
   "LaneCenteringE2EAuthority": (0.0, 1.0, 0.05, "fraction"),
   "LaneCenteringStrength": (0.5, STRENGTH_MAX, 0.015, "fraction"),
+  **dict.fromkeys((*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]), (0.0, MAX_BOOST_PERCENT, 5.0, "%")),
   **{f"{name}{suffix}": (0.5, 3.0, 0.05, "s")
      for name in ("Aggressive", "Standard", "Relaxed") for suffix in ("Follow", "FollowHigh")},
   **{f"{name}{suffix}": (25.0, 200.0, 5.0, "%")
@@ -1369,6 +1370,7 @@ class FeatureSettingsOwner:
                                        "Selected acceleration profiles, stop detection and vehicle limits still apply."))
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
                                 reason="Helps Experimental mode return to set speed when there is room ahead. " +
+                                       "Choose Boost Strength in your driving personality. " +
                                        "Turning this on turns off Set Speed Assist."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
                                 reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
@@ -1426,6 +1428,7 @@ class FeatureSettingsOwner:
                                       "Saved document unreadable or too large"))
     elif page == FeaturePage.TRAFFIC:
       title = "Traffic Profile"
+      rows.append(self._number_row(BOOST_KEYS["traffic"], "End to End Boost Strength", configurable and system_long))
       rows.extend(self.traffic_profiles.rows(configurable, system_long, repair_allowed=parked))
       for category in PRESETS:
         rows.append(FeatureRow("", category.title(), ""))
@@ -1434,6 +1437,13 @@ class FeatureSettingsOwner:
     elif page in PROFILE_NAMES:
       allowed = configurable and system_long
       name = page.title()
+      boost = self._number_row(BOOST_STRENGTH_KEYS[page], "End to End Boost Strength", allowed)
+      if boost.source is None:
+        legacy = self._finite(self._raw(BOOST_KEYS[page]))
+        if legacy is not None:
+          percent = legacy * BOOST_DEFAULT_PERCENT[page] / 100.0 if 0.0 <= legacy <= MAX_BOOST_PERCENT else 0.0
+          boost = replace(boost, value=str(round(percent, 3)))
+      rows.append(boost)
       health = read_profile_health(self.params)
       for suffix, label in (
         ("Follow", "Low-speed follow"), ("FollowHigh", "High-speed follow"),

@@ -10,7 +10,7 @@ from openpilot.starpilot.ui.calibration_reset import calibration_reset
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.onroad.cabin_camera_dialog import CabinCameraDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.selfdrive.ui.layouts.onboarding import TrainingGuide
+from openpilot.selfdrive.ui.layouts.training_guide import TrainingGuide
 from openpilot.selfdrive.ui.widgets.pairing_dialog import PairingDialog
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import multilang, tr, tr_noop
@@ -26,9 +26,14 @@ DESCRIPTIONS = {
   'pair_device': tr_noop("Pair your device with comma connect (connect.comma.ai) and claim your comma prime offer."),
   'cabin_camera': tr_noop("Preview the cabin camera to ensure that driver monitoring has good visibility. (vehicle must be off)"),
   'reset_driver_monitoring': tr_noop("Clears the saved driver monitoring wheel-side calibration."),
+  'reset_calibration_action': tr_noop("Clears the saved camera and steering calibration. openpilot recalibrates on the next drive."),
   'reset_calibration': tr_noop("openpilot requires the device to be mounted within 4° left or right and within 5° up or 9° down."),
   'review_guide': tr_noop("Review the rules, features, and limitations of openpilot"),
 }
+
+
+def reset_calibration_description() -> str:
+  return tr(DESCRIPTIONS['reset_calibration_action']) + " " + tr(DESCRIPTIONS['reset_calibration'])
 
 
 class DeviceLayout(Widget):
@@ -50,7 +55,7 @@ class DeviceLayout(Widget):
                                         callback=lambda: gui_app.push_widget(PairingDialog()))
     self._pair_device_btn.set_visible(lambda: not ui_state.prime_state.is_paired())
 
-    self._reset_calib_btn = button_item(lambda: tr("Reset Calibration"), lambda: tr("RESET"), lambda: tr(DESCRIPTIONS['reset_calibration']),
+    self._reset_calib_btn = button_item(lambda: tr("Reset Calibration"), lambda: tr("RESET"), reset_calibration_description,
                                         callback=self._reset_calibration_prompt)
     self._reset_calib_btn.set_description_opened_callback(self._update_calib_description)
     self._reset_calib_btn.set_enabled(lambda: not ui_state.engaged and not calibration_reset.pending
@@ -133,7 +138,7 @@ class DeviceLayout(Widget):
                                       callback=reset_driver_monitoring))
 
   def _update_calib_description(self):
-    desc = tr(DESCRIPTIONS['reset_calibration'])
+    desc = reset_calibration_description()
 
     calib_bytes = get_cache(self._params, "CalibrationParams")
     if calib_bytes:

@@ -1,5 +1,6 @@
 from opendbc.car.structs import car
-from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, BOSCH_ANGLE_MASK, temporary_restriction, \
+from opendbc.car.honda.angle_profiles import angle_param_mask
+from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, temporary_restriction, \
   ALT_RADAR_STOCK, CLASSIC_BOSCH
 from openpilot.starpilot.car.honda.stock_intent import HondaStockCardIntent
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
@@ -50,7 +51,10 @@ def policy_for(CP) -> AolVehiclePolicy:
     return AolVehiclePolicy(intent_supported=True, settings_supported=True, runtime_supported=True,
                             normal_runtime_supported=True, ordinary_axis_ack_required=qualified_stock(CP, marked_only=True), explicit_latch=True,
                             alternative_experience_addition=32,
-                            safety_param_addition=safety_addition)
+                            safety_param_addition=safety_addition,
+                            # Classic Bosch with openpilot longitudinal: LKAS mapped to the toggle arms the
+                            # latch even with the master setting off (10th-gen Accord, route 0000007c).
+                            lkas_arm_when_off=bool(CP.carFingerprint in CLASSIC_BOSCH and CP.openpilotLongitudinalControl))
   qualified = qualified_honda(CP)
   return AolVehiclePolicy(
     intent_supported=qualified, settings_supported=qualified,
@@ -61,13 +65,14 @@ def policy_for(CP) -> AolVehiclePolicy:
 
 
 def native_profile_supported(model: int, param: int) -> bool:
-  # a Bosch angle car adds the angle bit and its profile (bits 15:13) to the word, as Nidec adds the angle bit; panda
+  # a Bosch angle car adds the angle bit and its profile (bits 15:13, and bit 8 with the angle bit: angle_param_mask) to
+  # the word, as Nidec adds the angle bit; panda
   # (honda.h) masks both, and opendbc's stock_aol qualifies the masked word, so the native receipt must too (11-24: every
   # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue). A Nidec angle-profile
   # car carries its profile in bits 15:13 too (12-01: the Fit, 4 | 4096 | 7 << 13 = 61444): masking only the angle bit
   # refused pandad's receipt, AOL went critical and selfdrived raised controlsMismatch (Biscuit-Labs#149).
-  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and (param & ~BOSCH_ANGLE_MASK) in BOSCH_WORDS | {34, 35, 163}) or
-          (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~BOSCH_ANGLE_MASK) in NIDEC_WORDS))
+  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163}) or
+          (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~angle_param_mask(param)) in NIDEC_WORDS))
 
 
 def native_accepts_cp(CP, model: int, param: int) -> bool:
@@ -126,7 +131,7 @@ def aol_safety_config(CP):
 
 
 def physical_cancel_lateral_allowed(cp, cs, intent, native, *, settings, previous,
-                                    source_ns, now_ns, axis_session_id) -> bool:
+                                    source_ns, now_ns, axis_session_id, cancel_samples=()) -> bool:
   """CANCEL ends only longitudinal on a stock-AOL Honda; an armed latch keeps its granted LAT axis.
 
   A CANCEL mapped to an AOL action is applied by the intent owner first, so a toggled-off latch is not armed here.
@@ -144,7 +149,10 @@ def physical_cancel_lateral_allowed(cp, cs, intent, native, *, settings, previou
       intent.validUntilMonoTime - intent.observedMonoTime <= SAFETY_MAX_AGE_NS and
       cs.canValid and not cs.canTimeout and cs.cruiseState.available and not cs.steerFaultTemporary and
       not cs.steerFaultPermanent and not cs.accFaulted and not cs.doorOpen and
-      any(event.type == ButtonType.cancel for event in cs.buttonEvents) and
+      (any(event.type == ButtonType.cancel for event in cs.buttonEvents) or
+       any(sample.valid and 0 < sample.logMonoTime <= source_ns and now_ns - sample.logMonoTime <= AXIS_MAX_AGE_NS and
+           sample.carState.canValid and not sample.carState.canTimeout and
+           any(event.type == ButtonType.cancel for event in sample.carState.buttonEvents) for sample in cancel_samples)) and
       native is not None and native.compatible and int(native.protocolVersion) == 1 and
       axis_session_id and native.axisSessionId == axis_session_id and native.requestedLateral and native.lateralAllowed and
       native_accepts_cp(cp, native.safetyModel, native.safetyParam) and native.pandaInventory and

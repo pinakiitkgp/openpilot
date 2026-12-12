@@ -8,11 +8,10 @@ from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.bcan_blinker import TapHold
-from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
-from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
+from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, OverrideLockoutHold, SteeringPressedHysteresis, \
   angle_mode_threshold, modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
@@ -22,6 +21,7 @@ from opendbc.car.dashboard_speed_limit import Tracker as LimitTracker, honda_sig
 from opendbc.can.dbc import DBC as CANDBC
 
 TransmissionType = structs.CarParams.TransmissionType
+SteerControlType = structs.CarParams.SteerControlType
 ButtonType = structs.CarState.ButtonEvent.Type
 
 BUTTONS_DICT = {CruiseButtons.RES_ACCEL: ButtonType.accelCruise, CruiseButtons.DECEL_SET: ButtonType.decelCruise,
@@ -38,8 +38,11 @@ class CarState(CarStateBase):
     self.v_ego_prev = 0.0
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.eps_cal_status = EpsCalStatus(CP)
-    # angle mode on a switch-capable EPS; a profile car (angle_profiles.py) is linear from the start
-    self.linear_angle = LinearAngle(self.eps_cal_status.angle, required=angle_profile(CP) is not None)
+    # angle mode: rack-linear from the start (0x6A2); a gateway car (meps/stock_status.py) has no 0x6A2: its linear angle
+    # is the firmware map inverted from 0x14A
+    self.linear_angle = LinearAngle(self.eps_cal_status.angle,
+                                    from_14a=self.eps_cal_status.stock and not self.eps_cal_status.carry,
+                                    from_carry=self.eps_cal_status.carry)
     self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:
@@ -60,6 +63,7 @@ class CarState(CarStateBase):
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
     self.modified_eps = modified_eps(CP)
     self.steering_pressed_hysteresis = SteeringPressedHysteresis()
+    self.override_lockout_hold = OverrideLockoutHold()
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
     self.brake_switch_prev = False
@@ -178,7 +182,10 @@ class CarState(CarStateBase):
       ret.steerFaultPermanent = False
       ret.steerFaultTemporary = False
 
-    if self.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW:
+    if self.CP.flags & HondaFlags.EPS_FW_UNREAD:
+      ret.steerFaultPermanent = True
+
+    if self.CP.steerControlType == SteerControlType.angle and self.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW:
       # the angle-loop EPS's angle is a valid absolute angle only while all three sensor status bits read 1; outside
       # that the EPS would servo from a false angle, so do not steer
       sensors = cp.vl["STEERING_SENSORS"]
@@ -267,9 +274,17 @@ class CarState(CarStateBase):
       press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
       press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
       ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
+      # do not re-arm the angle loop inside a hard press (the EPS's NO_TORQUE_ALERT_2 latch)
+      if self.override_lockout_hold.update(steer_status, ret.steeringPressed):
+        ret.steerFaultTemporary = True
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
+    # gateway car: the EPS's own angle-loop faults show in no stock frame, so watch the wheel follow the target
+    if self.eps_cal_status.stock and self.eps_cal_status.update_tracking(
+        ret.steeringAngleDeg, self.linear_angle.steer_ok, ret.steeringPressed,
+        cp.vl["STEER_MOTOR_TORQUE"]["MOTOR_TORQUE"], ret.steeringRateDeg):
+      ret.steerFaultTemporary = True
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:
       ret.yawRate = -self.yaw_rate.update(cp.vl["KINEMATICS"]["YAW_RATE"], ret.standstill) * CV.DEG_TO_RAD
@@ -377,7 +392,8 @@ class CarState(CarStateBase):
     pt_messages = [("CAMERA_MESSAGES", math.nan)] if has_tsr and on_pt else []
     if CP.flags & HondaFlags.GAS_INTERCEPTOR:
       pt_messages.append(("GAS_SENSOR", 50))
-    if EpsCalStatus(CP).enabled:
+    eps_cal_status = EpsCalStatus(CP)
+    if eps_cal_status.enabled and not eps_cal_status.stock:   # a gateway car never sees them
       pt_messages.append((EPS_CAL_STATUS_MSG, math.nan))   # optional: only switch-capable EPS builds send it
       pt_messages.append((EPS_LINEAR_ANGLE_MSG, math.nan))  # optional: only linear-angle builds (0x0C on) send it
     parsers = {

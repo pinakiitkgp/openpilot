@@ -30,7 +30,8 @@ def main():
     CP = planner_cp(CP)
 
   ldw = LaneDepartureWarning()
-  longitudinal_planner = LongitudinalPlanner(CP)
+  from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
+  longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP))
   conditional = ConditionalPlannerHost(params) if feature_enabled(params, CP, 'conditional', os.environ) else None
   native_inputs = ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState']
   optional = ['deviceState', 'longitudinalPlan', 'starpilotRadarState', 'starpilotNavigation'] if conditional is not None else []

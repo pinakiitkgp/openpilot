@@ -112,19 +112,14 @@ class CompactVisualsSlcTests(unittest.TestCase):
         def controls():
           return [item.label for item in page.items if item.label in appearance_compact.SLC_VISUAL_LABELS.values()]
 
-        automatic = list(appearance_compact.SLC_VISUAL_LABELS.values())
-        self.assertEqual(automatic, ["show speed limits", "automatic adoption", "confirm lower limits", "confirm higher limits"])
-        self.assertEqual(controls(), automatic)
+        self.assertEqual(controls(), ["show speed limits", "confirm limits"])
         next(item for item in page.items if item.label == "show speed limits").click()
         self.assertTrue(params.get_bool("ShowSpeedLimits"))
         self.assertFalse(params.get_bool("SpeedLimitController"))
-        next(item for item in page.items if item.label == "automatic adoption").click()
-        # Confirming every limit hides the per-direction prompts.
-        self.assertEqual(controls(), ["show speed limits", "automatic adoption"])
-        self.assertTrue(params.get_bool("SLCConfirmation"))
-        next(item for item in page.items if item.label == "automatic adoption").click()
-        self.assertEqual(controls(), automatic)
-        self.assertFalse(params.get_bool("SLCConfirmation"))
+        for mode in (1, 3, 4, 0):
+          next(item for item in page.items if item.label == "confirm limits").click()
+          self.assertEqual(params.get("SLCConfirmation"), mode)
+        self.assertEqual(controls(), ["show speed limits", "confirm limits"])
 
 
 if __name__ == "__main__":

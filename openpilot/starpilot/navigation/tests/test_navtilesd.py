@@ -453,3 +453,21 @@ def test_near_tiles_saved_before_layers_and_sidewalks_are_fetched_again_once_and
   d.near_key = None
   run(d, env)
   assert len(d.fetcher.session.urls) == fetched, "current tiles are not fetched again"
+def test_environment_passes_the_google_key_only_while_google_is_chosen():
+  from types import SimpleNamespace
+  from unittest.mock import patch
+  from openpilot.starpilot.navigation import navtilesd
+  class SubMaster:
+    valid = {"deviceState": False, "starpilotNavigation": False}
+    logMonoTime = {"deviceState": 0}
+
+    def __getitem__(self, name):
+      return None
+  sm = SubMaster()
+  settings = {"token": "pk.test", "mapProvider": "google", "googleKey": "AIzaSyFixtureKey_0123456789abcdef"}
+  owner = SimpleNamespace(read=lambda: dict(settings))
+  with patch("openpilot.starpilot.navigation.runtime.location", return_value=None):
+    assert navtilesd._environment(sm, owner, True, 0).google_key == settings["googleKey"]
+    settings["mapProvider"] = "mapbox"
+    env = navtilesd._environment(sm, owner, True, 0)
+  assert env.google_key == "" and env.token == "pk.test"

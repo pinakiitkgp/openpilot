@@ -151,7 +151,7 @@ msgstr "Alterar esta configuração reiniciará o openpilot se o carro estiver l
 
 #: openpilot/selfdrive/ui/widgets/pairing_dialog.py
 msgid "Click \"add new device\" and scan the QR code on the right"
-msgstr "Toque em \"adicionar novo dispositivo\" e escaneie o QR code à direita"
+msgstr "Toque em \"add new device\" e escaneie o QR code à direita"
 
 #: openpilot/selfdrive/ui/widgets/offroad_alerts.py
 msgid "Close"
@@ -638,8 +638,8 @@ msgid "Upgrade Now"
 msgstr "Atualizar Agora"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
-msgid "Upload data from the cabin camera and help improve the driver monitoring algorithm."
-msgstr ""
+msgid "Record the cabin camera with your drives and upload the data to help improve the driver monitoring algorithm."
+msgstr "Grave a câmera da cabine durante suas viagens e envie os dados para ajudar a melhorar o algoritmo de monitoramento do motorista."
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Use Metric System"

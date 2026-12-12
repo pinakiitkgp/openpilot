@@ -3,7 +3,7 @@ import json
 from openpilot.starpilot.soloist import now_playing
 from openpilot.starpilot.system.starport.projection_now_playing import ProjectionNowPlayingFeed
 
-PLAYER = {'loggedIn': True, 'active': True, 'status': 'playing',
+PLAYER: dict = {'loggedIn': True, 'active': True, 'status': 'playing',
           'track': {'title': 'Midnight City', 'artists': 'M83', 'album': 'Hurry Up', 'durationMs': 243000},
           'position': {'ms': 10000, 'at': 1000, 'speed': 1.0}}
 
@@ -127,12 +127,37 @@ def test_feed_only_reads_while_enabled():
   feed.close()
 
 
+def test_shuffle_repeat_and_device_come_from_spotify_and_are_unavailable_for_phone_audio():
+  found = present(now_playing.from_spotify({**PLAYER, 'shuffle': True, 'repeat': 'track', 'deviceName': 'StarPilot'}))
+  assert (found['shuffle'], found['repeat'], found['device']) == (True, 'track', 'StarPilot')
+  found = present(now_playing.from_spotify({**PLAYER, 'repeat': 'sometimes'}))
+  assert (found['shuffle'], found['repeat']) == (False, 'off')
+  found = present(now_playing.from_phone({'Status': 'playing', 'Track': {'Title': 'Song'}}, device='Pixel 9'))
+  assert (found['shuffle'], found['repeat'], found['device'], found['artwork']) == (None, None, 'Pixel 9', '')
+
+
+def test_car_screen_offers_play_here_only_while_spotify_plays_on_another_device(tmp_path):
+  path = tmp_path / 'status.json'
+  inactive = {**PLAYER, 'active': False, 'connected': True, 'deviceName': 'StarPilot'}
+  path.write_text(json.dumps({'nowPlaying': None, 'player': inactive}))
+  mtime = path.stat().st_mtime
+  assert now_playing.read(path, now=mtime + 1) is None
+  assert now_playing.read_card(path, now=mtime + 1) == {'source': 'spotify', 'status': 'elsewhere', 'title': '', 'device': 'StarPilot'}
+  assert now_playing.read_card(path, now=mtime + 60) is None
+  for player in ({**inactive, 'loggedIn': False}, {**inactive, 'connected': False}, {**inactive, 'status': 'idle'},
+                 {**inactive, 'track': None}, None):
+    path.write_text(json.dumps({'nowPlaying': None, 'player': player}))
+    assert now_playing.read_card(path, now=mtime + 1) is None
+  path.write_text(json.dumps({'nowPlaying': now_playing.from_spotify(PLAYER), 'player': PLAYER}))
+  assert present(now_playing.read_card(path, now=mtime + 1))['title'] == 'Midnight City'
+
+
 def test_spotify_cover_is_kept_only_on_spotify_image_hosts():
   cover = 'https://i.scdn.co/image/ab67616d0000b273'
   found = present(now_playing.from_spotify({**PLAYER, 'track': {**PLAYER['track'], 'artwork': cover}}))
   assert found['artwork'] == cover
   for bad in ('http://i.scdn.co/image/a', 'https://evil.example/a.jpg', 'https://i.scdn.co:8443/a', 'https://u@i.scdn.co/a',
-              'https://i.scdn.co/' + 'a' * 600, None, 7):
+              'https://i.scdn.co:abc/a', 'https://[bad/a', 'https://i.scdn.co/' + 'a' * 600, None, 7):
     assert present(now_playing.from_spotify({**PLAYER, 'track': {**PLAYER['track'], 'artwork': bad}}))['artwork'] == ''
   props = {'Status': 'playing', 'Track': {'Title': 'Song'}}
   assert present(now_playing.from_phone(props))['artwork'] == ''

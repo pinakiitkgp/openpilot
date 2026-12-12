@@ -6,7 +6,21 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
 from openpilot.selfdrive.monitoring.policy import DriverMonitoring, monitoring_settings_for
 from openpilot.starpilot.aol.runtime import monitoring_lateral_engaged
+from openpilot.starpilot.aol.intent import read_settings as read_aol_settings
 from openpilot.starpilot.feature_runtime import requested as feature_requested
+
+
+def _read_allow_manumatic(params: Params) -> bool | None:
+  try:
+    cp_bytes = params.get("CarParams")
+  except Exception:
+    return None
+  if not cp_bytes:
+    return None
+  from opendbc.car.structs import car
+  from opendbc.car.subaru.values import CAR, FROGGER_ANGLE_SIBLINGS
+  with car.CarParams.from_bytes(cp_bytes) as cp:
+    return cp.carFingerprint in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}
 
 
 def dmonitoringd_thread():
@@ -14,12 +28,17 @@ def dmonitoringd_thread():
 
   params = Params()
   pm = messaging.PubMaster(['driverMonitoringState'])
-  aol_replay = os.getenv('AOL_REPLAY_RUNTIME') == '1' or feature_requested(params, 'aol')
+  # No CarParams here: also listen when LKAS may arm the latch with the master setting off, so steering
+  # without cruise is monitored. On a vehicle without that support these services never publish.
+  aol_replay = (os.getenv('AOL_REPLAY_RUNTIME') == '1' or feature_requested(params, 'aol') or
+                read_aol_settings(params).lkas_arm_requested)
   required = ['driverStateV2', 'extrinsicsCalibration', 'carState', 'selfdriveState', 'modelV2']
   sm = messaging.SubMaster(required + (['aolAxisState', 'aolSafetyWire'] if aol_replay else []), poll='driverStateV2')
 
+  allow_manumatic = _read_allow_manumatic(params)
+  cp_checked = allow_manumatic is not None
   DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"),
-                        settings=monitoring_settings_for(params))
+                        allow_manumatic=bool(allow_manumatic), settings=monitoring_settings_for(params))
   demo_mode=False
 
   # 20Hz <- dmonitoringmodeld
@@ -44,6 +63,11 @@ def dmonitoringd_thread():
     if sm['driverStateV2'].frameId % 40 == 1:
       DM.always_on = params.get_bool("AlwaysOnDM")
       demo_mode = params.get_bool("IsDriverViewEnabled")
+      if not cp_checked:
+        allow_manumatic = _read_allow_manumatic(params)
+        if allow_manumatic is not None:
+          DM.allow_manumatic = allow_manumatic
+          cp_checked = True
 
     # save rhd virtual toggle every 5 mins
     if (sm['driverStateV2'].frameId % 6000 == 0 and not demo_mode and

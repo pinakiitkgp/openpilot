@@ -25,15 +25,6 @@ BLUETOOTH_COLORS = {"off": rl.Color(255, 255, 255, 102), "on": rl.Color(255, 255
 JETLINK_COLORS = {"plugged": rl.Color(160, 160, 160, 255), "connected": rl.Color(70, 200, 110, 255)}
 
 
-def model_row(state: HomeState) -> str:
-  """The compact home's model line: the local model, then Jetlink's line; Jetlink's first while its model drives,
-  so the shrink-then-ellipsis fit cuts the other one."""
-  parts = [state.model_label, state.jetlink_label]
-  if state.jetlink_active:
-    parts.reverse()
-  return "  ·  ".join(p for p in parts if p)
-
-
 def draw_jetlink(rect: rl.Rectangle, state: str) -> None:
   """Jetlink's home icon: a tablet outline with a link dot."""
   color = JETLINK_COLORS.get(state)
@@ -123,8 +114,13 @@ class HomeView:
   def _large(self, state: HomeState) -> None:
     self._sidebar(state)
     header = rl.Rectangle(340, 40, 1780, 80)
-    detail = (" " + state.description if state.description else "") + (" - " + state.model_label if state.model_label else "")
-    detail += " - " + state.jetlink_label if state.jetlink_label else ""
+    description = state.description
+    if state.branch in ("StarPilot", "stable"):
+      parts = description.split(" / ")
+      if len(parts) > 1 and parts[1] in ("StarPilot", "stable"):
+        parts[1] = "Stable"
+      description = " / ".join(parts)
+    detail = (" " + description if description else "") + (" - " + state.model_label if state.model_label else "")
     size = 48
     brand = self._measure("StarPilot", FontRole.BRAND, size + 2)
     model = self._measure(detail, FontRole.MEDIUM, size)
@@ -163,7 +159,7 @@ class HomeView:
     self._text(network_labels.get(state.network, "Unknown"), FontRole.NORMAL, 35, 58, 247)
     temperature = "--"
     if state.temperature_c is not None:
-      temperature = f"{state.temperature_c:.0f}°C" if state.metric else f"{state.temperature_c * 1.8 + 32:.0f}°F"
+      temperature = f"{state.temperature_c:.0f}°C"  # always Celsius, whatever the metric setting
     metrics = [("TEMP", temperature, rl.Color(201, 34, 49, 255) if state.temperature_high else rl.WHITE, 338),
                ("VEHICLE" if state.vehicle_online else "NO", "ONLINE" if state.vehicle_online else "PANDA",
                 rl.WHITE if state.vehicle_online else rl.Color(201, 34, 49, 255), 496),
@@ -174,11 +170,10 @@ class HomeView:
       rl.draw_rectangle_rounded(rl.Rectangle(34, y + 4, 100, 118), 0.3, 10, color)
       clip.end_scissor_mode()
       outside_rounded_border(rect, 0.3, 10, 2, rl.Color(255, 255, 255, 85))
-      text_y = y + (63 - 2 * 35 * self.fonts.profile.font_scale)
-      for text in (label, value):
-        measured = self._measure(text, FontRole.SEMI_BOLD, 35)
-        text_y += measured.height
-        self._text(text, FontRole.SEMI_BOLD, 35, 52 + (218 - measured.width) / 2, text_y)
+      line = self._measure(label, FontRole.SEMI_BOLD, 35).height
+      for text, top in ((label, y + 63 - line), (value, y + 63)):  # two lines centered on the 126 px card
+        width = self._measure(text, FontRole.SEMI_BOLD, 35).width
+        self._text(text, FontRole.SEMI_BOLD, 35, 52 + (218 - width) / 2, top)
     if state.recording_audio:
       rl.draw_rectangle_rounded(rl.Rectangle(170, 245, 75, 40), 1, 10, rl.Color(201, 34, 49, 255))
       self._icon("icons/microphone.png", 30, 30, 192.5, 250)
@@ -190,13 +185,14 @@ class HomeView:
     clip.end_scissor_mode()
     line_x = rect.x + rect.width - 130
     rl.draw_line_ex(rl.Vector2(line_x, rect.y), rl.Vector2(line_x, rect.y + rect.height), 3, rl.Color(0, 0, 0, 77))
-    text = {HomeMode.CONDITIONAL_EXPERIMENTAL: "CONDITIONAL EXPERIMENTAL", HomeMode.CONDITIONAL_CHILL: "CONDITIONAL CHILL",
-            HomeMode.EXPERIMENTAL: "EXPERIMENTAL MODE ON", HomeMode.CHILL: "CHILL MODE ON"}[state.mode]
+    text = {HomeMode.CONDITIONAL_EXPERIMENTAL: "AUTOMATIC END TO END", HomeMode.CONDITIONAL_CHILL: "CONDITIONAL CHILL",
+            HomeMode.EXPERIMENTAL: "END TO END ON", HomeMode.CHILL: "CHILL MODE ON"}[state.mode]
     size = 45
     width = self._measure(text, FontRole.NORMAL, size).width
     if width > line_x - rect.x - 50:
       size = max(32, int(size * (line_x - rect.x - 50) / width))
-    self._text(text, FontRole.NORMAL, size, int(rect.x + 25), int(rect.y + rect.height / 2 - size * self.fonts.profile.font_scale // 2), rl.BLACK)
+    height = self._measure(text, FontRole.NORMAL, size).height
+    self._text(text, FontRole.NORMAL, size, int(rect.x + 25), int(rect.y + rect.height / 2 - height // 2), rl.BLACK)
     if state.experimental_enabled:
       self._icon("icons/experimental_grey.png", 80, 80, rect.x + rect.width - 105, rect.y + (rect.height - 80) / 2)
     else:
@@ -235,10 +231,11 @@ class HomeView:
   def _compact(self, state: HomeState):
     white = rl.Color(255, 255, 255, 229)
     self._text("StarPilot", FontRole.BRAND, 64, 6, 8, white)
-    version_branch = f"{state.version}  {state.branch}".strip()
+    branch_label = "Stable" if state.branch in ("StarPilot", "stable") else state.branch
+    version_branch = f"{state.version}  {branch_label}".strip()
     date_width = self._measure(state.commit_date, FontRole.ROMAN, 30).width if state.commit_date else 0
     version_width = 520 - date_width - 16 if state.commit_date else 520
-    for text, y, color, width in ((version_branch, 98, rl.GRAY, version_width), (model_row(state), 140, white, 520)):
+    for text, y, color, width in ((version_branch, 98, rl.GRAY, version_width), (state.model_label, 140, white, 520)):
       size = 30
       while size > 22 and self._measure(text, FontRole.ROMAN, size).width > width:
         size -= 1

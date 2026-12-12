@@ -13,17 +13,24 @@ from openpilot.starpilot.ui.settings_geometry import ACCENT, constellation, draw
 from openpilot.starpilot.ui.settings_state import compact_menu, Destination, RAIL, TILES, SettingsState, tile_rects
 
 ICON_COLOR = rl.Color(246, 242, 254, 255)
-ICON_SCALE = 0.8 * (100 / 60) * 1.6
+ICON_SIZE = 128
+ICON_SCALE = ICON_SIZE / 60  # the tile icons are 60-unit vector art
 
 
 class SettingsView:
   def __init__(self, fonts: BitmapFonts, asset_directory: Path):
     self.fonts = fonts
     self.assets = SettingsAssets(asset_directory)
+    self._cached_tiles = False
 
   def prepare(self) -> None:
     """Prepare owned vector targets outside any active render-texture mode."""
     if self.fonts.profile == Profile.LARGE:
+      if getattr(getattr(rl, "cpu", None), "software", False):
+        for expanded in (False, True):
+          _, _, width, height = tile_rects(SettingsState(sidebar_expanded=expanded))[0]
+          self.assets.prepare_tile(width, height)
+        self._cached_tiles = True
       for _, _, icon in TILES:
         self.assets.prepare_icon(icon, ICON_SCALE, ICON_COLOR)
 
@@ -35,17 +42,23 @@ class SettingsView:
 
   def _large(self, state: SettingsState):
     draw_settings_header(self.fonts, state.sidebar_expanded, "StarPilot", back=True)
-    for (_, title, icon), bounds in zip(TILES, tile_rects(state), strict=True):
+    icons = []
+    tiles = tile_rects(state)
+    if self._cached_tiles:
+      self.assets.tiles(tiles)
+    for (_, title, icon), bounds in zip(TILES, tiles, strict=True):
       rect = rl.Rectangle(*bounds)
-      draw_hud_background(rect, ACCENT)
+      if not self._cached_tiles:
+        draw_hud_background(rect, ACCENT)
       nodes, edges = constellation(title, rect)
       draw_constellation_nodes(nodes, edges, rect, ACCENT, 1)
       text_scale = max(0.82, min(1.12, min(rect.width / 360, rect.height / 205)))
       size = max(44, round(50 * text_scale))
-      icon_height = 128.0
-      top = rect.y + max(0, (rect.height - icon_height - 8 - size) / 2)
-      self.assets.icon(icon, rect.x + (rect.width - icon_height) / 2, top, ICON_SCALE, ICON_COLOR)
-      self._fit_title(title, rect.x + 16, top + icon_height + 8, rect.width - 32, size)
+      top = rect.y + max(0, (rect.height - ICON_SIZE - 8 - size) / 2)
+      icons.append((icon, rect.x + (rect.width - ICON_SIZE) / 2, top))
+      self._fit_title(title, rect.x + 16, top + ICON_SIZE + 8, rect.width - 32, size)
+    # Drawing icons after the titles is safe because the title sits below the icon's box.
+    self.assets.icons(icons, ICON_SCALE, ICON_COLOR)
     self.render_rail(state)
 
   def _fit_title(self, text, x, y, width, size):
@@ -87,32 +100,6 @@ class SettingsView:
       self.fonts.draw(text, FontRole.MEDIUM, 65, round(400 - size.width), round(300 + index * 110 + (110 - size.height) / 2),
                       rl.WHITE if destination == selected else rl.Color(128, 128, 128, 255))
 
-  def _compact_title(self, text: str, first_line_width: float) -> tuple[tuple[str, ...], int]:
-    """Card title lines and font size: one line at 64, else the most even two-line split at 56.
-
-    Shrinking a long title to one line made it far smaller than its neighbours, so titles wrap first and
-    only shrink (in 2 px steps, down to 30) when no split fits.
-    """
-    full_width = 402 - 80
-
-    def fits(line: str, width: float, size: int) -> bool:
-      return self.fonts.measure(line, FontRole.BOLD, size).width <= width
-
-    if fits(text, full_width, 64):  # a single line sits below the icon, so it gets the full width
-      return (text,), 64
-    words = text.split(" ")
-    if len(words) == 1:
-      size = 62
-      while size > 30 and not fits(text, full_width, size):
-        size -= 2
-      return (text,), size
-    splits = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
-    for size in range(56, 29, -2):
-      fitting = [s for s in splits if fits(s[0], first_line_width, size) and fits(s[1], full_width, size)]
-      if fitting:
-        return min(fitting, key=lambda s: abs(len(s[0]) - len(s[1]))), size
-    return splits[len(splits) // 2], 30
-
   def _compact(self, state: SettingsState):
     y = state.compact_y
     viewport = rl.Rectangle(0, y, 536, 240)
@@ -128,13 +115,17 @@ class SettingsView:
         if x >= 536 or x + 402 <= 0:
           continue
         rl.draw_texture_ex(background, rl.Vector2(x, top), 0, 1, rl.WHITE)
-        # The first line sits beside the top-right icon, so it gets less width than the second.
-        lines, font_size = self._compact_title(text, 402 - 30 - width - 50 if filename is not None else 402 - 80)
-        bottom = top + 180 - 23
-        for line in reversed(lines):
-          measured = self.fonts.measure(line, FontRole.BOLD, font_size)
-          bottom -= measured.height
-          self.fonts.draw(line, FontRole.BOLD, font_size, x + 40, bottom, rl.Color(255, 255, 255, 229))
+        font_size = 40 if destination == Destination.FORCE_DRIVE else 42 if destination == Destination.DRIVING_MODEL else (
+          48 if destination in (Destination.GALAXY, Destination.PAIR) else 64)
+        if destination == Destination.DRIVING_CONTROLS:
+          font_size = 56
+          text = text.replace(" ", "\n", 1)
+        measured = self.fonts.measure(text, FontRole.BOLD, font_size)
+        while font_size > 30 and measured.width > 402 - 80:  # one line inside the card padding
+          font_size -= 2
+          measured = self.fonts.measure(text, FontRole.BOLD, font_size)
+        self.fonts.draw(text, FontRole.BOLD, font_size, x + 40, top + 180 - 23 - measured.height,
+                        rl.Color(255, 255, 255, 229))
         if filename is not None:
           icon = self.assets.image(filename, width, height)
           width, height = icon.width, icon.height

@@ -7,18 +7,46 @@ def _qualified_override(cp, cs) -> bool:
   return bool(honda_stock_qualified(cp, marked_only=True))
 
 
+# Angle mode: carstate's OverrideLockoutHold (opendbc modified_eps, the EPS hard-press latch) keeps steerFaultTemporary on
+# for OVERRIDE_LOCKOUT_RELEASE_S after the driver lets go. The shield used to drop on the release frame, so that tail reached
+# card as an unshielded temporary fault and cleared the latch: lateral then waited 1-4 s for the next wheel touch (Pilot
+# 00000015--471dca8a57 seg 2: release 134.64 s, allowedLatch False 134.63 s, fault clear 134.93 s, re-latch 138.68 s). The
+# shield now outlasts the release by that hold plus a margin, only while the same fault stays on; a fault still on after
+# the tail is a real one and drops it as before.
+HONDA_LOCKOUT_TAIL_S = 0.5   # OVERRIDE_LOCKOUT_RELEASE_S 0.3 + 0.2 margin
+_CARD_DT_S = 0.01
+
+
+def _angle_lockout_hold(cp) -> bool:
+  from opendbc.car.honda.values import HondaFlags
+  flags = int(getattr(cp, 'flags', 0))
+  return bool(flags & int(HondaFlags.EPS_MODIFIED)) and bool(flags & int(HondaFlags.MEPS_ANGLE_MODE))
+
+
 def honda_override_shield(owner, cp, cs, latched) -> bool:
   """card: True while a qualified Honda override that raised the temporary EPS fault with AOL latched goes on. The
   transport tracker and the native-withdrawal check each see that fault in their own way, and either one clearing the
   latch left lateral waiting for an LKAS press after the takeover (Clarity 00000067--95d8a118bd seg 19 1152.3 s: one
   fault frame, 50 ms clear, second rise). While the shield is up card feeds neither into the latch; it drops when the
-  driver lets go. Native rejection, disabling events, a permanent fault, CAN invalid or timeout, an ACC fault and the
-  driver's own buttons still clear the latch, and the panda still refuses torque during the fault."""
-  if not _qualified_override(cp, cs) or cs.steerFaultPermanent or not cs.canValid or cs.canTimeout or cs.accFaulted:
-    owner.honda_override_shielded = False
-  elif cs.steerFaultTemporary and latched:
-    owner.honda_override_shielded = True
-  return bool(getattr(owner, 'honda_override_shielded', False))
+  driver lets go (angle mode: when the lockout hold's fault clears, at most HONDA_LOCKOUT_TAIL_S after the release).
+  Native rejection, disabling events, a permanent fault, CAN invalid or timeout, an ACC fault and the driver's own
+  buttons still clear the latch, and the panda still refuses torque during the fault."""
+  shielded = bool(getattr(owner, 'honda_override_shielded', False))
+  tail_s = float(getattr(owner, 'honda_override_tail_s', 0.0))
+  if cp.brand != 'honda' or cs.steerFaultPermanent or not cs.canValid or cs.canTimeout or cs.accFaulted:
+    shielded, tail_s = False, 0.0
+  elif _qualified_override(cp, cs):
+    tail_s = 0.0
+    if cs.steerFaultTemporary and latched:
+      shielded = True
+  elif (shielded and cs.steerFaultTemporary and tail_s + _CARD_DT_S <= HONDA_LOCKOUT_TAIL_S + 1e-9 and
+        _angle_lockout_hold(cp)):
+    tail_s += _CARD_DT_S   # released; the angle-mode lockout hold still owns the fault
+  else:
+    shielded, tail_s = False, 0.0
+  owner.honda_override_shielded = shielded
+  owner.honda_override_tail_s = tail_s
+  return shielded
 
 
 # Arrival-order grace. The stock EPS raises STEER_STATUS 2 on a hard takeover; panda sees that frame and drops lateralAllowed (requested 1 / allowed

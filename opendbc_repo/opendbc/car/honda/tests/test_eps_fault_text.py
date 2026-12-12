@@ -12,7 +12,7 @@ def status(fault="", build=0x15, enabled=True):
 
 def test_describe_names_every_interlock_fault():
   assert describe("", 0x15) == ""
-  assert V3_BUILDS == {0x15}
+  assert V3_BUILDS == {0x15, 0x16}
   lowest = min(V3_BUILDS)
   for fault, build in (("unknown_build", 0x0B), ("unknown_build", 0x0D), ("unknown_build", 0x0E), ("unknown_build", 0x14),
                        ("unsupported_build", 0x04), ("unsupported_build", 0x02)):   # v2 / prototype / v1 telemetry builds
@@ -65,3 +65,26 @@ def test_refresh_while_faulted_and_no_write_when_idle():
 def test_unwritable_path_is_silent():
   pub = FaultTextPublisher("/nonexistent-dir/fault")
   pub.update(status("unknown_build"))                        # must not raise
+
+
+def test_linear_angle_fault_named_when_interlock_is_clean():
+  la = SimpleNamespace(enabled=True, fault_reason="linear_angle_mismatch")
+  with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "fault")
+    pub = FaultTextPublisher(path, clock=lambda: 0.0)
+    pub.update(status(""), la)
+    assert "re-align" in read_fault_text(path, os.stat(path).st_mtime)
+    pub.update(status("lost"), la)                           # the interlock fault wins: it is the root cause
+    assert "status lost" in read_fault_text(path, os.stat(path).st_mtime)
+    pub.update(status(""), SimpleNamespace(enabled=False, fault_reason="linear_angle_mismatch"))
+    assert read_fault_text(path, os.stat(path).st_mtime) == ""
+  for reason in ("linear_angle_mismatch", "linear_angle_not_aligned", "linear_angle_lost", "no_linear_angle"):
+    assert not describe(reason, 0x15).startswith("EPS interlock"), reason
+
+
+def test_gateway_car_faults():
+  # the TVA Accord behind its gateway (meps/stock_status.py): stock-frame faults with no 0x6A4 REASON
+  from opendbc.car.honda.eps_fault_text import describe
+  assert describe("loop_not_running", 0x15) == "EPS angle loop did not start"
+  assert describe("output_disabled", 0x15) == "EPS motor output disabled"
+  assert describe("not_following", 0x15) == "EPS is not following the steering target: re-engage"

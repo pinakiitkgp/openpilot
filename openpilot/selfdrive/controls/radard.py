@@ -274,8 +274,11 @@ class RadarD:
     car_stamp = int(sm.logMonoTime['carState'])
     camera_eof = int(sm['modelV2'].timestampEof)
     self.adjacent_sources = (radar_stamp, model_stamp, car_stamp, camera_eof)
+    state = self.radar_state
+    if state is None:
+      return
     primary_ids = frozenset(
-      int(getattr(lead, 'radarTrackId', -1)) for lead in (self.radar_state.leadOne, self.radar_state.leadTwo)
+      int(getattr(lead, 'radarTrackId', -1)) for lead in (state.leadOne, state.leadTwo)
       if bool(getattr(lead, 'present', False)) and bool(getattr(lead, 'radar', False)) and int(getattr(lead, 'radarTrackId', -1)) >= 0
     )
     frame = AdjacentFrame(
@@ -395,7 +398,9 @@ class RadarD:
     # leadTwo on leadOne's camera-bank track bypasses the leadOne-only bounds (bound_implausible_drop); publish it as no-lead
     # (a2 s50 t3025.7 track 24: aT min -3.50 -> -1.86). Placed last so the adjacent labels still see both slots.
     if self.honda_bosch_a is not None and len(leads_v3) > 1:
-      lead_one, lead_two = self.radar_state.leadOne, self.radar_state.leadTwo
+      # read back from the builder: capnp structs (ty only sees the dicts the leads can be assigned from)
+      lead_one: Any = self.radar_state.leadOne
+      lead_two: Any = self.radar_state.leadTwo
       if (lead_one.present and lead_one.radar and lead_two.present and lead_two.radar and
           lead_one.radarTrackId == lead_two.radarTrackId):
         self.radar_state.leadTwo = {'present': False}

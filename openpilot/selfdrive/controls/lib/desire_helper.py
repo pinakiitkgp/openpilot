@@ -9,8 +9,9 @@ LaneChangeDirection = log.LaneChangeDirection
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
-# By ~2.75-3.0 s the car's edge reaches the lane line; after that the target-side BSM increasingly sees the lane beyond
-# the target lane, so a lit blindspot past 3.0 s is ignored.
+# Measured from entering laneChangeStarting (the driver's nudge or the auto trigger), not from the blinker: the 34 logged
+# Accord changes put the car's edge on the lane line at 2.0-3.2 s from there at 60+ mph. After that the target-side BSM
+# increasingly sees the lane beyond the target lane, so a lit blindspot past 3.0 s is ignored.
 LANE_CHANGE_ABORT_WINDOW_S = 3.0
 ABORT_ALERT_S = 3.0
 
@@ -41,7 +42,17 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob, *, auto_evidence=False, engaged=False, navigation_turn=False):
+  def lane_change_speed(self):
+    return max(MINIMUM_SPEED_MPS, self.policy.minimum_speed_mps,
+               20 * CV.MPH_TO_MS if self.policy.turn_signal_guidance else 0.0)
+
+  def waiting_for_lane(self, carstate):
+    return (self.policy.enabled and carstate.vEgo >= self.lane_change_speed() and
+            carstate.leftBlinker != carstate.rightBlinker and
+            (self.lane_change_state == LaneChangeState.preLaneChange or
+             (self.lane_change_state == LaneChangeState.off and not self.prev_one_blinker)))
+
+  def update(self, carstate, lateral_active, lane_change_prob, *, auto_evidence=False, engaged=False, navigation_turn=False, route_turn=False):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     self.abort_alert_timer = max(0.0, self.abort_alert_timer - DT_MDL)
@@ -56,8 +67,7 @@ class DesireHelper:
       self.auto_signal_blocked = True
     self.last_signal_direction = signal_direction
     self.auto_status = "manualRequired"
-    below_lane_change_speed = v_ego < max(MINIMUM_SPEED_MPS, self.policy.minimum_speed_mps,
-                                          20 * CV.MPH_TO_MS if self.policy.turn_signal_guidance else 0.0)
+    below_lane_change_speed = v_ego < self.lane_change_speed()
 
     if not self.policy.enabled or not lateral_active or below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
       self.lane_change_state = LaneChangeState.off
@@ -65,16 +75,18 @@ class DesireHelper:
       self.lane_change_timer = 0.0
       self.pre_lane_change_timer = 0.0
     else:
-      if navigation_turn and self.lane_change_state == LaneChangeState.preLaneChange:
+      if navigation_turn and not route_turn and self.lane_change_state == LaneChangeState.preLaneChange:
         self.lane_change_state = LaneChangeState.off
         self.lane_change_direction = LaneChangeDirection.none
         self.pre_lane_change_timer = 0.0
       if (self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and
-          not below_lane_change_speed and not navigation_turn and not self.abort_latched and
+          not below_lane_change_speed and (route_turn or not navigation_turn) and not self.abort_latched and
           not (self.policy.one_per_signal and self.lane_change_performed)):
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_timer = 0.0
         self.pre_lane_change_timer = 0.0
+        # A new signal ends an earlier abort's alert, so this attempt gets its own blocked or waiting status
+        self.abort_alert_timer = 0.0
         # Initialize lane change direction to prevent UI alert flicker
         self.lane_change_direction = self.get_lane_change_direction(carstate)
 
@@ -133,7 +145,7 @@ class DesireHelper:
           self.abort_alert_timer = ABORT_ALERT_S
         if not aborted and lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
           self.lane_change_timer = 0.0
-          if one_blinker and not (self.policy.one_per_signal and self.lane_change_performed):
+          if one_blinker and not route_turn and not (self.policy.one_per_signal and self.lane_change_performed):
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_direction = self.get_lane_change_direction(carstate)
           else:

@@ -1,7 +1,7 @@
 """Static: the lead distance / speed low-pass (pure, no raylib)."""
 import math
 
-from openpilot.starpilot.ui.lead_display_filter import LeadDisplayFilter
+from openpilot.starpilot.system.starport.projection_onroad import LeadDisplayFilter
 
 
 def feed(f, frames, radar, d, v, t0=0., dt=.05):

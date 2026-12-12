@@ -6,13 +6,14 @@ Within AOL_LEASE_LATE_TOLERANCE_NS and with a fresh successor, a cancel or pedal
 disable. The lease is never renewed. Everything else stays critical. Static unit evidence only: no replay, no road.
 """
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 from openpilot.selfdrive.selfdrived import selfdrived as sd_mod
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET, Events
 from openpilot.selfdrive.selfdrived.selfdrived import AOL_LEASE_LATE_TOLERANCE_NS, SelfdriveD
 from openpilot.starpilot.aol.runtime import AxisDecision
-from cereal import log
+from openpilot.cereal import log
 from opendbc.car.structs import car
 
 EventName = log.OnroadEvent.EventName
@@ -31,18 +32,21 @@ def soft_only_event():
 
 def build(events, *, overrun_ns, fresh=True, engaged=True):
   """A SelfdriveD that published a lease ending overrun_ns ago; carState is fresh unless fresh=False."""
-  sd = SelfdriveD.__new__(SelfdriveD)
+  sd: Any = SelfdriveD.__new__(SelfdriveD)
   source_ns = NOW - 5_000_000
   proof_ns = NOW - overrun_ns - LEASE
   # (session, source_ns, proof_ns, lease_end, producer, epoch, p6, p7, lateral, longitudinal)
   sd.aol_step_input_proof = (SESSION, source_ns - 30_000_000 if fresh else source_ns, proof_ns,
                              NOW - overrun_ns, PRODUCER, EPOCH, True, False, True, False)
   sd.aol_session_id = SESSION
+  sd.aol_settings = None  # SelfdriveD.__init__ sets it; StarPilot's Honda Cancel retention (537f76118a) reads it
   sd.aol_axis_decision = AxisDecision(desired_lateral=True, lateral_active=True, native_acknowledged=True)
   sd.aol_car_state_log_ns = source_ns
   sd.conditional_car_state_valid = True
+  # an armed lateral intent (StarPilot's non-SCC already-off check reads allowedLatch/lateralArmed/pauseLateral)
   sd.aol_last_intent = SimpleNamespace(carStateLogMonoTime=source_ns, producerSessionId=PRODUCER, settingsQualified=True,
-                                       observedMonoTime=source_ns, validUntilMonoTime=NOW + LEASE)
+                                       observedMonoTime=source_ns, validUntilMonoTime=NOW + LEASE,
+                                       allowedLatch=True, lateralArmed=True, pauseLateral=False)
   sd.aol_intent_companion = SimpleNamespace(integrity_epoch=EPOCH)
   sd.aol_authority_lost = False
   sd.aol_fault_reason = 'none'

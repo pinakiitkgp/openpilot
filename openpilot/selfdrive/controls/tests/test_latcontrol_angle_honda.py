@@ -82,3 +82,16 @@ def test_other_angle_cars_are_unchanged():
   angle, linear = _desired_angle(CP, 0.05, 5.0, angle_offset=1.5)
   assert angle == linear + 1.5  # no rack map
   assert _saturated(CP, steer_limited_by_safety=False)[-1]  # raw angle-error rule
+
+
+def test_understeer_correction_swaps_the_accord_rack_map():
+  CP = _accord()
+  lac = LatControlAngle(CP, None, DT)
+  measured = get_honda_vgr_inverse(CP.flags)
+  corrected = get_honda_vgr_inverse(CP.flags, understeer_correction=True)
+  assert corrected != measured
+  assert lac.vgr_inverse == measured  # off by default
+  lac.use_understeer_correction(True)
+  assert lac.vgr_inverse == corrected
+  lac.use_understeer_correction(False)
+  assert lac.vgr_inverse == measured

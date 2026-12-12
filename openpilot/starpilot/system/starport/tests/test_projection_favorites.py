@@ -10,15 +10,16 @@ import pytest
 
 from openpilot.starpilot.navigation.owner import NavigationOwner, destination
 from openpilot.starpilot.system.starport.current_car_ui import projected_touches
-from openpilot.starpilot.system.starport.projection_favorites import CANCEL_ROUTE, ProjectionFavorites, destination_label
+from openpilot.starpilot.system.starport.projection_favorites import ProjectionFavorites, destination_label
 from openpilot.starpilot.system.starport.projection_geometry import projection_geometry
 from openpilot.starpilot.system.starport.projection_layout import (
-  BOOKMARK_WIDGET, CAR_EXIT, FAVORITE_ICON_SIZE, FAVORITE_WIDGETS, default_layout_for_viewport, layout_metadata_for_viewport, projection_customization,
+  BOOKMARK_WIDGET, CAR_EXIT, FAVORITE_WIDGETS, default_layout_for_viewport, layout_metadata_for_viewport, projection_customization,
   validate_layout_for_viewport,
 )
 from openpilot.starpilot.system.starport.touch import InputConfig, TouchMapper, TouchReceiver, TouchSender
 from openpilot.starpilot.system.starport.wire import field
 from openpilot.starpilot.ui.onroad_customization import default_document
+from openpilot.starpilot.ui.navigation_favorites_state import map_end_rect
 
 VIEWPORT = (2880, 1080)
 
@@ -48,10 +49,24 @@ def test_destination_label_names_home_and_work(favorites):
   assert destination_label({**document, 'destination': other}) == 'Costco'
 
 
-def state(*, ordered=False, card=True):
+@pytest.mark.parametrize('key', ['nav_home', 'nav_work', 'bookmark'])
+def test_music_overlay_and_actions_follow_saved_layer_order(favorites, key):
+  view = state(ordered=True)
+  placed = view.customization['layouts']['large'][key]
+  placed.update(enabled=True, display='icons')
+  overlay = ('now_playing', NS(x=placed['x'], y=placed['y'], width=520, height=96))
+  order = view.customization['widgetOrder']['large']
+  order.remove('now_playing')
+  order.append('now_playing')
+  x, y = point(view, key)
+  assert favorites.hit(x, y, view, overlay=overlay) == 'now_playing'
+  order.remove(key)
+  order.append(key)
+  assert favorites.hit(x, y, view, overlay=overlay) == key
+
+
+def state(*, ordered=False):
   layout = default_layout_for_viewport(VIEWPORT)
-  # Without the turn card there is no X under it, so the active Home/Work button ends the route.
-  layout['widgets']['nav_card']['enabled'] = card
   for key in FAVORITE_WIDGETS:
     layout['widgets'][key]['enabled'] = True
   if ordered:
@@ -143,13 +158,13 @@ def test_map_above_home_blocks_touch(favorites):
 @pytest.mark.parametrize('ordered', [True, False])
 @pytest.mark.parametrize('display', ['words', 'icons'])
 def test_home_work_start_hide_other_and_end_navigation(favorites, ordered, display):
-  view = state(ordered=ordered, card=False)
+  view = state(ordered=ordered)
   for key in FAVORITE_WIDGETS:
     view.customization['layouts']['large'][key]['display'] = display
   tap(favorites, view, 'nav_home')
   doc = favorites.owner.read()
   assert doc['destination']['name'] == 'My home'
-  assert favorites.action('nav_home')[0] == 'end'
+  assert favorites.action('nav_home', view)[0] == 'end'
   assert favorites.bounds('nav_work', view) is None
   assert doc['recents'][0]['name'] == 'My home'
   tap(favorites, view, 'nav_work')
@@ -161,7 +176,7 @@ def test_home_work_start_hide_other_and_end_navigation(favorites, ordered, displ
   assert favorites.bounds('nav_home', view) is None
   tap(favorites, view, 'nav_work')
   assert favorites.owner.read()['destination'] is None
-  assert favorites.action('nav_work')[0] == 'start'
+  assert favorites.action('nav_work', view)[0] == 'start'
   assert favorites.bounds('nav_home', view) is not None
 
 
@@ -190,7 +205,7 @@ def test_changed_or_cancelled_press_does_not_navigate(favorites, change):
 
 
 def test_unconfigured_and_disabled_navigation_do_not_write(favorites):
-  view = state(card=False)
+  view = state()
   for doc in [dict(favorites.document, enabled=False), dict(favorites.document, token=''), dict(favorites.document, favorites=[])]:
     favorites.owner.path.write_text(json.dumps(doc))
     tap(favorites, view, 'nav_home')
@@ -203,8 +218,95 @@ def test_unconfigured_and_disabled_navigation_do_not_write(favorites):
   assert favorites.owner.read()['destination'] is None
 
 
+@pytest.mark.parametrize('temporary', [False, True])
+@pytest.mark.parametrize('display', ['words', 'icons'])
+def test_phone_sent_route_ends_from_first_favorite_slot(favorites, temporary, display):
+  view = state()
+  for key in FAVORITE_WIDGETS:
+    view.customization['layouts']['large'][key]['display'] = display
+  sent = destination({'name': 'Costco', 'latitude': 36.3, 'longitude': -115.3})
+  if temporary:
+    favorites.owner._change(lambda doc: doc.update(destination=None), 'initial', True, active_destination=sent)
+    assert favorites.owner.read()['destination'] is None
+  else:
+    favorites.owner.select(sent, 'initial', True)
+  favorites.refresh(force=True)
+  assert destination_label(favorites.document) == 'Costco'
+  assert favorites.action('nav_home', view)[0] == 'end'
+  assert favorites.bounds('nav_work', view) is None
+  tap(favorites, view, 'nav_home')
+  assert favorites.owner.read_routing()['destination'] is None
+  assert favorites.bounds('nav_work', view) is not None
+
+
+def test_phone_sent_route_x_moves_to_work_and_needs_no_saved_home(favorites):
+  view = state()
+  favorites.owner.label_favorite(favorites.document['favorites'][0]['id'], None, 'initial', True)
+  favorites.refresh(force=True)
+  sent = destination({'name': 'Costco', 'latitude': 36.3, 'longitude': -115.3})
+  favorites.owner.select(sent, favorites.document['revision'], True)
+  favorites.refresh(force=True)
+  assert favorites.action('nav_home', view)[0] == 'end', 'Home has no saved place but still ends the route'
+  view.customization['layouts']['large']['nav_home']['enabled'] = False
+  assert favorites.action('nav_work', view)[0] == 'end'
+  tap(favorites, view, 'nav_work')
+  assert favorites.owner.read()['destination'] is None
+
+
+def map_view(favorites, *, width=600, height=400, home=False, work=False):
+  view = state(ordered=True)
+  placements = view.customization['layouts']['large']
+  placements['nav_home']['enabled'], placements['nav_work']['enabled'] = home, work
+  placements['nav_map'].update(enabled=True, x=1500, y=300, width=width, height=height)
+  drawn = {'x': 1500, 'y': 300, 'width': width, 'height': height}
+  favorites.map_rect = lambda: drawn
+  return view
+
+
+def map_end_point(view):
+  placed = view.customization['layouts']['large']['nav_map']
+  x, y, size = map_end_rect(placed['x'], placed['y'], placed['width'], placed['height'])
+  return x + size / 2, y + size / 2
+
+
+@pytest.mark.parametrize('temporary', [False, True])
+@pytest.mark.parametrize('size', [(600, 400), (260, 200)])
+def test_map_end_button_ends_route_when_no_favorite_slot_is_on(favorites, temporary, size):
+  view = map_view(favorites, width=size[0], height=size[1])
+  x, y = map_end_point(view)
+  assert favorites.hit(x, y, view) is None, 'no button without a route'
+  sent = destination({'name': 'Costco', 'latitude': 36.3, 'longitude': -115.3})
+  if temporary:
+    favorites.owner._change(lambda doc: doc.update(destination=None), 'initial', True, active_destination=sent)
+  else:
+    favorites.owner.select(sent, 'initial', True)
+  favorites.refresh(force=True)
+  assert favorites.hit(x, y, view) == 'map_end'
+  assert favorites.hit(1500 + size[0] / 2, 300 + size[1] - 20, view) is None, 'the rest of the map is not a button'
+  favorites.touch('down', x, y, view, 1)
+  favorites.touch('up', x, y, view, 1)
+  assert favorites.owner.read_routing()['destination'] is None
+  assert favorites.hit(x, y, view) is None
+
+
+def test_map_end_button_hides_when_a_favorite_slot_ends_the_route_or_map_is_gone(favorites):
+  view = map_view(favorites, work=True)
+  x, y = map_end_point(view)
+  favorites.owner.select(destination({'name': 'Costco', 'latitude': 36.3, 'longitude': -115.3}), 'initial', True)
+  favorites.refresh(force=True)
+  assert favorites.hit(x, y, view) is None
+  assert favorites.action('nav_work', view)[0] == 'end'
+  view.customization['layouts']['large']['nav_work']['enabled'] = False
+  assert favorites.hit(x, y, view) == 'map_end'
+  view.alert.size = 'full'
+  assert favorites.hit(x, y, view) is None
+  view.alert.size = 'none'
+  favorites.map_rect = lambda: None
+  assert favorites.action('map_end', view) is None
+
+
 def test_overlap_uses_saved_order_and_removed_widget_cannot_intercept(favorites):
-  view = state(ordered=True, card=False)
+  view = state(ordered=True)
   placements = view.customization['layouts']['large']
   placements['nav_work'].update(x=placements['nav_home']['x'], y=placements['nav_home']['y'])
   tap(favorites, view, 'nav_home')
@@ -219,6 +321,8 @@ def test_overlap_uses_saved_order_and_removed_widget_cannot_intercept(favorites)
   assert favorites.owner.read()['destination']['name'] == 'My home'
   placements['nav_home']['enabled'] = False
   placements['nav_work']['enabled'] = True
+  tap(favorites, view, 'nav_work')
+  assert favorites.owner.read()['destination'] is None, 'with Home hidden, Work ends the Home route'
   tap(favorites, view, 'nav_work')
   assert favorites.owner.read()['destination']['name'] == 'My work'
 
@@ -250,128 +354,6 @@ def test_old_layout_migrates_favorites_without_enabling_or_reordering_existing_w
   assert layout == original
   migrated['widgets']['nav_home'].update(x=100, y=200, enabled=True)
   assert validate_layout_for_viewport(migrated, VIEWPORT) == migrated
-
-
-
-def guiding(favorites, *, card=True):
-  """A projected state with a route on screen; the turn card sits where its placement puts it."""
-  view = state()
-  view.viewport_width, view.navigation, view.reverse_driver_camera = VIEWPORT[0], NS(key='route'), False
-  placed = view.customization['layouts']['large']['nav_card']
-  rect = NS(x=placed['x'] + VIEWPORT[0] - 1860, y=placed['y'], width=560, height=195)
-  favorites.card_bounds = lambda _state: rect if card else None
-  return view, rect
-
-
-def tap_cancel(favorites, view):
-  x, y, size = favorites.cancel_bounds(view)
-  favorites.touch('down', x + size / 2, y + size / 2, view, 1)
-  favorites.touch('up', x + size / 2, y + size / 2, view, 1)
-
-
-def test_cancel_x_shows_only_while_navigating_and_beside_the_card(favorites):
-  view, rect = guiding(favorites)
-  idle = state()
-  idle.viewport_width = VIEWPORT[0]
-  assert favorites.cancel_bounds(idle) is None, 'no route, no destination: no X'
-  x, y, size = favorites.cancel_bounds(view)
-  assert size >= FAVORITE_ICON_SIZE
-  assert (x + size, y) == (rect.x + rect.width, rect.y + rect.height + 16) and y + size <= VIEWPORT[1]
-  assert favorites.hit(x + 1, y + 1, view) == CANCEL_ROUTE
-  assert favorites.hit(rect.x + 1, rect.y + 1, view) != CANCEL_ROUTE
-  view.alert.size = 'full'
-  assert favorites.cancel_bounds(view) is None
-  hidden, _ = guiding(favorites, card=False)
-  assert favorites.cancel_bounds(hidden) is None, 'a hidden turn card hides the X'
-
-
-@pytest.mark.parametrize('display', ['words', 'icons'])
-def test_one_x_ends_a_home_route(favorites, display):
-  view, _ = guiding(favorites)
-  view.customization['layouts']['large']['nav_home']['display'] = display
-  tap(favorites, view, 'nav_home')
-  assert favorites.owner.read()['destination']['name'] == 'My home'
-  assert favorites.cancel_bounds(view) is not None
-  assert favorites.covered('nav_home', view) and favorites.bounds('nav_home', view) is None, 'the X under the card is the only X'
-  tap(favorites, view, 'nav_home')
-  assert favorites.owner.read()['destination']['name'] == 'My home', 'the hidden Home button cannot end the route'
-  tap_cancel(favorites, view)
-  assert favorites.owner.read()['destination'] is None
-  assert not favorites.covered('nav_home', view) and favorites.bounds('nav_home', view) is not None
-  tap(favorites, view, 'nav_home')
-  view.alert.size = 'full'
-  assert favorites.cancel_bounds(view) is None and not favorites.covered('nav_home', view)
-  view.alert.size = 'none'
-  hidden, _ = guiding(favorites, card=False)
-  hidden.navigation = None
-  hidden.customization['layouts']['large']['nav_card']['enabled'] = False
-  assert favorites.cancel_bounds(hidden) is None and favorites.bounds('nav_home', hidden) is not None, 'no card X: Home keeps its own'
-
-
-def test_cancel_x_moves_above_a_low_card(favorites):
-  view, rect = guiding(favorites)
-  rect.y = VIEWPORT[1] - rect.height
-  x, y, size = favorites.cancel_bounds(view)
-  assert x + size == rect.x + rect.width and y + size + 16 == rect.y
-
-
-def test_cancel_x_ends_a_selected_destination_before_the_route_arrives(favorites):
-  view = state()
-  view.viewport_width = VIEWPORT[0]
-  tap(favorites, view, 'nav_home')
-  assert favorites.owner.read()['destination']['name'] == 'My home'
-  assert favorites.cancel_bounds(view) is not None, 'a destination alone shows the X'
-  tap_cancel(favorites, view)
-  assert favorites.owner.read()['destination'] is None
-  assert favorites.cancel_bounds(view) is None
-
-
-def test_cancel_x_ends_a_searched_place_the_document_does_not_name(favorites):
-  view, _ = guiding(favorites)
-  before = favorites.owner.read()
-  assert before['destination'] is None
-  tap_cancel(favorites, view)
-  after = favorites.owner.read()
-  assert after['revision'] != before['revision'] and after['destination'] is None
-
-
-@pytest.mark.parametrize('change', ['drag', 'offroad', 'alert', 'external_route', 'card_hidden'])
-def test_cancel_x_press_that_changes_does_not_clear(favorites, change):
-  view, _ = guiding(favorites)
-  favorites.owner.select(favorites.document['favorites'][0], 'initial', True)
-  favorites.refresh(force=True)
-  x, y, size = favorites.cancel_bounds(view)
-  x, y = x + size / 2, y + size / 2
-  favorites.touch('down', x, y, view, 1)
-  if change == 'drag':
-    favorites.touch('move', x + 40, y, view, 1)
-  elif change == 'offroad':
-    favorites.authorized = lambda: False
-  elif change == 'alert':
-    view.alert.size = 'full'
-  elif change == 'external_route':
-    favorites.owner.select(favorites.document['favorites'][1], favorites.document['revision'], True)
-  elif change == 'card_hidden':
-    favorites.card_bounds = lambda _state: None
-  expected = favorites.owner.read()
-  favorites.touch('up', x, y, view, 1)
-  assert favorites.owner.read() == expected
-
-
-def test_cancel_x_draws_only_while_shown():
-  rl = Mock()
-  control = ProjectionFavorites(lambda: True, Mock())
-  control.draw_cancel(rl, None)
-  control.document = {'revision': 'r', 'destination': None}
-  idle = state()
-  idle.viewport_width = VIEWPORT[0]
-  control.draw_cancel(rl, idle)
-  rl.draw_circle_v.assert_not_called()
-  control.document['destination'] = {'id': 'x'}
-  control.draw_cancel(rl, idle)
-  rl.draw_circle_v.assert_called_once()
-  assert rl.draw_line_ex.call_count == 2
-  rl.load_texture.assert_not_called()
 
 
 def test_head_unit_touch_packet_reaches_real_navigation_owner(favorites):

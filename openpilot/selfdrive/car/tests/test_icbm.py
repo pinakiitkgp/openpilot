@@ -1,6 +1,5 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
@@ -27,7 +26,6 @@ from openpilot.selfdrive.car.icbm import (
   lead_changed,
   lead_key,
   FAR_LEAD_UNCORROBORATED_DECEL_MS2,
-  GAS_RELEASE_FLOOR_MAX_S,
   INCREASE_AFTER_DECREASE_LOCKOUT_S,
   PRESS_PULSE_S,
   PRESS_SETTLE_S,
@@ -421,11 +419,11 @@ class TestIcbm(unittest.TestCase):
   def _far_lead_args(self):
     # 25e 723.0 s (replay): cruise 80 km/h, cluster 22.22 m/s, chill plan still at the set speed,
     # vision lead 102.7 m closing 7.5 m/s. HEAD returns the set speed here (hold branch).
-    return dict(
-      v_cruise_kph=80.0, speed_cluster_ms=22.22, starpilot_target_speed_ms=0.0,
-      plan_speeds_ms=[22.2, 22.1, 22.0, 22.0, 22.0], lookahead_points=5,
-      allow_plan_decrease=True, lead_present=True, lead_distance_m=102.7, lead_rel_speed_ms=-7.5,
-    )
+    return {
+      "v_cruise_kph": 80.0, "speed_cluster_ms": 22.22, "starpilot_target_speed_ms": 0.0,
+      "plan_speeds_ms": [22.2, 22.1, 22.0, 22.0, 22.0], "lookahead_points": 5,
+      "allow_plan_decrease": True, "lead_present": True, "lead_distance_m": 102.7, "lead_rel_speed_ms": -7.5,
+    }
 
   def test_far_lead_lowers_target_for_closing_lead(self):
     args = self._far_lead_args()
@@ -623,8 +621,9 @@ class TestIcbmLaunch(unittest.TestCase):
   def test_ends_when_set_raised_and_caught_up_to_lead_target(self):
     # Route 262 3:50-4:26: set speed already at the launch target, car following a 35 mph lead.
     set_ms, hold_ms = 49.7 * CV.MPH_TO_MS, 35.0 * CV.MPH_TO_MS
-    step = lambda v, s, h: update_launch_state(True, False, True, v * CV.MPH_TO_MS, False, False, False, self.TARGET,
-                                               set_speed_ms=s, hold_target_ms=h)
+    def step(v, s, h):
+      return update_launch_state(True, False, True, v * CV.MPH_TO_MS, False, False, False, self.TARGET,
+                                 set_speed_ms=s, hold_target_ms=h)
     self.assertFalse(step(34.0, set_ms, hold_ms)[0])
     self.assertTrue(step(30.0, set_ms, hold_ms)[0])  # still catching up to the lead
     self.assertTrue(step(34.0, 25.0 * CV.MPH_TO_MS, hold_ms)[0])  # set speed not raised yet
@@ -934,7 +933,7 @@ class TestModelOnlyFarLead(unittest.TestCase):
     self.assertEqual(get_model_only_far_lead_target_ms(_lead(d_rel=100.0, v_rel=-10.0, v_lead=3.0)), float("inf"))  # radar
     for kw in ({"model_prob": FAR_LEAD_MODEL_ONLY_PROB - 0.05}, {"v_rel": -FAR_LEAD_MODEL_ONLY_CLOSING_MS + 0.5},
                {"status": False}):
-      args = dict(d_rel=100.0, v_rel=-10.0, v_lead=3.0, radar=False, track_id=-1, model_prob=0.6) | kw
+      args = {"d_rel": 100.0, "v_rel": -10.0, "v_lead": 3.0, "radar": False, "track_id": -1, "model_prob": 0.6} | kw
       self.assertEqual(get_model_only_far_lead_target_ms(_lead(**args)), float("inf"), kw)
     self.assertEqual(get_model_only_far_lead_target_ms(None), float("inf"))
 

@@ -13,13 +13,29 @@ import pytest
 from openpilot.starpilot.ui.appearance_preferences import OnroadAppearance
 from openpilot.starpilot.ui.onroad_customization import (
   CLOCK_WIDGET, DEFAULT_WIDGET_ORDER, MAX_BYTES, STOPPED_TIMER_WIDGET, customization_metadata, default_document, offset, read_customization,
-  validate_document, decode_document, widget_palette, rgba, widget_size)
+  validate_document, camera_widgets, decode_document, widget_palette, rgba, widget_size)
 from openpilot.starpilot.ui.onroad_compact_widgets import CompactHudRenderer
 from openpilot.starpilot.ui.onroad_large_widgets import CurrentSpeedHud, UnifiedSpeedWidget, SteeringWheelWidget
 from openpilot.starpilot.ui.onroad_state import (
   AlertSize, ObservationKind, OnroadAlert, OnroadInput, OnroadRequest, OnroadState, SpeedLimitObservation, slc_controls, speed_limit_bounds)
 from openpilot.starpilot.ui.presentation import Profile
+from openpilot.starpilot.ui.road_colors import lead_marker_color
 from openpilot.starpilot.ui.tests.test_unified_speed_native import foreground_calls
+
+
+def test_lead_marker_color_is_optional_and_kept_per_profile():
+  doc = default_document()
+  assert lead_marker_color(doc['roadColors']['large'], 1.0) is None
+  doc['roadColors']['large']['leadMarker'] = '#22ccff80'
+  saved = validate_document(doc)
+  assert 'leadMarker' not in saved['roadColors']['compact']
+  assert saved['roadColors']['large']['leadMarker'] == '#22CCFF80'
+  color = lead_marker_color(saved['roadColors']['large'], .5)
+  assert color is not None
+  assert (color.r, color.g, color.b, color.a) == (34, 204, 255, 64)
+  doc['roadColors']['large']['leadMarker'] = 'red'
+  with pytest.raises(ValueError):
+    validate_document(doc)
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +63,7 @@ def test_v12_portrait_upgrade_preserves_preferences_and_is_idempotent():
   import copy
   old = default_document()
   old['version'] = 12
+  old['layouts']['large']['cruise_limits'].update(x=88, y=75)
   old['layouts']['compact']['speed_limit'].update(x=330, y=20)
   old['layouts']['large']['current_speed'].update(x=700, enabled=False)
   old['widgetColors']['large']['current_speed'] = {'text': '#ABCDEF80'}
@@ -54,24 +71,44 @@ def test_v12_portrait_upgrade_preserves_preferences_and_is_idempotent():
   before = copy.deepcopy(old)
   updated = validate_document(old)
   expected = copy.deepcopy(old)
-  expected['version'] = 14
-  expected['layouts']['compact']['speed_limit'].update(x=320, y=16)
+  expected['version'] = 20
+  expected['layouts']['large']['cruise_limits'] = default_document()['layouts']['large']['cruise_limits']
+  expected['layouts']['compact']['speed_limit'].update(x=314, y=10)
   assert old == before and updated == expected
   assert validate_document(updated) == updated
 
 
-def test_v12_edge_placements_remain_bounded_even_with_confirmation_disabled():
+def test_v12_layout_that_hid_speed_limit_actions_makes_room_for_the_sign_chooser():
   old = default_document()
   old['version'] = 12
   for layout in old['layouts'].values():
-    layout['speed_limit_actions']['enabled'] = False
-  old['layouts']['large']['cruise_limits']['y'] = 882
+    layout['speed_limit_actions'] = {'x': 0, 'y': 0, 'enabled': False}
+  old['layouts']['large']['cruise_limits'].update(x=500, y=882)
   old['layouts']['compact']['speed_limit'].update(x=358, y=108)
   updated = validate_document(old)
-  assert updated['layouts']['large']['cruise_limits']['y'] == 856
-  assert updated['layouts']['compact']['speed_limit'] == {'x': 348, 'y': 96, 'enabled': True}
+  assert updated['layouts']['large']['cruise_limits'] == default_document()['layouts']['large']['cruise_limits']
+  assert updated['layouts']['compact']['speed_limit'] == {'x': 314, 'y': 10, 'enabled': True}
   assert validate_document(updated) == updated
-  assert all(not layout['speed_limit_actions']['enabled'] for layout in updated['layouts'].values())
+  assert all('speed_limit_actions' not in layout for layout in updated['layouts'].values())
+
+
+def test_v15_drops_speed_limit_actions_and_keeps_everything_else():
+  import copy
+  current = default_document()
+  current['layouts']['large']['current_speed'].update(x=700, enabled=False)
+  current['widgetOrder'] = {profile: list(order) for profile, order in DEFAULT_WIDGET_ORDER.items()}
+  old = copy.deepcopy(current)
+  old['version'] = 15
+  for profile, layout in old['layouts'].items():
+    layout['speed_limit_actions'] = {'x': 146, 'y': 44, 'enabled': False}
+    old['widgetColors'][profile]['speed_limit_actions'] = {'text': '#12345678'}
+    old['widgetOrder'][profile].insert(1, 'speed_limit_actions')
+  before = copy.deepcopy(old)
+  assert validate_document(old) == current
+  assert old == before
+  current['layouts']['large']['speed_limit_actions'] = {'x': 146, 'y': 44, 'enabled': True}
+  with pytest.raises(ValueError, match='widget IDs'):
+    validate_document(current)
 
 
 @pytest.mark.parametrize('sign_y', [12, 16, 20])
@@ -86,8 +123,8 @@ def test_v13_notice_upgrade_preserves_preferences_and_only_moves_a_conflicting_s
   before = copy.deepcopy(old)
   updated = validate_document(old)
   expected = copy.deepcopy(old)
-  expected['version'] = 14
-  expected['layouts']['compact']['speed_limit']['y'] = min(sign_y, 16)
+  expected['version'] = 20
+  expected['layouts']['compact']['speed_limit']['y'] = min(sign_y, 10)
   assert old == before and updated == expected
   assert validate_document(updated) == updated
 
@@ -97,21 +134,6 @@ def test_compact_notice_is_reserved_even_when_the_shorter_buttons_would_fit():
   document['layouts']['compact']['speed_limit']['y'] = 20
   with pytest.raises(ValueError, match='confirmation'):
     validate_document(document)
-  document['layouts']['compact']['speed_limit_actions']['enabled'] = False
-  assert validate_document(document) == document
-
-
-@pytest.mark.parametrize('separate', [False, True])
-def test_v12_source_attachment_follows_the_new_row_without_moving_custom_actions(separate):
-  old = default_document()
-  old.update(version=12, speedSources=True, speedSourcesCard=separate)
-  actions = old['layouts']['large']['speed_limit_actions']
-  actions['y'] = 367 if separate else 359
-  updated = validate_document(old)
-  assert updated['layouts']['large']['speed_limit_actions']['y'] == (389 if separate else 381)
-  assert validate_document(updated) == updated
-  actions.update(x=600, y=400)
-  assert validate_document(old)['layouts']['large']['speed_limit_actions'] == actions
 
 
 def test_current_portrait_layout_rejects_a_chooser_outside_the_compact_screen():
@@ -130,7 +152,7 @@ def test_defaults_and_metadata_are_independent_and_valid():
         **widget["default"], **({"size": widget["width"]} if key == "steering_wheel" else {})}
       assert offset(document, profile, key) == (0, 0)
   document["layouts"]["large"]["current_speed"]["x"] = 50
-  assert default_document()["layouts"]["large"]["current_speed"]["x"] == 640
+  assert default_document()["layouts"]["large"]["current_speed"]["x"] == 88
 
 
 @pytest.mark.parametrize('custom', (False, True))
@@ -155,22 +177,19 @@ def test_personality_upgrade_adds_large_widget_without_losing_saved_layout(custo
 @pytest.mark.parametrize('version', (10, 11))
 @pytest.mark.parametrize('separate', (False, True))
 @pytest.mark.parametrize('lower', (False, True))
-def test_source_attachment_saves_real_bounded_positions_without_changing_input(version, separate, lower):
+def test_sources_keep_the_card_on_screen_without_changing_input(version, separate, lower):
   import copy
-  from openpilot.starpilot.ui.onroad_customization import placement
   document = default_document()
+  document['layouts']['large']['cruise_limits'].update(x=88, y=75)
   document.update(version=version, speedSources=True, speedSourcesCard=separate)
   if lower:
-    document['layouts']['large']['cruise_limits']['y'] = 690
-    document['layouts']['large']['speed_limit_actions']['y'] = 882
+    document['layouts']['large']['cruise_limits'].update(x=500, y=690)
   before = copy.deepcopy(document)
   saved = validate_document(document)
-  card, actions = (saved['layouts']['large'][key] for key in ('cruise_limits', 'speed_limit_actions'))
+  card = saved['layouts']['large']['cruise_limits']
   assert document == before and validate_document(saved) == saved
-  assert placement(saved, 'large', 'speed_limit_actions') == actions
-  assert actions['y'] == card['y'] + widget_size(saved, 'large', 'cruise_limits')[1] + 8
-  assert actions['y'] + widget_size(saved, 'large', 'speed_limit_actions')[1] <= 1050
-  assert actions['y'] == (389 if separate else 381)
+  # A low card's chooser would cover the torque bar, so it returns to its default.
+  assert card == default_document()['layouts']['large']['cruise_limits']
 
 
 def test_v7_speed_layout_migration_is_bounded_non_mutating_and_idempotent():
@@ -183,7 +202,6 @@ def test_v7_speed_layout_migration_is_bounded_non_mutating_and_idempotent():
       document['layouts'][profile][key].update(x=x, y=y)
   document['layouts']['large']['cem_gauge'].update(x=480, y=99)
   document['layouts']['large']['cruise_limits']['x'] = 1510
-  document['layouts']['large']['speed_limit_actions'].update(x=1510, y=900)
   document['layouts']['compact']['max_speed']['y'] = 60
   document['layouts']['compact']['speed_limit'].update(x=330, y=20)
   document['layouts']['large']['current_speed'].update(x=700, y=100, enabled=False)
@@ -192,12 +210,11 @@ def test_v7_speed_layout_migration_is_bounded_non_mutating_and_idempotent():
   original = copy.deepcopy(document)
   migrated = validate_document(document)
   assert document == original
-  assert migrated['version'] == 14 and validate_document(migrated) == migrated
-  assert migrated['layouts']['large']['cruise_limits']['x'] == 1437
-  assert migrated['layouts']['large']['speed_limit_actions'] == {'x': 1510, 'y': 882, 'enabled': True}
+  assert migrated['version'] == 20 and validate_document(migrated) == migrated
+  assert migrated['layouts']['large']['cruise_limits']['x'] == 1510
   assert migrated['layouts']['large']['current_speed'] == original['layouts']['large']['current_speed']
   assert migrated['layouts']['large']['cem_gauge'] == {'x': 56, 'y': 536, 'enabled': True}
-  assert migrated['layouts']['compact']['speed_limit']['x'] == 320
+  assert migrated['layouts']['compact']['speed_limit']['x'] == 314
   assert migrated['layouts']['compact']['max_speed']['y'] == 60
   assert migrated['widgetColors'] == original['widgetColors'] and migrated['speedSources']
   document['layouts']['large']['cruise_limits']['x'] = 2000
@@ -222,51 +239,50 @@ def test_v8_restores_only_compact_speed_defaults_and_preserves_customizations(cu
   original = copy.deepcopy(document)
   migrated = validate_document(document)
   assert document == original
-  assert migrated['version'] == 14 and validate_document(migrated) == migrated
+  assert migrated['version'] == 20 and validate_document(migrated) == migrated
   assert migrated['layouts']['large'] == document['layouts']['large']
   assert migrated['widgetColors'] == document['widgetColors']
   assert migrated['widgetOrder'] == document['widgetOrder']
-  expected = document['layouts']['compact']['speed_limit'] if custom else {'x': 320, 'y': 16, 'enabled': True}
+  expected = document['layouts']['compact']['speed_limit'] if custom else {'x': 314, 'y': 10, 'enabled': True}
   assert migrated['layouts']['compact']['speed_limit'] == expected
-  assert migrated['layouts']['compact']['max_speed']['x'] == 0
-  assert migrated['layouts']['compact']['speed_limit_actions'] == {'x': 146, 'y': 44, 'enabled': True}
+  assert migrated['layouts']['compact']['max_speed']['x'] == (50 if custom else 6)
 
 
 def test_v8_compact_speed_widgets_at_old_edges_stay_in_bounds_after_upgrade():
   from openpilot.starpilot.ui.onroad_customization import COMPACT_SPEED_LAYOUT_V8
   document = default_document()
+  document['layouts']['large']['cruise_limits'].update(x=88, y=75)
   document['version'] = 8
   for key, (_, _, x, y) in COMPACT_SPEED_LAYOUT_V8.items():
     document['layouts']['compact'][key].update(x=x, y=y)
   document['layouts']['compact']['max_speed'].update(x=330, y=126)
   document['layouts']['compact']['speed_limit'].update(x=212, y=158)
   migrated = validate_document(document)
-  assert migrated['layouts']['compact']['max_speed'] == {'x': 0, 'y': 0, 'enabled': True}
-  assert migrated['layouts']['compact']['speed_limit'] == {'x': 320, 'y': 16, 'enabled': True}
+  assert migrated['layouts']['compact']['max_speed'] == {'x': 6, 'y': 6, 'enabled': True}
+  assert migrated['layouts']['compact']['speed_limit'] == {'x': 314, 'y': 10, 'enabled': True}
   assert validate_document(migrated) == migrated
 
 
-def test_v8_actionless_layout_preserves_customizations_when_adding_compact_actions():
+def test_v8_layout_without_rails_preserves_customizations():
   import copy
   from openpilot.starpilot.ui.onroad_customization import COMPACT_SPEED_LAYOUT_V8, RAIL_WIDGETS
   document = default_document()
   document['version'] = 8
   for key, (_, _, x, y) in COMPACT_SPEED_LAYOUT_V8.items():
     document['layouts']['compact'][key].update(x=x, y=y)
-  large_actions = document['layouts']['large'].pop('speed_limit_actions')
-  for key in ('speed_limit_actions', *RAIL_WIDGETS):
+  for key in RAIL_WIDGETS:
     del document['layouts']['compact'][key]
   document['layouts']['large']['current_speed']['x'] = 700
+  document['layouts']['large']['cruise_limits'].update(x=1100, y=180)
   document['layouts']['compact']['speed_limit'].update(x=100, y=40)
   document['palette']['text'] = '#ABCD1234'
   document['widgetColors']['compact']['max_speed'] = {'text': '#12345678'}
   original = copy.deepcopy(document)
   migrated = validate_document(document)
   assert document == original
-  assert migrated['version'] == 14 and validate_document(migrated) == migrated
-  assert migrated['layouts']['large'] == {**original['layouts']['large'], 'speed_limit_actions': large_actions}
+  assert migrated['version'] == 20 and validate_document(migrated) == migrated
+  assert migrated['layouts']['large'] == original['layouts']['large']
   assert migrated['layouts']['compact']['speed_limit'] == default_document()['layouts']['compact']['speed_limit']
-  assert migrated['layouts']['compact']['speed_limit_actions'] == {'x': 146, 'y': 44, 'enabled': True}
   assert migrated['palette'] == original['palette']
   assert migrated['widgetColors'] == original['widgetColors']
 
@@ -300,22 +316,22 @@ def test_clock_format_preference_defaults_migrates_and_validates():
     validate_document(document)
 
 
-@pytest.mark.parametrize("widget,x,y", [("max_speed", 174, 25), ("steering_wheel", 174, 137)])
-def test_protected_compact_actions_reject_actual_overlap(widget, x, y):
+def test_old_compact_action_area_is_free_but_set_speed_stays_clear_of_the_chooser():
   document = default_document()
-  document["layouts"]["compact"][widget].update(x=x, y=y)
-  with pytest.raises(ValueError, match="protected"):
+  document["layouts"]["compact"]["steering_wheel"].update(x=174, y=137)
+  assert validate_document(document) == document
+  document["layouts"]["compact"]["max_speed"].update(x=174, y=25)
+  with pytest.raises(ValueError, match="confirmation"):
     validate_document(document)
 
 
-@pytest.mark.parametrize("widget,x,y", [("speed_limit", 320, 16), ("max_speed", 0, 0), ("steering_wheel", 78, 174)])
-def test_protected_zone_edge_touch_is_valid(widget, x, y):
+@pytest.mark.parametrize("widget,x,y", [("speed_limit", 320, 10), ("max_speed", 0, 0), ("steering_wheel", 78, 174)])
+def test_compact_edge_placements_are_valid(widget, x, y):
   document = default_document()
   document["layouts"]["compact"][widget].update(x=x, y=y)
   assert validate_document(document) == document
   zones = customization_metadata()["profiles"]["compact"]["reservedZones"]
   assert zones == []
-  assert customization_metadata()["profiles"]["compact"]["protectedWidget"] == "speed_limit_actions"
 
 
 @pytest.mark.parametrize("change", [
@@ -348,7 +364,6 @@ def test_mode_widget_defaults_off_without_resetting_saved_layouts():
   key = 'driving_mode_descriptions'
   document = default_document()
   document['layouts']['large']['current_speed'].update(x=700, y=100, enabled=False)
-  document['layouts']['compact']['speed_limit_actions']['y'] = 44
   for layout in document['layouts'].values():
     assert layout.pop(key)['enabled'] is False
   migrated = validate_document(document)
@@ -358,10 +373,6 @@ def test_mode_widget_defaults_off_without_resetting_saved_layouts():
     assert migrated['layouts'][profile][key]['enabled'] is False
   migrated['layouts']['large'][key].update(enabled=True, x=300, y=600)
   assert validate_document(migrated) == migrated
-  migrated['layouts']['compact'][key]['enabled'] = True
-  migrated['layouts']['compact'][key]['y'] = 130
-  with pytest.raises(ValueError, match='protected speed limit actions'):
-    validate_document(migrated)
 
 
 def test_saved_valid_layouts_survive_independently():
@@ -374,6 +385,7 @@ def test_saved_valid_layouts_survive_independently():
 
 def test_v3_layout_migrates_wheel_size_without_changing_saved_placement_or_color():
   document = default_document()
+  document['layouts']['large']['cruise_limits'].update(x=88, y=75)
   document["version"] = 3
   del document["layouts"]["large"]["cem_gauge"]  # Version 3 predates the CEM gauge.
   document["palette"]["text"] = "#ABCDEF80"
@@ -382,7 +394,7 @@ def test_v3_layout_migrates_wheel_size_without_changing_saved_placement_or_color
   for profile in ("large", "compact"):
     del document["layouts"][profile]["steering_wheel"]["size"]
   migrated = validate_document(document)
-  assert migrated["version"] == 14
+  assert migrated["version"] == 20
   assert migrated["palette"] == document["palette"]
   assert migrated["layouts"]["large"]["steering_wheel"] == {"x": 1300, "y": 100, "enabled": False, "size": 192}
   assert migrated["layouts"]["compact"]["steering_wheel"] == {"x": 90, "y": 130, "enabled": True, "size": 50}
@@ -402,7 +414,6 @@ def test_pre_action_saved_layout_migrates_without_losing_positions_or_palette(re
   for key in ("model_confidence", "conditional_mode", "following_distance"):
     del document["layouts"]["compact"][key]
   for layout in document["layouts"].values():
-    del layout["speed_limit_actions"]
     del layout["steering_wheel"]["size"]
     for key in removed:
       del layout[key]
@@ -416,25 +427,12 @@ def test_pre_action_saved_layout_migrates_without_losing_positions_or_palette(re
       assert migrated["layouts"][profile][key] == {
         **position, **({"size": customization_metadata()["profiles"][profile]["widgets"][key]["width"]}
                      if key == "steering_wheel" else {})}
-  assert migrated["layouts"]["large"]["speed_limit_actions"] == {"x": 312, "y": 367, "enabled": False}
-  assert migrated["layouts"]["compact"]["speed_limit_actions"] == default_document()["layouts"]["compact"]["speed_limit_actions"]
-
-
-def test_malformed_pre_action_cruise_placement_is_rejected():
-  document = default_document()
-  for key in ("model_confidence", "conditional_mode", "following_distance"):
-    del document["layouts"]["compact"][key]
-  for layout in document["layouts"].values():
-    del layout["speed_limit_actions"]
-  document["layouts"]["large"]["cruise_limits"]["x"] = "moved"
-  with pytest.raises(ValueError, match="Invalid widget placement"):
-    validate_document(document)
 
 
 def test_duplicate_key_cannot_apply_otherwise_valid_placement():
   document = default_document()
   document["layouts"]["large"]["current_speed"]["x"] = 100
-  raw = json.dumps(document).replace('"version": 14', '"version": 11, "version": 11').encode()
+  raw = json.dumps(document).replace('"version": 20', '"version": 11, "version": 11').encode()
   with patch("openpilot.starpilot.ui.onroad_customization.read_saved", return_value=(raw, True)):
     assert read_customization(Mock()) == default_document()
 
@@ -442,28 +440,18 @@ def test_duplicate_key_cannot_apply_otherwise_valid_placement():
 @pytest.mark.parametrize('sources', [False, True])
 def test_v9_large_sign_migration_preserves_customizations_and_clamps_bottom_edge(sources):
   from copy import deepcopy
+  from openpilot.starpilot.ui.large_speed_geometry import CARD_HEIGHT, SOURCE_ROW_HEIGHT
   old = default_document()
+  old['layouts']['large']['cruise_limits'].update(x=88, y=75)
   old['version'] = 9
   old['speedSources'] = sources
   old['layouts']['large']['cruise_limits'].update(y=918)
-  old['layouts']['large']['speed_limit_actions'].update(x=250, y=400)
   before = deepcopy(old)
   updated = validate_document(old)
   assert old == before
-  assert updated['version'] == 14
-  assert updated['layouts']['large']['cruise_limits']['y'] == default_document()['layouts']['large']['cruise_limits']['y']
-  assert updated['layouts']['large']['speed_limit_actions'] == before['layouts']['large']['speed_limit_actions']
+  assert updated['version'] == 20
+  assert updated['layouts']['large']['cruise_limits']['y'] == 1050 - CARD_HEIGHT - (SOURCE_ROW_HEIGHT if sources else 0)
   assert updated['layouts']['compact'] == before['layouts']['compact']
-  assert validate_document(updated) == updated
-
-
-def test_v9_moves_only_actions_paired_with_the_old_large_speed_group():
-  old = default_document()
-  old['version'] = 9
-  old['layouts']['large']['cruise_limits'].update(x=188, y=95)
-  old['layouts']['large']['speed_limit_actions'].update(x=200, y=268)
-  updated = validate_document(old)
-  assert updated['layouts']['large']['speed_limit_actions'] == {'x': 212, 'y': 287, 'enabled': True}
   assert validate_document(updated) == updated
 
 
@@ -505,16 +493,15 @@ def test_resized_wheel_draw_and_touch_share_large_bounds():
   assert emit.call_count == 2
 
 
-def test_compact_resize_rejects_protected_overlap_and_other_widget_sizes():
+def test_compact_resize_and_other_widget_sizes():
   document = default_document()
   document["layouts"]["compact"]["steering_wheel"].update(size=70, y=52)
   assert validate_document(document) == document
   assert widget_size(document, "compact", "steering_wheel") == (70, 70)
   document["layouts"]["compact"]["steering_wheel"].update(x=150, y=150)
-  with pytest.raises(ValueError, match="protected"):
-    validate_document(document)
+  assert validate_document(document) == document
   document = default_document()
-  document["layouts"]["compact"]["speed_limit_actions"]["size"] = 70
+  document["layouts"]["compact"]["max_speed"]["size"] = 70
   with pytest.raises(ValueError, match="placement"):
     validate_document(document)
 
@@ -557,12 +544,16 @@ def test_large_draw_origins_and_wheel_input_move_together():
   fonts = NS(profile=Profile.LARGE, measure=lambda *a, **k: NS(width=10, height=20), vertical_ink=lambda text, role, size: (0., size * .7),
              horizontal_ink=lambda text, role, size: (0., 10.), draw=Mock())
   content = rl.Rectangle(30, 30, 1800, 1020)
-  with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card") as card, patch.object(rl, "draw_line_ex"):
+  with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card") as card, \
+       patch.object(rl, "draw_line_ex"), patch.object(rl, "draw_rectangle"), \
+       patch("openpilot.starpilot.ui.horizon.label") as hlabel:
     UnifiedSpeedWidget(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
     card.assert_not_called()
-    assert foreground_calls(fonts.draw)[0].args[3:5] == pytest.approx((275, 106.07), abs=.01)
-  CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
-  assert foreground_calls(fonts.draw)[-2].args[3:5] == (965, 112)
+    assert [c.args[:3] for c in hlabel.call_args_list[:2]] == [('MAX', 1001, 175), ('50', 999, 213)]
+  with patch("openpilot.starpilot.ui.horizon.label") as hlabel:
+    CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
+  assert foreground_calls(fonts.draw)[-1].args[3:5] == (923, 153)
+  assert hlabel.call_args.args[:3] == ('MPH', pytest.approx(893.25), 306)
   wheel = SteeringWheelWidget(Path('/unused'))
   wheel._texture = Mock()
   with patch.object(rl, "draw_circle") as circle, patch.object(rl, "draw_texture_pro"):
@@ -585,18 +576,22 @@ def test_large_draw_origins_and_wheel_input_move_together():
 
 
 def test_frozen_default_draw_geometry_and_neutral_colors():
-  state = road()
+  document = default_document()
+  document['layouts']['large']['current_speed'].update(x=640, y=30)
+  state = road(document)
   fonts = NS(profile=Profile.LARGE, measure=lambda *a, **k: NS(width=10, height=20), vertical_ink=lambda text, role, size: (0., size * .7),
              horizontal_ink=lambda text, role, size: (0., 10.), draw=Mock())
   content = rl.Rectangle(30, 30, 1800, 1020)
-  with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card") as card, patch.object(rl, "draw_line_ex"):
+  with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card") as card, \
+       patch.object(rl, "draw_line_ex"), patch.object(rl, "draw_rectangle"), \
+       patch("openpilot.starpilot.ui.horizon.label") as hlabel:
     UnifiedSpeedWidget(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
     card.assert_not_called()
-    assert fonts.draw.call_args_list[0].args[0] == 'SET'
-    assert foreground_calls(fonts.draw)[0].args[3:5] == pytest.approx((175, 86.07), abs=.01)
-  CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
-  assert foreground_calls(fonts.draw)[-2].args[3:5] == (925, 72)
-  assert foreground_calls(fonts.draw)[-1].args[3:5] == pytest.approx((925, 215.2))
+    assert [c.args[:3] for c in hlabel.call_args_list[:2]] == [('MAX', 961, 135), ('50', 959, 173)]
+  with patch("openpilot.starpilot.ui.horizon.label") as hlabel:
+    CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
+  assert foreground_calls(fonts.draw)[-1].args[3:5] == (883, 113)
+  assert hlabel.call_args.args[:3] == ('MPH', pytest.approx(853.25), 266)
   wheel = SteeringWheelWidget(Path('/unused'))
   wheel._texture = Mock()
   with patch.object(rl, "draw_circle") as circle, patch.object(rl, "draw_texture_pro"):
@@ -655,7 +650,6 @@ def test_saved_six_widget_layout_adds_only_default_rail_positions():
   document = default_document()
   for key in ("model_confidence", "conditional_mode", "following_distance"):
     del document["layouts"]["compact"][key]
-  document["layouts"]["compact"]["speed_limit_actions"].update(x=162, enabled=False)
   document["palette"]["text"] = "#ABCD1234"
   migrated = validate_document(document)
   assert migrated["palette"] == document["palette"]
@@ -682,9 +676,6 @@ def test_movable_rail_keeps_limits_and_does_not_cover_active_alerts():
     widget._conditional.reset_mock()
     widget.render(rl.Rectangle(0, 0, 536, 240), road(document, alert=OnroadAlert(size=AlertSize.FULL)))
     widget._conditional.assert_not_called()
-  document["layouts"]["compact"]["conditional_mode"].update(x=200, y=107)
-  with pytest.raises(ValueError, match="protected"):
-    validate_document(document)
   document["layouts"]["compact"]["conditional_mode"].update(x=477, y=0)
   with pytest.raises(ValueError, match="bounds"):
     validate_document(document)
@@ -694,6 +685,7 @@ def test_v1_palette_positions_and_visibility_migrate_without_mutating_source():
   import copy
 
   old = default_document()
+  old['layouts']['large']['cruise_limits'].update(x=88, y=75)
   old['version'] = 1
   del old['layouts']['large']['cem_gauge']  # Version 1 predates the CEM gauge.
   del old['widgetColors']
@@ -706,10 +698,13 @@ def test_v1_palette_positions_and_visibility_migrate_without_mutating_source():
   original = copy.deepcopy(old)
   result = decode_document(json.dumps(old).encode())
   assert old == original
-  assert result['version'] == 14
+  assert result['version'] == 20
   assert result['palette'] == old['palette']
   for profile, layout in old['layouts'].items():
     for key, position in layout.items():
+      if profile == 'large' and key == 'cruise_limits':
+        assert result['layouts'][profile][key] == default_document()['layouts'][profile][key]
+        continue
       assert result['layouts'][profile][key] == {
         **position, **({'size': customization_metadata()['profiles'][profile]['widgets'][key]['width']}
                      if key == 'steering_wheel' else {})}
@@ -745,8 +740,9 @@ def test_widget_color_isolation_and_native_text_resolution():
   assert widget_palette(validated, 'compact', 'conditional_mode')['cardFill'] == '#00000000'
   fonts = NS(profile=Profile.LARGE, measure=lambda *a, **k: NS(width=10, height=20), vertical_ink=lambda text, role, size: (0., size * .7),
              horizontal_ink=lambda text, role, size: (0., 10.), draw=Mock())
-  CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(rl.Rectangle(30, 30, 1800, 1020), road(validated))
-  actual = foreground_calls(fonts.draw)[0].args[-1]
+  with patch("openpilot.starpilot.ui.horizon.label"):
+    CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(rl.Rectangle(30, 30, 1800, 1020), road(validated))
+  actual = foreground_calls(fonts.draw)[-1].args[-1]
   assert (actual.r, actual.g, actual.b, actual.a) == (170, 187, 204, 221)
 
 
@@ -822,11 +818,10 @@ def test_driver_frame_matches_native_preview_and_keeps_face_renderer_separate(mo
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_small_sign_action_overlap_roundtrips_without_hiding_sign(enabled):
+def test_small_sign_roundtrips_without_hiding_sign(enabled):
   document = default_document()
   large = json.loads(json.dumps(document["layouts"]["large"]))
-  document["layouts"]["compact"]["speed_limit"].update(x=320, y=16, enabled=enabled)
-  document["layouts"]["compact"]["speed_limit_actions"].update(x=150, y=44)
+  document["layouts"]["compact"]["speed_limit"].update(x=320, y=10, enabled=enabled)
   assert decode_document(json.dumps(validate_document(document))) == document
   assert document["layouts"]["large"] == large
   observation = SpeedLimitObservation(kind=ObservationKind.VALID, speed_limit_mps=20,
@@ -840,7 +835,6 @@ def test_overlapping_sign_stays_visible_and_chooser_keeps_exact_input():
   from openpilot.starpilot.ui.onroad_state import SlcActionKind
   from openpilot.starpilot.ui.tests.test_slc_ui_actions import tap_sign, tap_control
   document = default_document()
-  document['layouts']['compact']['speed_limit_actions'].update(x=150, y=44)
   observation = SpeedLimitObservation(kind=ObservationKind.VALID, speed_limit_mps=20,
                                      pending_speed_limit_mps=15, session_id='drive', decision_id=1,
                                      presentation_id=2, action_enabled=True)
@@ -864,28 +858,30 @@ def test_overlapping_sign_stays_visible_and_chooser_keeps_exact_input():
 
 
 @pytest.mark.parametrize('profile', ['large', 'compact'])
-def test_pip_circles_are_independent_widgets_and_migrate_old_camera_pair(profile):
+def test_pip_widgets_match_device_geometry_and_migrate_old_camera_pair(profile):
   import copy
   document = default_document()
   metadata = customization_metadata()['profiles'][profile]['widgets']
   assert 'vasm' not in metadata
-  for key in ('pip_left', 'pip_right'):
+  for key in camera_widgets(profile):
     assert metadata[key]['kind'] == 'pip_camera'
-    assert metadata[key]['width'] == metadata[key]['height']
-  right = copy.deepcopy(document['layouts'][profile]['pip_right'])
+    assert metadata[key]['label'] == (f"Adj Spot Camera {key.removeprefix('pip_').title()}" if profile == 'large' else 'Adj Spot Camera')
+    assert (metadata[key]['width'], metadata[key]['height']) == ((600, 600) if profile == 'large' else (476, 240))
+  right = copy.deepcopy(document['layouts']['large']['pip_right'])
   document['layouts'][profile]['pip_left']['enabled'] = False
-  assert validate_document(document)['layouts'][profile]['pip_right'] == right
+  assert validate_document(document)['layouts']['large']['pip_right'] == right
 
   legacy = copy.deepcopy(document)
   for name, layout in legacy['layouts'].items():
     layout.pop('pip_left')
-    layout.pop('pip_right')
+    layout.pop('pip_right', None)
     layout['vasm'] = {'x': 1200 if name == 'large' else 300, 'y': 650 if name == 'large' else 30, 'enabled': False}
   migrated = validate_document(legacy)
   for name, layout in migrated['layouts'].items():
     assert 'vasm' not in layout
-    assert not layout['pip_left']['enabled'] and not layout['pip_right']['enabled']
-    assert layout['pip_left']['x'] <= layout['pip_right']['x']
+    assert all(not layout[key]['enabled'] for key in camera_widgets(name))
+    if name == 'large':
+      assert layout['pip_left']['x'] <= layout['pip_right']['x']
     assert layout['current_speed' if name == 'large' else 'max_speed'] == document['layouts'][name]['current_speed' if name == 'large' else 'max_speed']
   assert validate_document(migrated) == migrated
 
@@ -1001,6 +997,7 @@ def test_big_widgets_can_use_the_space_a_hidden_sidebar_adds():
   speed = document["layouts"]["large"]["current_speed"]
   assert widgets["current_speed"]["bounds"]["x"] == 30 - 150 and widgets["steering_wheel"]["bounds"]["x"] == 30 - 300
   assert all(widget["expandable"] for widget in widgets.values())
+  document['centerSpeedDisplay'] = True
   speed["x"] = 30 - 150
   assert validate_document(document)["layouts"]["large"]["current_speed"]["x"] == -120
   speed["x"] = 30 - 151
@@ -1009,9 +1006,9 @@ def test_big_widgets_can_use_the_space_a_hidden_sidebar_adds():
   # Every widget reaches the right edge of the full screen, and not past it.
   for key in widgets:
     document = default_document()
-    document["layouts"]["large"]["speed_limit_actions"]["enabled"] = False
+    document["layouts"]["large"]["cruise_limits"]["enabled"] = False
     placed, width = document["layouts"]["large"][key], widget_size(document, "large", key)[0]
-    placed["x"] = 2130 - width - ANCHOR_SHIFT.get(key, 0) * 300
+    placed["x"] = 2130 - width - (0 if key == "current_speed" else ANCHOR_SHIFT.get(key, 0)) * 300
     validate_document(document)
     placed["x"] += 1
     with pytest.raises(ValueError):
@@ -1020,12 +1017,12 @@ def test_big_widgets_can_use_the_space_a_hidden_sidebar_adds():
 
 @pytest.mark.parametrize("right,bottom", [(False, False), (False, True), (True, False), (True, True)])
 def test_every_large_widget_reaches_each_corner_and_fits_when_sidebar_returns(right, bottom):
-  from openpilot.starpilot.ui.onroad_customization import ANCHOR_SHIFT, PROFILES, fit_to_road
+  from openpilot.starpilot.ui.onroad_customization import PROFILES, fit_to_road, widget_anchor_shift
   for key in PROFILES["large"]["widgets"]:
     document = default_document()
-    document["layouts"]["large"]["speed_limit_actions"]["enabled"] = False
+    document["layouts"]["large"]["cruise_limits"]["enabled"] = False
     width, height = widget_size(document, "large", key)
-    shift = ANCHOR_SHIFT.get(key, 0) * 300
+    shift = widget_anchor_shift(document, key) * 300
     x, y = (2130 - width if right else 30) - shift, 1050 - height if bottom else 30
     document["layouts"]["large"][key].update(x=x, y=y)
     assert validate_document(document)["layouts"]["large"][key]["x"] == x
@@ -1043,14 +1040,15 @@ def test_fit_to_road_pulls_widgets_in_only_where_the_road_is_narrower():
   large["stopped_timer"]["x"] = 2130 - 660
   large["steering_wheel"]["x"] = -270
   large["current_speed"]["x"] = -120
+  document["centerSpeedDisplay"] = True
   assert fit_to_road(document, 2160) is document
   fitted = fit_to_road(document, 1860)["layouts"]["large"]
   assert fitted["stopped_timer"]["x"] == 1830 - 660
   assert fitted["steering_wheel"]["x"] == 30
   assert fitted["current_speed"]["x"] == 30
-  assert fitted["cruise_limits"] is large["cruise_limits"]
+  assert fitted["cruise_limits"]["x"] == 1590
   assert large["stopped_timer"]["x"] == 2130 - 660
-  assert fit_to_road(default_document(), 1860)["layouts"]["large"] == default_document()["layouts"]["large"]
+  assert fit_to_road(default_document(), 1860)["layouts"]["large"]["current_speed"] == default_document()["layouts"]["large"]["current_speed"]
 
 
 def test_jetlink_status_is_an_opt_in_big_widget_with_background_opacity():
@@ -1067,3 +1065,129 @@ def test_jetlink_status_is_an_opt_in_big_widget_with_background_opacity():
     document["layouts"]["large"]["jetlink_status"]["opacity"] = bad
     with pytest.raises(ValueError):
       validate_document(document)
+
+
+def test_compact_navigation_upgrade_preserves_saved_layout_and_order():
+  import copy
+  older = default_document()
+  older['layouts']['compact']['clock']['enabled'] = True
+  del older['layouts']['compact']['nav_card']
+  older['widgetOrder'] = {'compact': [key for key in reversed(DEFAULT_WIDGET_ORDER['compact']) if key != 'nav_card']}
+  original = copy.deepcopy(older)
+  upgraded = validate_document(older)
+  assert older == original
+  assert upgraded['layouts']['compact']['nav_card'] == default_document()['layouts']['compact']['nav_card']
+  assert upgraded['widgetOrder']['compact'] == older['widgetOrder']['compact'] + ['nav_card']
+  assert {k: v for k, v in upgraded['layouts']['compact'].items() if k != 'nav_card'} == older['layouts']['compact']
+
+
+def test_c4_camera_upgrade_preserves_visibility_and_other_widgets():
+  document = default_document()
+  document["version"] = 16
+  document["layouts"]["compact"]["pip_left"].update(x=16, y=144, enabled=False)
+  document["layouts"]["compact"]["pip_right"] = {"x": 380, "y": 144, "enabled": True}
+  document["widgetColors"]["compact"]["pip_right"] = {}
+  document["widgetOrder"] = {profile: list(widgets) for profile, widgets in document["layouts"].items()}
+  migrated = validate_document(document)
+  assert migrated["layouts"]["compact"]["pip_left"] == {"x": 0, "y": 0, "enabled": True}
+  assert "pip_right" not in migrated["layouts"]["compact"]
+  assert migrated["layouts"]["large"] == document["layouts"]["large"]
+  assert migrated["layouts"]["compact"]["max_speed"] == document["layouts"]["compact"]["max_speed"]
+  assert validate_document(migrated) == migrated
+
+
+def test_v17_insets_compact_defaults_and_preserves_custom_positions():
+  old = default_document()
+  old['version'] = 17
+  layout = old['layouts']['compact']
+  for key, xy in {'max_speed': (0, 0), 'speed_limit': (320, 16), 'steering_wheel': (21, 176),
+                  'driver_monitor': (16, 10), 'torque_bar': (layout['torque_bar']['x'], 167)}.items():
+    layout[key].update(zip(('x', 'y'), xy, strict=True))
+  assert validate_document(old) == default_document()
+  layout['steering_wheel'].update(x=100, y=100)
+  assert validate_document(old)['layouts']['compact']['steering_wheel'] == layout['steering_wheel']
+
+def test_personality_defaults_on_and_migrates_once_for_both_layouts():
+  doc = default_document()
+  for layout in doc['layouts'].values():
+    assert layout['following_distance']['enabled']
+    layout['following_distance']['enabled'] = False
+    layout['driver_monitor']['enabled'] = False
+  doc['version'] = 18
+  upgraded = decode_document(json.dumps(doc))
+  for layout in upgraded['layouts'].values():
+    assert layout['following_distance']['enabled']
+    assert not layout['driver_monitor']['enabled']
+    layout['following_distance']['enabled'] = False
+  assert decode_document(json.dumps(upgraded)) == upgraded
+
+
+def test_cruise_limits_style_scale_opacity_and_legacy_bottom_clamp():
+  import math
+  doc = default_document()
+  placed = doc["layouts"]["large"]["cruise_limits"]
+  assert (placed["scale"], placed["opacity"]) == (100, 0)
+  assert "size" not in placed
+  for scale in (50, 75, 100, 125, 150):
+    for sources, card, extra in ((False, False, 0), (True, False, 76), (True, True, 84)):
+      test = default_document()
+      test["speedSources"] = sources
+      test["speedSourcesCard"] = card
+      test["layouts"]["large"]["cruise_limits"].update(x=88, y=30, scale=scale, opacity=55)
+      assert validate_document(test)["layouts"]["large"]["cruise_limits"]["scale"] == scale
+      assert widget_size(test, "large", "cruise_limits") == (
+        math.floor(240 * scale / 100 + .5), math.floor((252 + extra) * scale / 100 + .5))
+  for field, bad_values in (("size", ("diagonal", 1, None)), ("scale", (49, 151, 100.5, True)), ("opacity", (-1, 101, 50.5, True))):
+    for bad in bad_values:
+      broken = default_document()
+      broken["layouts"]["large"]["cruise_limits"][field] = bad
+      with pytest.raises(ValueError):
+        validate_document(broken)
+  legacy = default_document()
+  legacy["layouts"]["large"]["cruise_limits"] = {"x": 88, "y": 75, "enabled": True, "size": "vertical"}
+  migrated = validate_document(legacy)
+  assert migrated["layouts"]["large"]["cruise_limits"] == {"x": 88, "y": 75, "enabled": True, "scale": 100, "opacity": 0}
+
+
+def test_legacy_cruise_strips_size_and_fills_scale_opacity():
+  from openpilot.starpilot.ui.large_speed_geometry import migrate_legacy_cruise
+  placed = {"x": 88, "y": 75, "enabled": True, "size": "horizontal", "scale": 120}
+  migrate_legacy_cruise(placed)
+  assert placed == {"x": 88, "y": 75, "enabled": True, "scale": 120, "opacity": 0}
+
+
+@pytest.mark.parametrize("centered", [False, True])
+def test_v19_horizon_defaults_move_to_visible_coordinates(centered):
+  document = default_document()
+  document.update(version=19, centerSpeedDisplay=centered)
+  large = document["layouts"]["large"]
+  large["current_speed"].update(x=640, y=30, enabled=True)
+  large["cruise_limits"].update(x=88, y=75, scale=150, opacity=35)
+  migrated = validate_document(document)
+  assert migrated["layouts"]["large"]["current_speed"] == {"x": 640 if centered else 88, "y": 85, "enabled": True}
+  assert migrated["layouts"]["large"]["cruise_limits"] == {"x": 1770, "y": 52, "enabled": True, "scale": 150, "opacity": 35}
+  assert migrated["layouts"]["compact"] == document["layouts"]["compact"]
+  assert validate_document(migrated) == migrated
+
+
+def test_v19_custom_speed_layout_keeps_its_saved_positions():
+  document = default_document()
+  document["version"] = 19
+  large = document["layouts"]["large"]
+  large["current_speed"].update(x=90, y=95)
+  large["cruise_limits"].update(x=710, y=90, scale=85, opacity=25)
+  migrated = validate_document(document)
+  assert migrated["layouts"] == document["layouts"]
+
+
+def test_uniden_widget_is_opt_in_and_keeps_saved_settings():
+  document = default_document()
+  widgets = document["layouts"]["large"]
+  assert widgets["uniden_alerts"]["enabled"] is False
+
+  del widgets["uniden_alerts"]
+  assert validate_document(document)["layouts"]["large"]["uniden_alerts"]["enabled"] is False
+
+  saved = {**default_document()["layouts"]["large"]["uniden_alerts"], "enabled": True, "x": 440, "scale": 80, "transparency": 35}
+  widgets["uniden_alerts"] = saved
+  assert validate_document(document)["layouts"]["large"]["uniden_alerts"] == saved

@@ -63,7 +63,8 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
             camera.stream_type = 2
           view.camera.render_camera_model_layer = render
           view._camera_layer(None, SimpleNamespace(customization=default_document(), appearance=OnroadAppearance(),
-                                                   reverse_driver_camera=False))
+                                                   reverse_driver_camera=False, lead_indicator_source_fresh=False,
+                                                   lateral_active=False))
           self.assertEqual(view.camera_stream, 2)
         finally:
           view.close()
@@ -178,6 +179,7 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
           self.assertIsNone(watcher.take(), 'each save is handed over once')
         finally:
           watcher.close()
+      assert watcher._thread is not None
       self.assertFalse(watcher._thread.is_alive())
 
   def test_take_never_touches_files(self):
@@ -206,8 +208,8 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
     self.assertIs(view.customization, saved)
     self.assertIsNone(view._projection_customization, 'the cached projected layout is rebuilt')
     self.assertIs(view.camera.large_ui_gamma_trial, True)
-    self.assertIsInstance(view.map_feed, FakeFeed, 'turning the map on in Galaxy takes effect without reconnecting')
-    self.assertIsNone(view.map, 'the road map itself waits for navigation')
+    self.assertIsInstance(view.map, FakeMap, 'turning the map on in Galaxy builds it without reconnecting')
+    self.assertEqual(view.onroad.map_layer, view._map_layer)
 
   def test_screen_writer_lock_contention_preserves_previous_receipt(self):
     with tempfile.TemporaryDirectory() as directory:
@@ -317,14 +319,16 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
     native, _ = helper.dependencies()
     native.ui_state.started = True
     comma = OnroadAppearance(show_lead_indicator=True, lead_info_mode=LeadInfoMode.DISTANCE, lead_info_metric=False)
-    state = OnroadState(False, False, None, None, SpeedLimitObservation(), customization=default_document(), appearance=comma)
+    state = OnroadState(False, False, None, None, SpeedLimitObservation(), customization=default_document(), appearance=comma,
+                        lead_indicator_source_fresh=True)
     rendered, painted = [], []
     native.adapter = lambda *_: SimpleNamespace(build=lambda *_a, **_k: SimpleNamespace(onroad=state))
     layout = default_layout_for_viewport((2880, 1080))
     view = projection.ProjectionOnroad(dependencies=native, viewport=(2880, 1080), customization=layout)
     self.addCleanup(view.close)
     view.onroad.render = rendered.append
-    view.camera.render_camera_model_layer = lambda _rect, **kwargs: painted.append(kwargs['lead_display'])
+    view.camera.render_camera_model_layer = lambda _rect, **kwargs: painted.append(
+      (kwargs['markers'].indicator, kwargs['markers'].info_mode, kwargs['markers'].metric))
     view.camera.stream_type = None
 
     def lead(document):
@@ -333,10 +337,9 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
       view._camera_layer(None, rendered[-1])
       return rendered[-1].appearance.show_lead_indicator, rendered[-1].appearance.lead_info_mode, painted[-1]
 
-    self.assertEqual(lead(layout), (True, LeadInfoMode.DISTANCE, (True, 1, False)), 'AA default is marker on with distance')
-    self.assertEqual(lead({**layout, 'leadIndicator': False, 'leadInfo': 'Off'}), (False, LeadInfoMode.OFF, (False, 0, False)), 'off on the car even with the comma on')
-    self.assertEqual(lead({**layout, 'leadIndicator': False, 'leadInfo': 'Speed'}), (False, LeadInfoMode.OFF, (False, 0, False)), 'info needs the marker')
-    self.assertEqual(lead({**layout, 'leadIndicator': True, 'leadInfo': 'Off'}), (True, LeadInfoMode.OFF, (True, 1, False)), 'pill on by default on the car')
+    self.assertEqual(lead(layout), (False, LeadInfoMode.OFF, (False, 0, False)), 'off on the car even with the comma on')
+    self.assertEqual(lead({**layout, 'leadInfo': 'Speed'}), (False, LeadInfoMode.OFF, (False, 0, False)), 'info needs the marker')
+    self.assertEqual(lead({**layout, 'leadIndicator': True}), (True, LeadInfoMode.OFF, (True, 0, False)))
     self.assertEqual(lead({**layout, 'leadIndicator': True, 'leadInfo': 'Speed'}), (True, LeadInfoMode.SPEED, (True, 2, False)))
     self.assertEqual(lead({**layout, 'leadIndicator': True, 'leadInfo': 'Distance'}), (True, LeadInfoMode.DISTANCE, (True, 1, False)))
 

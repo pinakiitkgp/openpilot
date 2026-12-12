@@ -3,11 +3,13 @@ from types import SimpleNamespace
 import pytest
 
 TRACK = {'source': 'spotify', 'status': 'playing', 'title': 'Midnight City', 'artist': 'M83', 'album': '',
-         'durationMs': 200000, 'position': {'ms': 50000, 'at': 0, 'speed': 0.0}, 'shuffle': False, 'repeat': 'off'}
-TIMES = ['00:50', '03:20']
-# Centers of shuffle, previous, play/pause, next and repeat for the card at x 10, y 20.
-BUTTONS = {'shuffle': 125, 'previous': 228, 'play_pause': 330, 'next': 432, 'repeat': 535}
-ROW = 234
+         'durationMs': 200000, 'position': {'ms': 50000, 'at': 0, 'speed': 0.0}, 'shuffle': False, 'repeat': 'off',
+         'artwork': '', 'device': 'StarPilot'}
+PHONE = {**TRACK, 'source': 'phone', 'shuffle': None, 'repeat': None, 'device': 'Pixel 9'}
+ELSEWHERE = {'source': 'spotify', 'status': 'elsewhere', 'title': '', 'device': 'StarPilot'}
+# Big card at x 10, y 20: centres of shuffle, previous, play/pause, next and repeat, and the row's centre line.
+BUTTONS = {'shuffle': 138, 'previous': 234, 'play_pause': 330, 'next': 426, 'repeat': 522}
+ROW = 228
 
 
 @pytest.fixture
@@ -15,41 +17,51 @@ def widget(monkeypatch):
   from openpilot.starpilot.ui import onroad_now_playing
   from openpilot.starpilot.ui.onroad_now_playing import NowPlayingWidget
   drawn = []
-  for name in ('draw_rectangle_rounded', 'draw_triangle', 'draw_circle_v', 'draw_line_ex', 'draw_ring', 'draw_texture_pro',
-               'draw_rectangle_rec'):
+  for name in ('draw_rectangle_rounded', 'draw_rectangle_rounded_lines_ex', 'draw_triangle', 'draw_circle_v', 'draw_line_ex', 'draw_ring',
+               'draw_texture_pro', 'draw_rectangle_rec'):
     monkeypatch.setattr(onroad_now_playing.rl, name, lambda *args, name=name: drawn.append((name, args)))
-  monkeypatch.setattr(onroad_now_playing, '_spotify_texture', lambda size: SimpleNamespace(path='icons/spotify.png', width=size, height=size))
   texts = []
-  fonts = SimpleNamespace(measure=lambda text, role, size: SimpleNamespace(width=len(text) * size * .5),
+  fonts = SimpleNamespace(measure=lambda text, role, size: SimpleNamespace(width=len(text) * size * .5, height=size * 1.2),
                           draw=lambda text, *args: texts.append(text))
   return NowPlayingWidget(fonts, clock=lambda: 0.0), drawn, texts
 
 
-def state(enabled=True, opacity=85, alert='none', collapse=False, x=10):
-  placed = {'x': x, 'y': 20, 'enabled': enabled, 'opacity': opacity, 'collapse': collapse}
+def state(enabled=True, opacity=85, alert='none', collapse=False, x=10, size='big'):
+  placed = {'x': x, 'y': 20, 'enabled': enabled, 'opacity': opacity, 'collapse': collapse, 'size': size}
   return SimpleNamespace(alert=SimpleNamespace(size=alert), viewport_width=1860,
                          customization={'layouts': {'large': {'now_playing': placed}}})
+
+
+def placed_of(current):
+  return current.customization['layouts']['large']['now_playing']
 
 
 def count(drawn, kind):
   return sum(name == kind for name, _ in drawn)
 
 
-def test_draws_device_song_and_times_over_the_chosen_opacity(widget):
+def test_big_card_draws_source_service_song_and_times_over_the_chosen_opacity(widget):
   card, drawn, texts = widget
   card.track = TRACK
   card.render(state(opacity=50))
-  assert texts == ['Spotify', 'Midnight City', 'M83', *TIMES]
-  assert drawn[0][0] == 'draw_rectangle_rounded' and drawn[0][1][3].a == round(235 * .5)
+  assert texts == ['StarPilot', 'Spotify', 'Midnight City', 'M83', '0:50', '3:20']
+  assert drawn[0][0] == 'draw_rectangle_rounded' and drawn[0][1][0].height == 264 and drawn[0][1][3].a == round(255 * .5)
 
 
-@pytest.mark.parametrize('track, label', [({'device': 'Starpilot Auto'}, 'Starpilot Auto'),
-                                          ({'source': 'phone', 'device': ''}, 'Phone')])
-def test_top_line_names_where_the_music_plays(widget, track, label):
+def test_phone_audio_is_labelled_phone_and_names_the_phone(widget):
   card, _, texts = widget
-  card.track = {**TRACK, **track}
+  card.track = PHONE
   card.render(state())
-  assert texts[0] == label
+  assert texts[:2] == ['Phone', 'Pixel 9']
+
+
+def test_small_card_is_a_pill_with_title_over_artist(widget):
+  card, drawn, texts = widget
+  card.track = TRACK
+  card.render(state(size='small'))
+  assert texts == ['Midnight City', 'M83']
+  background = drawn[0][1]
+  assert (background[0].width, background[0].height, background[1]) == (520, 96, 1.0)
 
 
 def test_paused_shows_a_play_mark_and_playing_shows_pause_bars(widget):
@@ -63,6 +75,19 @@ def test_paused_shows_a_play_mark_and_playing_shows_pause_bars(widget):
   assert count(drawn, 'draw_triangle') == paused - 1
 
 
+def test_shuffle_and_repeat_are_dim_when_the_player_cannot_do_them(widget):
+  from openpilot.starpilot.ui.onroad_now_playing import DIM
+  card, drawn, _ = widget
+  card.track = PHONE
+  card.render(state())
+  dims = [args for name, args in drawn if name == 'draw_line_ex' and args[-1] is DIM]
+  assert dims  # shuffle strokes and repeat lines
+  drawn.clear()
+  card.track = TRACK
+  card.render(state())
+  assert not any(args[-1] is DIM for name, args in drawn if name == 'draw_line_ex')
+
+
 def test_shuffle_dot_only_when_on(widget):
   card, drawn, _ = widget
   card.track = TRACK
@@ -72,30 +97,6 @@ def test_shuffle_dot_only_when_on(widget):
   card.track = {**TRACK, 'shuffle': True}
   card.render(state())
   assert count(drawn, 'draw_circle_v') == off + 1
-
-
-def test_smart_shuffle_adds_the_star(widget):
-  from openpilot.starpilot.ui.onroad_now_playing import SPARKLE_STEPS, SPOTIFY_GREEN
-  card, drawn, _ = widget
-  card.track = {**TRACK, 'shuffle': True}
-  card.render(state())
-  plain = count(drawn, 'draw_triangle')
-  drawn.clear()
-  card.track = {**TRACK, 'shuffle': True, 'smartShuffle': True}
-  card.render(state())
-  assert count(drawn, 'draw_triangle') == plain + SPARKLE_STEPS
-  assert any(args[-1] is SPOTIFY_GREEN for name, args in drawn if name == 'draw_triangle')
-
-
-def test_spotify_mark_sits_top_right_and_only_for_spotify(widget):
-  card, drawn, _ = widget
-  for source, marks in (('spotify', 1), ('phone', 0)):
-    drawn.clear()
-    card.track = {**TRACK, 'source': source}
-    card.render(state())
-    logos = [args for name, args in drawn if name == 'draw_texture_pro' and getattr(args[0], 'path', '') == 'icons/spotify.png']
-    assert len(logos) == marks  # one mark, top right; none in the title line
-    assert all((d[2].x + d[2].width / 2, d[2].y + d[2].height / 2) == (10 + 640 - 46 - 10, 20 + 32) for d in logos)
 
 
 def test_repeat_shows_a_dot_when_on_and_a_bar_for_one_song(widget):
@@ -110,17 +111,18 @@ def test_repeat_shows_a_dot_when_on_and_a_bar_for_one_song(widget):
   assert shown['track'] == (shown['off'][0] + 1, shown['off'][1] + 1)
 
 
-def test_seek_bar_without_a_length_has_no_thumb_or_times(widget):
-  card, drawn, texts = widget
+def test_seek_bar_without_a_length_has_no_times(widget):
+  card, _, texts = widget
   card.track = {**TRACK, 'durationMs': 0}
   card.render(state())
-  assert texts == ['Spotify', 'Midnight City', 'M83']
+  assert texts == ['StarPilot', 'Spotify', 'Midnight City', 'M83']
 
 
-def test_collapsed_paused_card_is_just_the_play_button(widget):
+@pytest.mark.parametrize('size', ['big', 'small'])
+def test_collapsed_paused_card_is_just_the_play_button(widget, size):
   card, drawn, texts = widget
   card.track = {**TRACK, 'status': 'paused'}
-  card.render(state(collapse=True))
+  card.render(state(collapse=True, size=size))
   assert texts == [] and count(drawn, 'draw_triangle') == 1
 
 
@@ -138,24 +140,39 @@ def test_nothing_drawn_without_a_track(widget):
   assert drawn == [] and texts == []
 
 
-def test_buttons_sit_in_a_centered_row_in_order():
+def test_big_buttons_sit_in_a_centered_row_in_order():
   from openpilot.starpilot.ui.onroad_now_playing import CONTROLS, card_layout
-  rect, buttons = card_layout(state().customization['layouts']['large']['now_playing'], TRACK, 1860)
+  rect, buttons = card_layout(placed_of(state()), TRACK, 1860)
   assert (rect.width, rect.height) == (640, 264) and tuple(buttons) == CONTROLS
   assert [round(box.x + box.width / 2) for box in buttons.values()] == list(BUTTONS.values())
-  assert all(box.y == 20 + 164 and box.y + box.height == 20 + 264 for box in buttons.values())
+  assert all(box.y == 20 + 160 and box.y + box.height == 20 + 264 for box in buttons.values())
 
 
-@pytest.mark.parametrize('x, expected', [(10, 10), (1210, 1730)])
-def test_collapsed_play_button_sits_in_the_bottom_corner_nearer_the_edge(x, expected):
+def test_small_card_only_has_play_pause():
   from openpilot.starpilot.ui.onroad_now_playing import card_layout
-  placed = state(collapse=True, x=x).customization['layouts']['large']['now_playing']
-  rect, buttons = card_layout(placed, {**TRACK, 'status': 'paused'}, 1860)
-  assert list(buttons) == ['play_pause'] and (rect.x, rect.y, rect.width, rect.height) == (expected, 164, 120, 120)
+  rect, buttons = card_layout(placed_of(state(size='small')), TRACK, 1860)
+  assert (rect.width, rect.height) == (520, 96) and list(buttons) == ['play_pause']
+  assert (buttons['play_pause'].x, buttons['play_pause'].width) == (10, 96)
+
+
+def test_saved_layout_without_a_size_is_small():
+  from openpilot.starpilot.ui.onroad_now_playing import card_layout
+  placed = placed_of(state())
+  del placed['size']
+  rect, _ = card_layout(placed, TRACK, 1860)
+  assert (rect.width, rect.height) == (520, 96)
+
+
+@pytest.mark.parametrize('x, size, expected', [(10, 'big', (10, 188)), (1210, 'big', (1754, 188)),
+                                               (10, 'small', (10, 20)), (1330, 'small', (1754, 20))])
+def test_collapsed_play_button_sits_in_the_bottom_corner_nearer_the_edge(x, size, expected):
+  from openpilot.starpilot.ui.onroad_now_playing import card_layout
+  rect, buttons = card_layout(placed_of(state(collapse=True, x=x, size=size)), {**TRACK, 'status': 'paused'}, 1860)
+  assert list(buttons) == ['play_pause'] and (rect.x, rect.y, rect.width, rect.height) == (*expected, 96, 96)
 
 
 def tap(touch, current, track, x, y, lift=None):
-  placed = current.customization['layouts']['large']['now_playing']
+  placed = placed_of(current)
   down = touch.touch('down', x, y, current, placed, track)
   up = touch.touch('up', *(lift or (x, y)), current, placed, track)
   return down, up
@@ -171,39 +188,61 @@ def test_tap_sends_the_button_under_the_finger(action):
   assert sent == [(action, args)]
 
 
-def test_shuffle_tap_toggles_off_and_is_ignored_when_the_player_cannot_shuffle():
+def test_shuffle_and_repeat_are_inert_for_phone_audio():
+  from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
+  sent = []
+  touch = NowPlayingTouch(lambda *call: sent.append(call))
+  assert tap(touch, state(), PHONE, BUTTONS['shuffle'], ROW) == (True, True)
+  assert tap(touch, state(), PHONE, BUTTONS['repeat'], ROW) == (True, True)
+  tap(touch, state(), PHONE, BUTTONS['next'], ROW)
+  assert sent == [('next', {})]
+
+
+def test_shuffle_tap_toggles_off_and_repeat_cycles():
   from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
   sent = []
   touch = NowPlayingTouch(lambda *call: sent.append(call))
   tap(touch, state(), {**TRACK, 'shuffle': True}, BUTTONS['shuffle'], ROW)
-  tap(touch, state(), {**TRACK, 'shuffle': None}, BUTTONS['shuffle'], ROW)
-  assert sent == [('shuffle', {'enabled': False})]
+  for mode in ('context', 'track'):
+    tap(touch, state(), {**TRACK, 'repeat': mode}, BUTTONS['repeat'], ROW)
+  assert sent == [('shuffle', {'enabled': False}), ('repeat', {'mode': 'track'}), ('repeat', {'mode': 'off'})]
 
 
-def test_repeat_tap_cycles_all_one_song_off_and_is_ignored_for_phone_audio():
+def test_small_card_plays_from_its_disc_and_swallows_the_rest():
   from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
   sent = []
   touch = NowPlayingTouch(lambda *call: sent.append(call))
-  for mode in ('context', 'track', None):
-    tap(touch, state(), {**TRACK, 'repeat': mode}, BUTTONS['repeat'], ROW)
-  assert sent == [('repeat', {'mode': 'track'}), ('repeat', {'mode': 'off'})]
+  assert tap(touch, state(size='small'), TRACK, 58, 68) == (True, True)
+  assert tap(touch, state(size='small'), TRACK, 300, 68) == (True, True)  # the title: claimed, no action
+  assert tap(touch, state(size='small'), TRACK, 500, 68) == (True, True)  # the source glyph: a label only
+  assert sent == [('play_pause', {})]
 
 
 def test_card_swallows_taps_but_only_fires_on_the_same_button():
   from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
   sent = []
   touch = NowPlayingTouch(lambda *call: sent.append(call))
-  assert tap(touch, state(), TRACK, 300, 90) == (True, True)  # title line: claimed, no action
-  assert tap(touch, state(), TRACK, BUTTONS['next'], ROW, lift=(BUTTONS['previous'], ROW)) == (True, True)  # slid to another button
-  assert tap(touch, state(), TRACK, 900, ROW) == (False, False)  # off the card
+  assert tap(touch, state(), TRACK, 300, 90) == (True, True)
+  assert tap(touch, state(), TRACK, BUTTONS['next'], ROW, lift=(BUTTONS['previous'], ROW)) == (True, True)
+  assert tap(touch, state(), TRACK, 900, ROW) == (False, False)
   assert sent == []
+
+
+def test_collapsed_button_resumes_and_the_rest_of_the_card_rect_falls_through():
+  from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
+  sent = []
+  touch = NowPlayingTouch(lambda *call: sent.append(call))
+  paused = {**TRACK, 'status': 'paused'}
+  assert tap(touch, state(collapse=True), paused, 300, 90) == (False, False)
+  assert tap(touch, state(collapse=True), paused, 58, 236) == (True, True)
+  assert sent == [('play_pause', {})]
 
 
 def test_alert_or_missing_card_releases_the_touch():
   from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
   sent = []
   touch = NowPlayingTouch(lambda *call: sent.append(call))
-  placed = state().customization['layouts']['large']['now_playing']
+  placed = placed_of(state())
   assert touch.touch('down', BUTTONS['next'], ROW, state(), placed, TRACK)
   assert touch.touch('up', BUTTONS['next'], ROW, state(alert='full'), placed, TRACK)
   assert not touch.touch('down', BUTTONS['next'], ROW, None, placed, TRACK)
@@ -234,120 +273,79 @@ def test_long_song_line_scrolls_inside_a_clip_and_short_one_does_not(widget, mon
   card.ticks = lambda: now[0]
   texts.clear()
   card.render(state())
-  assert texts[1:-2] == line and clips[-1] == 'end'  # held at the start: one copy
-  now[0] += onroad_now_playing.SCROLL_PAUSE + 14  # 560 px in: the next copy has come into view
+  assert texts[2:-2] == line and clips[-1] == 'end'
+  now[0] += onroad_now_playing.SCROLL_PAUSE + 14
   texts.clear()
   card.render(state())
-  assert texts[1:-2] == line * 2 and clips[-1] == 'end'
-  card.track = {**card.track, 'artist': card.track['artist'] + ' and more'}
-  texts.clear()
-  card.render(state())
-  assert texts[1:-2] == [card.track['title'], card.track['artist']]  # a new name starts held again
-  # The clip is the card between its side paddings.
-  assert clips[0] == (10 + 46, 20 + 70 - 22, 640 - 2 * 46, 44)
+  assert texts[2:-2] == line * 2
+  assert clips[0][0] == 10 + 40 and clips[0][2] == 640 - 2 * 40
 
-
-def test_long_line_is_drawn_once_then_slid_without_a_clip(widget, monkeypatch):
-  from openpilot.starpilot.ui import onroad_now_playing
-  card, drawn, texts = widget
-  clips = []
-  monkeypatch.setattr(onroad_now_playing.clip, 'begin_scissor_mode', lambda *args: clips.append(args))
-  monkeypatch.setattr(onroad_now_playing.clip, 'end_scissor_mode', lambda: clips.append('end'))
-  card.track = {**TRACK, 'artist': 'A very long list of featured artists on this one track'}
-  now = [100.0]
-  card.ticks = lambda: now[0]
-  card.render(state())
-  assert clips[-1] == 'end'  # the first frame clips, and asks for the texture
-  texture = SimpleNamespace(id=7, texture=SimpleNamespace(id=8, width=974, height=44))  # 972 px line + 2
-  card._line_texture = (card._line_wanted, texture)  # what prepare() draws before the next frame
-  drawn.clear(), clips.clear(), texts.clear()
-  now[0] += onroad_now_playing.SCROLL_PAUSE + 14  # 560 px in: the end of this copy and the start of the next
-  card.render(state())
-  copies = [(args[1].x, args[1].width, args[1].height, args[2].x, args[2].width) for name, args in drawn
-            if name == 'draw_texture_pro' and args[0] is texture.texture]
-  assert clips == [] and 'Midnight City' not in texts
-  # Flipped right side up, and nothing drawn outside the card's side paddings (56 to 604).
-  assert copies == [(560, 414, -44, 56, 414), (0, 76, -44, 528, 76)]
-  card._line_wanted = None
-  card.track = TRACK  # a short name fits: no texture is asked for, so the next prepare() lets it go
-  card.render(state())
-  assert card._line_wanted is None
 
 def test_card_shape_strips_cover_the_card_and_round_its_corners():
   from openpilot.starpilot.ui.onroad_now_playing import pill_rows
-  rows = sorted(pill_rows(264, 64))
-  assert sum(height for _, height, _ in rows) == pytest.approx(264)
-  assert all(a[0] + a[1] == pytest.approx(b[0]) for a, b in zip(rows, rows[1:], strict=False))
-  assert rows[0][2] > 50 and rows[-1][2] > 50 and min(inset for *_, inset in rows) == 0
+  for height, radius in ((264, 40), (96, 48)):
+    rows = sorted(pill_rows(height, radius))
+    assert sum(h for _, h, _ in rows) == pytest.approx(height)
+    assert all(a[0] + a[1] == pytest.approx(b[0]) for a, b in zip(rows, rows[1:], strict=False))
+    assert rows[0][2] > radius * .6 and min(inset for *_, inset in rows) < .5
 
 
-def test_accent_is_the_colorful_part_of_the_cover_and_none_for_gray():
-  from openpilot.starpilot.ui.onroad_now_playing import accent_from
-  red, gray = SimpleNamespace(r=200, g=40, b=60), SimpleNamespace(r=128, g=128, b=128)
-  accent = accent_from([red] * 3 + [gray] * 7, 10)
-  assert accent.r == 235 and accent.g < 60 and accent.b < 80
-  assert accent_from([gray] * 10, 10) is None
-
-
-@pytest.mark.parametrize('ms, shown', [(0, '00:00'), (58_900, '00:58'), (269_000, '04:29'), (3_725_000, '62:05')])
-def test_times_read_like_the_phone(ms, shown):
+@pytest.mark.parametrize('ms, shown', [(0, '0:00'), (58_900, '0:58'), (269_000, '4:29'), (3_725_000, '62:05')])
+def test_times(ms, shown):
   from openpilot.starpilot.ui.onroad_now_playing import clock_text
   assert clock_text(ms) == shown
 
 
-def test_cover_is_loaded_once_per_cover_and_drawn_in_the_card_shape(widget, monkeypatch):
+@pytest.fixture
+def textures(monkeypatch):
   from openpilot.starpilot.ui import onroad_now_playing
   rl = onroad_now_playing.rl
-  card, drawn, _ = widget
-  loads, unloads, steps = [], [], []
-  image = SimpleNamespace(width=300, height=300)
-  monkeypatch.setattr(onroad_now_playing, 'load_image_from_memory', lambda kind, data, size: loads.append(kind) or image)
-  for name in ('image_crop', 'image_resize'):
-    monkeypatch.setattr(rl, name, lambda *args, name=name: steps.append(name))
-  crops = []
-  monkeypatch.setattr(rl, 'image_crop', lambda image, box: steps.append('image_crop') or crops.append(box))
-  monkeypatch.setattr(onroad_now_playing, 'load_image_colors', lambda image: [SimpleNamespace(r=200, g=40, b=60)] * (640 * 264))
-  monkeypatch.setattr(onroad_now_playing, 'unload_image_colors', lambda colors: steps.append('colors freed'))
-  monkeypatch.setattr(onroad_now_playing, 'round_corners', lambda *args: steps.append('corners cut'))
-  monkeypatch.setattr(rl, 'unload_image', lambda *args: None)
-  monkeypatch.setattr(rl, 'load_texture_from_image', lambda image: SimpleNamespace(width=640, height=264, id=len(loads)))
+  loads, unloads, uploads = [], [], []
+  monkeypatch.setattr(rl, 'Image', lambda *args: SimpleNamespace(args=args))
+  monkeypatch.setattr(rl, 'load_texture_from_image', lambda image: loads.append(image.args[1:3]) or
+                      SimpleNamespace(id=len(loads), width=image.args[1], height=image.args[2]))
+  monkeypatch.setattr(rl, 'update_texture', lambda texture, pixels: uploads.append(len(pixels)))
   monkeypatch.setattr(rl, 'set_texture_filter', lambda *args: None)
   monkeypatch.setattr(rl, 'is_window_ready', lambda: True)
+  monkeypatch.setattr(rl, 'rl_draw_render_batch_active', lambda: None)
   monkeypatch.setattr(rl, 'unload_texture', lambda texture: unloads.append(texture.id))
+  return loads, unloads, uploads
+
+
+@pytest.mark.parametrize('size, height', [('big', 264), ('small', 96)])
+def test_cover_is_uploaded_once_and_drawn_in_the_card_shape(widget, textures, size, height):
+  loads, unloads, uploads = textures
+  card, drawn, _ = widget
   card.track = TRACK
-  card.artwork = ('https://i.scdn.co/image/a', b'\xff\xd8\xff\xe0 jpeg')
-  card.render(state())
-  strips = [args[2] for name, args in drawn if name == 'draw_texture_pro' and not hasattr(args[0], 'path')]  # not the logo
-  card.render(state())
-  assert loads == ['.jpg'] and steps == ['image_crop', 'image_resize', 'colors freed', 'corners cut']
-  assert [(dest.x, dest.y, dest.width, dest.height) for dest in strips] == [(10, 20, 640, 264)]  # one copy per frame
-  box = crops[0]  # 300 px cover: the middle 124 px band, on whole pixels (fractions corrupt raylib's heap)
-  assert (box.x, box.y, box.width, box.height) == (0, 88, 300, 124)
-  assert card._cover[2].r == 235  # the seek bar and toggles take the cover's red
-  assert not any(name == 'draw_rectangle_rounded' and args[0].height == 264 for name, args in drawn)  # no plain fill
-  now = [100.0]
-  card.ticks = lambda: now[0]
-  card.artwork = ('', None)  # between songs the feed has no cover for a moment: the old one stays
-  card.render(state())
+  card.artwork = ('https://i.scdn.co/image/a', (480, 480, b'\0' * 480 * 480 * 4))
+  card.render(state(size=size))
+  strips = [args for name, args in drawn if name == 'draw_texture_pro']
+  card.render(state(size=size))
+  assert loads == [(480, 480)] and uploads == [480 * 480 * 4]
+  assert sum(dest.height for _, _, dest, *_ in strips) == pytest.approx(height) and min(dest.x for _, _, dest, *_ in strips) == pytest.approx(10, abs=.5)
+  sources = [src for _, src, *_ in strips]
+  band = 480 * height / (640 if size == 'big' else 520)
+  assert min(src.y for src in sources) == pytest.approx((480 - band) / 2)
+  assert not any(name == 'draw_rectangle_rounded' and args[0].height == height for name, args in drawn)
+  card.track, card.artwork = None, ('', None)
+  card.render(state(size=size))  # held song between tracks keeps its cover
   assert unloads == []
-  now[0] += 3
-  drawn.clear()
-  card.render(state())
-  assert unloads == [1] and count(drawn, 'draw_texture_pro') == 1  # just the Spotify mark
-
-
-def test_bytes_that_are_not_an_image_get_the_plain_card(widget, monkeypatch):
-  from openpilot.starpilot.ui import onroad_now_playing
-  card, _, _ = widget
-  monkeypatch.setattr(onroad_now_playing, 'load_image_from_memory', lambda *args: pytest.fail('decoded a non-image'))
   card.track = TRACK
-  card.artwork = ('https://i.scdn.co/image/a', b'<html>')
+  card.render(state(size=size))
+  assert unloads == [1]
+  card.close()
+
+
+def test_phone_audio_never_draws_a_cover(widget, textures):
+  loads, _, _ = textures
+  card, drawn, _ = widget
+  card.track = PHONE
+  card.artwork = ('https://i.scdn.co/image/a', (4, 4, b'\0' * 64))
   card.render(state())
-  assert card._cover == ('https://i.scdn.co/image/a', None, None)
+  assert loads == [] and count(drawn, 'draw_texture_pro') == 0
 
 
 class CoveringFonts:
-  """Bitmap fonts that, like the real atlases, have glyphs for ASCII only."""
   profile = SimpleNamespace(font_scale=1.0)
 
   def __init__(self):
@@ -357,7 +355,7 @@ class CoveringFonts:
     return text.isascii()
 
   def measure(self, text, role, size):
-    return SimpleNamespace(width=len(text) * size * .5)
+    return SimpleNamespace(width=len(text) * size * .5, height=size)
 
   def draw(self, text, *args):
     self.drawn.append(text)
@@ -370,6 +368,7 @@ def cut_fonts(monkeypatch):
   monkeypatch.setattr(onroad_now_playing.TrackText, '_load', staticmethod(lambda text, role: loads.append((text, role)) or f'font:{text}'))
   monkeypatch.setattr(onroad_now_playing.rl, 'is_window_ready', lambda: True)
   monkeypatch.setattr(onroad_now_playing.rl, 'unload_font', unloads.append)
+  monkeypatch.setattr(onroad_now_playing.rl, 'rl_draw_render_batch_active', lambda: None)
   monkeypatch.setattr(onroad_now_playing.rl, 'draw_text_ex', lambda font, text, *args: ttf_drawn.append(text))
   monkeypatch.setattr(onroad_now_playing.rl, 'measure_text_ex', lambda font, text, size, spacing: SimpleNamespace(x=len(text) * size * .5, y=size))
   monkeypatch.delattr(onroad_now_playing.rl, '_orig_draw_text_ex', raising=False)
@@ -383,7 +382,7 @@ def test_ascii_names_stay_on_the_bitmap_atlas(cut_fonts):
   assert text.fonts.drawn == ['Midnight City'] and loads == [] and ttf_drawn == []
 
 
-def test_vietnamese_name_is_cut_from_the_ttf_once_and_freed_on_the_next_song(cut_fonts):
+def test_accented_name_is_cut_from_the_ttf_once_and_freed_on_the_next_song(cut_fonts):
   from openpilot.starpilot.ui.presentation import FontRole
   text, loads, unloads, ttf_drawn = cut_fonts
   title = 'Em Về Tinh Khôi'
@@ -410,9 +409,9 @@ def test_failed_ttf_load_falls_back_to_the_atlas(cut_fonts, monkeypatch):
 
 def test_decomposed_accents_are_composed_before_drawing(widget):
   card, _, texts = widget
-  card.track = {**TRACK, 'title': 'Về', 'artist': 'Khôi'}
+  card.track = {**TRACK, 'title': 'Về', 'artist': 'Khôi'}
   card.render(state())
-  assert texts[1:3] == ['Về', 'Khôi']
+  assert texts[2:4] == ['Về', 'Khôi']
 
 
 class Clock:
@@ -431,14 +430,14 @@ def timed(widget):
 
 
 def spinning(drawn):
-  return count(drawn, 'draw_ring') == 1
+  return sum(name == 'draw_ring' and args[4] - args[3] == 270 for name, args in drawn) == 1
 
 
 def test_card_holds_the_last_song_while_the_player_buffers_the_next(timed):
   card, drawn, texts, clock = timed
   card.track = TRACK
   card.render(state())
-  card.track = None  # Spotify says "buffering" between songs; the feed has no song
+  card.track = None
   clock.now += 1
   texts.clear()
   drawn.clear()
@@ -448,6 +447,19 @@ def test_card_holds_the_last_song_while_the_player_buffers_the_next(timed):
   drawn.clear()
   card.render(state())
   assert drawn == [] and card.showing() is None
+
+
+def test_pending_skip_ignores_routine_position_updates(timed):
+  card, _, _, clock = timed
+  card.track = TRACK
+  card.press('next')
+  card.release('next')
+  position = TRACK['position']
+  assert isinstance(position, dict)
+  card.track = {**TRACK, 'position': {**position, 'ms': 51000}}
+  assert card._busy(card.track, clock())
+  card.track = {**card.track, 'title': 'The next song'}
+  assert not card._busy(card.track, clock())
 
 
 def test_play_button_spins_until_the_player_answers_a_skip(timed):
@@ -461,158 +473,75 @@ def test_play_button_spins_until_the_player_answers_a_skip(timed):
   card.track = {**TRACK, 'title': 'Wait'}
   drawn.clear()
   card.render(state())
-  assert not spinning(drawn) and count(drawn, 'draw_rectangle_rounded') > 0
+  assert not spinning(drawn)
   tap(touch, state(), card.track, BUTTONS['play_pause'], ROW)
-  clock.now += 3  # the player never answered: stop spinning
+  clock.now += 3
   drawn.clear()
   card.render(state())
   assert not spinning(drawn)
 
 
-def test_shuffle_tap_does_not_spin_the_play_button(timed):
-  from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
-  card, drawn, _, _ = timed
-  card.track = TRACK
-  tap(NowPlayingTouch(lambda *call: None, card), state(), TRACK, BUTTONS['shuffle'], ROW)
-  card.render(state())
-  assert not spinning(drawn)
-
-
-def press_circles(drawn, x):
-  return [args for name, args in drawn if name == 'draw_circle_v' and abs(args[0].x - x) < 2 and abs(args[0].y - ROW) < 2 and args[1] > 36]
-
-
-def test_a_gray_circle_opens_behind_the_pressed_button_and_fades_after_the_lift(timed):
-  from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
+def test_a_pressed_button_lights_and_fades_after_the_lift(timed):
+  from openpilot.starpilot.ui.onroad_now_playing import BUTTON_R, NowPlayingTouch
   card, drawn, _, clock = timed
   card.track = TRACK
-  placed = state().customization['layouts']['large']['now_playing']
+  placed = placed_of(state())
   touch = NowPlayingTouch(lambda *call: None, card)
+
+  def lit():
+    return [args for name, args in drawn if name == 'draw_circle_v' and args[1] == BUTTON_R + 8 and abs(args[0].x - BUTTONS['previous']) < 1]
+
   touch.touch('down', BUTTONS['previous'], ROW, state(), placed, TRACK)
-  clock.now += .2
   card.render(state())
-  (held,) = press_circles(drawn, BUTTONS['previous'])
-  assert held[1] == 46 and held[2].a == 70
+  assert lit()[0][2].a == 60
   touch.touch('up', BUTTONS['previous'], ROW, state(), placed, TRACK)
   clock.now += .2
   drawn.clear()
   card.render(state())
-  (fading,) = press_circles(drawn, BUTTONS['previous'])
-  assert 0 < fading[2].a < 70
+  assert 0 < lit()[0][2].a < 60
   clock.now += .2
   drawn.clear()
   card.render(state())
-  assert press_circles(drawn, BUTTONS['previous']) == [] and card._press is None
+  assert lit() == []
 
 
-def test_new_song_title_fades_in_and_rises_into_place(timed, monkeypatch):
-  card, _, _, clock = timed
-  lines = []
-  monkeypatch.setattr(card.text, 'draw', lambda text, role, size, x, y, color, key: lines.append((text, y, color.a)))
-  card.track = TRACK
-  card.render(state())
-  assert lines[0][2] == 245 + 10  # the first song is simply there
-  lines.clear()
-  card.track = {**TRACK, 'title': 'Wait'}
-  card.render(state())
-  start = next(line for line in lines if line[0] == 'Wait')
-  clock.now += .3
-  lines.clear()
-  card.render(state())
-  middle = next(line for line in lines if line[0] == 'Wait')
-  clock.now += .3
-  lines.clear()
-  card.render(state())
-  end = next(line for line in lines if line[0] == 'Wait')
-  assert start[2] == 0 and 0 < middle[2] < 255 and end[2] == 255
-  assert start[1] == end[1] + 10 and end[1] < middle[1] < start[1]
-
-
-def test_new_cover_fades_in_over_the_old_one_which_is_then_freed(timed, monkeypatch):
-  from openpilot.starpilot.ui import onroad_now_playing
-  rl = onroad_now_playing.rl
-  card, drawn, _, clock = timed
-  unloads = []
-  textures = iter(range(1, 10))
-  monkeypatch.setattr(onroad_now_playing, 'load_image_from_memory', lambda *args: SimpleNamespace(width=300, height=300))
-  for name in ('image_crop', 'image_resize', 'unload_image', 'set_texture_filter'):
-    monkeypatch.setattr(rl, name, lambda *args: None)
-  monkeypatch.setattr(onroad_now_playing, 'unload_image_colors', lambda *args: None)
-  monkeypatch.setattr(onroad_now_playing, 'round_corners', lambda *args: None)
-  monkeypatch.setattr(onroad_now_playing, 'load_image_colors', lambda image: [SimpleNamespace(r=200, g=40, b=60)] * (640 * 264))
-  monkeypatch.setattr(rl, 'load_texture_from_image', lambda image: SimpleNamespace(width=640, height=264, id=next(textures)))
-  monkeypatch.setattr(rl, 'is_window_ready', lambda: True)
-  monkeypatch.setattr(rl, 'unload_texture', lambda texture: unloads.append(texture.id))
-
-  def covers():
-    return {(args[0].id, args[5].a) for name, args in drawn if name == 'draw_texture_pro' and not hasattr(args[0], 'path')}
-
-  card.track = TRACK
-  card.artwork = ('https://i.scdn.co/image/a', b'\xff\xd8\xff\xe0 jpeg')
-  card.render(state())
-  card.track = {**TRACK, 'title': 'Wait'}
-  card.artwork = ('https://i.scdn.co/image/b', b'\xff\xd8\xff\xe0 jpeg')
-  card.render(state())  # the new cover starts fading in
-  clock.now += .4
-  drawn.clear()
-  card.render(state())
-  alphas = dict(covers())
-  assert unloads == [] and 0 < alphas[2] < round(255 * .85) and alphas[1] > 0
-  clock.now += .8
-  drawn.clear()
-  card.render(state())
-  assert unloads == [1] and covers() == {(2, round(255 * .85))}
-  card.close()
-  assert unloads == [1, 2]
-
-
-
-def test_torque_bar_steps_aside_only_while_the_card_is_on_screen(timed):
-  card, drawn, texts, clock = timed
-  assert not card.on_screen(state())  # no song: the torque bar stays
-  card.track = TRACK
-  assert card.on_screen(state()) and not card.on_screen(state(enabled=False)) and not card.on_screen(state(alert='full'))
-  card.render(state())
-  card.track = None  # between songs the card holds the last one, so the bar stays away
-  clock.now += 1
-  assert card.on_screen(state())
-  clock.now += 4
-  assert not card.on_screen(state())
-
-
-ELSEWHERE = {'source': 'spotify', 'status': 'elsewhere', 'title': '', 'device': 'Starpilot Auto'}
-
-
-def pill_center(current):
-  from openpilot.starpilot.ui.onroad_now_playing import card_layout
-  box = card_layout(current.customization['layouts']['large']['now_playing'], ELSEWHERE, current.viewport_width)[1]['play_here']
-  return box.x + box.width / 2, box.y + box.height / 2
-
-
-def test_play_on_car_pill_shows_while_spotify_plays_elsewhere_and_hides_the_torque_bar(timed):
+@pytest.mark.parametrize('size', ['big', 'small'])
+def test_play_on_starpilot_shows_while_spotify_plays_elsewhere(timed, size):
   card, drawn, texts, _ = timed
   card.track = ELSEWHERE
-  card.render(state(collapse=True))
-  assert texts == ['Play on car'] and not spinning(drawn)
-  assert card.on_screen(state())
+  card.render(state(size=size, collapse=True))
+  assert texts[0] == 'Spotify is on another device'
+  assert texts[-1] == ('Play on StarPilot' if size == 'big' else 'Tap to play on StarPilot')
+  assert not spinning(drawn)
 
 
-def test_play_on_car_tap_activates_spotify_here_and_spins_until_the_song_arrives(timed):
-  from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
+@pytest.mark.parametrize('size', ['big', 'small'])
+def test_play_on_starpilot_tap_activates_spotify_here_and_spins_until_the_song_arrives(timed, size):
+  from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch, card_layout
   card, drawn, texts, clock = timed
   card.track = ELSEWHERE
   sent = []
   touch = NowPlayingTouch(lambda *call: sent.append(call), card)
-  assert tap(touch, state(), ELSEWHERE, *pill_center(state())) == (True, True)
+  box = card_layout(placed_of(state(size=size)), ELSEWHERE, 1860)[1]['play_here']
+  assert tap(touch, state(size=size), ELSEWHERE, box.x + box.width / 2, box.y + box.height / 2) == (True, True)
   assert sent == [('activate', {})]
-  card.render(state())
+  card.render(state(size=size))
   assert spinning(drawn)
-  card.track = TRACK  # the car took playback: the card is back
+  card.track = TRACK
   texts.clear()
-  card.render(state())
+  card.render(state(size=size))
   assert 'Midnight City' in texts
   card.track = ELSEWHERE
   clock.now += 1
-  card.render(state())
-  card.track = None  # the pill does not bring the old song back when the feed goes quiet
+  card.render(state(size=size))
+  card.track = None
   assert card.showing() is None
+
+
+def test_big_play_on_starpilot_only_fires_from_its_button(timed):
+  from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
+  card, _, _, _ = timed
+  sent = []
+  touch = NowPlayingTouch(lambda *call: sent.append(call), card)
+  assert tap(touch, state(), ELSEWHERE, 60, 60) == (True, True)
+  assert sent == []

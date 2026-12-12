@@ -1,3 +1,4 @@
+import dataclasses
 import math
 from types import SimpleNamespace
 
@@ -31,13 +32,73 @@ def drive(controller, accels, measured, pitch=FLAT, speed=20.0):
     controller.update(cc, cs, a)
 
 
-def test_only_civic_bosch_gets_the_ns_learner():
+def test_accord_and_insight_keep_the_shared_learner():
   assert owner().civic_learner is not None and owner().learner_version == gl.LEARN_VERSION
-  for car in (CAR.HONDA_ACCORD, CAR.HONDA_INSIGHT, CAR.HONDA_CRV_5G):
+  for car in (CAR.HONDA_ACCORD, CAR.HONDA_INSIGHT):
     other = owner(car)
     assert other.civic_learner is None and other.learner_version is None
     other.set_factors(0.01, 5.0)  # the shared learner keeps its own range
     assert (other.bosch_gas_factor, other.bosch_wind_factor) == (0.01, 5.0)
+
+
+def test_crv_5g_gets_the_learner_with_its_own_calibration_and_no_launch():
+  c = owner(CAR.HONDA_CRV_5G)
+  assert c.civic_learner is not None and c.civic_learner.calib is gl.CRV_CALIB
+  assert c.learner_version == gl.LEARN_VERSION
+  assert not c.launch_tune_enabled  # target has no Smooth Launch window; launch_tune is Accord-only
+
+
+def test_civic_calibration_is_unchanged():
+  c = owner()
+  assert c.civic_learner.calib is gl.CIVIC_CALIB
+  assert gl.CIVIC_CALIB == gl.GasLearnerCalib(gl.CIVIC_PITCH_BIAS, gl.CIVIC_HILL_GAS_GAIN, gl.CIVIC_GAS_LEARN_SPEED, False)
+  for force, hill, factor, min_gas in [(0.5, 0.0, 1.0, -0.2), (1.2, 0.3, 1.3, -0.2), (-0.4, -0.5, 0.7, -0.2), (1.9, 0.8, 1.6, 0.1)]:
+    assert gl.gas_lookup_accel(force, hill, factor, min_gas) == gl.gas_lookup_accel(force, hill, factor, min_gas, gl.CIVIC_CALIB)
+
+
+def test_crv_saved_factor_0419_is_kept_above_the_crv_floor():
+  # CR-V gas floor is 0.3 (owner's call 2026-12-11), so an old shared-learner 0.419 is kept; 0.2 clamps to 0.3.
+  # The Civic keeps the 0.6 floor.
+  c = owner(CAR.HONDA_CRV_5G)
+  c.set_factors(0.419, 1.0)
+  assert c.bosch_gas_factor == 0.419
+  c.set_factors(0.2, 1.0)
+  assert c.bosch_gas_factor == 0.3
+  civic = owner()
+  civic.set_factors(0.419, 1.0)
+  assert civic.bosch_gas_factor == gl.HARD_LO == 0.6
+
+
+def test_crv_decay_keeps_the_crv_floor():
+  # Not learning: the factor drifts toward SOFT_LO at 0.01/min and is never re-clamped to the 0.6 Civic floor.
+  from opendbc.car.honda.bosch_gas_learner import CRV_CALIB, CivicGasLearner
+  crv = CivicGasLearner(0.3, 1.0, calib=CRV_CALIB)
+  for _ in range(50 * 60):  # 60 s at 50 Hz, disengaged
+    crv.update(0.0, 0.0, 0.0, 0.0, False, False, False, 10.0, 0.0, False)
+  assert abs(crv.raw_gasfactor - 0.31) < 1e-6
+
+
+def _crv_under_delivery(calib, factor=1.4, accel=1.4, ticks=300):
+  c = owner(CAR.HONDA_CRV_5G)
+  c.civic_learner.calib = calib
+  c.set_factors(factor, 1.0)
+  c.pitch = calib.pitch_bias
+  seen = []
+  for _ in range(ticks):
+    cc, cs = inputs(measured=0.5)  # delivers less than commanded: gas_error > 0
+    c.update(cc, cs, accel)
+    seen.append(c.civic_learner.raw_gasfactor)
+  return c, seen
+
+
+def test_crv_gas_factor_may_not_rise_while_the_gas_table_is_saturated():
+  # Force (accel + wind, ~1.5) is below BOSCH_ACCEL_MAX, but force * factor 1.4 puts the lookup past BP[-1] (the gas sits at 1600).
+  c, seen = _crv_under_delivery(gl.CRV_CALIB)
+  assert c.civic_learner.learning and c.civic_learner.last_gas_error > 0
+  assert max(seen) <= 1.4 and seen[-1] < 1.4
+  # control: the same run without the guard winds the factor up (the legacy bug)
+  _, unguarded = _crv_under_delivery(dataclasses.replace(gl.CRV_CALIB, guard_lookup_saturation=False))
+  assert max(unguarded) > 1.5
 
 
 def test_civic_saved_factors_use_the_ns_range():
@@ -146,3 +207,15 @@ def test_other_cars_never_reset_saved_factors(tmp_path):
   learning = BoschLearningParams(saved, owner(CAR.HONDA_ACCORD), meta_path=str(meta))
   assert (learning.owner.bosch_gas_factor, learning.owner.bosch_wind_factor) == (1.4, 0.7)
   assert not meta.exists()
+
+
+def test_crv_gas_floor_and_start():
+  from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, CivicGasLearner, HARD_LO
+  assert CIVIC_CALIB.gas_hard_lo == HARD_LO == 0.6 and CIVIC_CALIB.start_gasfactor == 1.0
+  assert CRV_CALIB.gas_hard_lo == 0.3 and CRV_CALIB.start_gasfactor == 0.3
+  crv = CivicGasLearner(0.3, 1.0, calib=CRV_CALIB)
+  assert crv.raw_gasfactor == 0.3
+  crv.load(0.1, 0.1)
+  assert crv.raw_gasfactor == 0.3 and crv.raw_windfactor == HARD_LO  # wind floor unchanged
+  civic = CivicGasLearner(0.3, 1.0)
+  assert civic.raw_gasfactor == HARD_LO

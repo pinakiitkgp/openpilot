@@ -104,13 +104,13 @@ def test_small_reset_only_for_the_catalog_runner():
 
 
 def test_unsupported_device():
-  assert adapter.supported_device("tizi")
-  assert adapter.supported_device("mici")
-  for device in ("tici", "pc", "unknown", "neo"):
+  for device in ("tici", "tizi", "mici"):
+    assert adapter.supported_device(device)
+  for device in ("pc", "unknown", "neo"):
     assert not adapter.supported_device(device)
 
 
-@pytest.mark.parametrize("device,camera", [("tizi", (1928, 1208)), ("mici", (1344, 760))])
+@pytest.mark.parametrize("device,camera", [("tici", (1928, 1208)), ("tizi", (1928, 1208)), ("mici", (1344, 760))])
 def test_jetlink_runs_the_driving_warp_modeld_ships(device, camera):
   op = adapter.adapter()
   with patch("openpilot.common.hardware.HARDWARE.get_device_type", return_value=device):
@@ -293,38 +293,6 @@ def test_the_attach_reset_compiles_nothing_under_the_driving_guard(layout, monke
         assert bytes(buffers[name].as_memoryview()) == before, name
 
 
-def test_chronos_history_clears_in_place():
-  # Chronos has no input_queues (this crashed prepare() and kept Jetlink from joining): its history is the tensors in .state,
-  # the packed host inputs in .npy, prev_desire and the turn counter. The warmup's zero state is the target
-  from tinygrad import Tensor
-  from tinygrad.helpers import Context
-  from openpilot.starpilot.models.chronos import ChronosModelState
-
-  with Context(DEV="CPU"):
-    small = ChronosModelState.__new__(ChronosModelState)
-    small.state = {"state_a": Tensor.full((1, 3, 4), 7, dtype="float32", device="CPU").realize(),
-                   "state_desire_q": Tensor.full((5, 8), 7, dtype="float32", device="CPU").realize()}
-    small.npy = {"desire": np.ones(8, dtype=np.float32), "tfm": np.ones((2, 3, 3), dtype=np.float32)}
-    small.prev_desire, small.turn_frames = np.ones(8, dtype=np.float32), 4
-    buffers = {name: t.uop.base.buffer for name, t in small.state.items()}
-    reset = adapter.adapter().small_reset(small)
-    assert callable(reset)
-    for _ in range(3):
-      for buffer in buffers.values():
-        buffer.allocator._copyin(buffer._buf, memoryview(np.full(buffer.nbytes, 7, dtype=np.uint8)))
-      for array in small.npy.values():
-        array.fill(3)
-      small.prev_desire.fill(1)
-      small.turn_frames = 4
-      reset()
-      assert {name: t.uop.base.buffer for name, t in small.state.items()} == buffers
-      for name, buffer in buffers.items():
-        assert not any(buffer.as_memoryview()), name
-      assert not any(array.any() for array in small.npy.values())
-      assert not small.prev_desire.any()
-      assert small.turn_frames == 0
-
-
 def test_the_old_jit_reset_trips_the_driving_guard(monkeypatch):
   # positive control: the guard above does catch jetlink's TinyJit reset, the cause of the attach failure
   from tinygrad.helpers import Context
@@ -343,16 +311,56 @@ def test_the_old_jit_reset_trips_the_driving_guard(monkeypatch):
 
 def test_the_reset_refuses_a_queue_with_no_host_mapping():
   # no host view must raise, never fall back to a kernel, and never return None (None means prepare_reset)
-  class Allocator: pass
+  class Allocator:
+    pass
+
   class Buffer:
     device, nbytes, allocator, _buf = "QCOM", 4, Allocator(), None
-    def is_allocated(self): return True
-    def _host_mv(self): return None
-  class Base: buffer = Buffer()
-  class UOp: base = Base()
-  class Queue: uop, device = UOp(), "QCOM"
+
+    def is_allocated(self):
+      return True
+
+    def _host_mv(self):
+      return None
+
+  class Base:
+    buffer = Buffer()
+
+  class UOp:
+    base = Base()
+
+  class Queue:
+    uop, device = UOp(), "QCOM"
+
   with pytest.raises(RuntimeError, match="no host mapping"):
     adapter.host_zero_reset([Queue()], [], np.zeros(8, dtype=np.float32))
+
+
+def test_chronos_resets_its_fused_history_in_place():
+  from tinygrad import Tensor
+  from openpilot.starpilot.models.chronos import ChronosModelState
+
+  small = ChronosModelState.__new__(ChronosModelState)
+  history = Tensor(np.full(4, 7, dtype=np.float32), device="CPU").realize()
+  small.state = {"state_desire_q": history}
+  small.npy = {"desire": np.ones(8, np.float32)}
+  small.prev_desire = np.ones(8, np.float32)
+  small.turn_frames = 5
+  small.light_transform = np.eye(3, dtype=np.float32)
+  buffer = history._buffer()
+  alias = np.frombuffer(buffer.as_memoryview(allow_zero_copy=True), dtype=np.float32)
+
+  with patch.object(Tensor, "assign", side_effect=AssertionError("reset must not submit a GPU assignment")):
+    reset = adapter.adapter().small_reset(small)
+    assert np.all(alias == 7)
+    reset()
+
+  assert history._buffer() is buffer
+  assert not alias.any()
+  assert not small.npy["desire"].any()
+  assert not small.prev_desire.any()
+  assert small.turn_frames == 0
+  np.testing.assert_array_equal(small.light_transform, np.eye(3))
 
 
 def test_the_reset_reads_what_the_catalog_runner_keeps():
@@ -394,10 +402,19 @@ def test_small_reset_zeroes_legacyf6_history_without_get_storage():
     def _as_buffer(self, buf): return memoryview(buf)
   class Buffer:
     device, nbytes, allocator, _buf = "CPU", 8, Allocator(), history
-    def is_allocated(self): return True
-  class Base: buffer = Buffer()
-  class UOp: base = Base()
-  class Queue: uop, device = UOp(), "CPU"
+
+    def is_allocated(self):
+      return True
+
+  class Base:
+    buffer = Buffer()
+
+  class UOp:
+    base = Base()
+
+  class Queue:
+    uop, device = UOp(), "CPU"
+
   small = CatalogModelState.__new__(CatalogModelState)
   small.input_queues, small.npy, small.prev_desire = {"history": Queue()}, {}, np.ones(8, np.float32)
   with patch("tinygrad.Device", {"CPU": SimpleNamespace(synchronize=lambda: None)}):
@@ -405,3 +422,39 @@ def test_small_reset_zeroes_legacyf6_history_without_get_storage():
     reset()
   assert history == bytearray(8)
   assert np.all(small.prev_desire == 0)
+
+
+def test_chronos_history_clears_in_place():
+  # Chronos has no input_queues (this crashed prepare() and kept Jetlink from joining): its history is the tensors in .state,
+  # the packed host inputs in .npy, prev_desire and the turn counter. The warmup's zero state is the target
+  from tinygrad import Tensor
+  from tinygrad.device import Buffer
+  from tinygrad.helpers import Context
+  from openpilot.starpilot.models.chronos import ChronosModelState
+
+  with Context(DEV="CPU"):
+    small = ChronosModelState.__new__(ChronosModelState)
+    small.state = {"state_a": Tensor.full((1, 3, 4), 7, dtype="float32", device="CPU").realize(),
+                   "state_desire_q": Tensor.full((5, 8), 7, dtype="float32", device="CPU").realize()}
+    small.npy = {"desire": np.ones(8, dtype=np.float32), "tfm": np.ones((2, 3, 3), dtype=np.float32)}
+    small.prev_desire, small.turn_frames = np.ones(8, dtype=np.float32), 4
+    buffers: dict[str, Buffer] = {}
+    for name, t in small.state.items():
+      assert isinstance(buffer := t.uop.base.buffer, Buffer)  # single-device state, never a MultiBuffer
+      buffers[name] = buffer
+    reset = adapter.adapter().small_reset(small)
+    assert callable(reset)
+    for _ in range(3):
+      for buffer in buffers.values():
+        buffer.allocator._copyin(buffer._buf, memoryview(np.full(buffer.nbytes, 7, dtype=np.uint8)))
+      for array in small.npy.values():
+        array.fill(3)
+      small.prev_desire.fill(1)
+      small.turn_frames = 4
+      reset()
+      assert {name: t.uop.base.buffer for name, t in small.state.items()} == buffers
+      for name, buffer in buffers.items():
+        assert not any(buffer.as_memoryview()), name
+      assert not any(array.any() for array in small.npy.values())
+      assert not small.prev_desire.any()
+      assert small.turn_frames == 0

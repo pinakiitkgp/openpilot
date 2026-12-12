@@ -19,8 +19,12 @@ PRODUCER_SOURCE_HASHES = (
   ('openpilot', 'system/camerad/cameras/camera_qcom2.cc', 'b34c24c9984a0ac086f7b961cb7ff09d0501231da50aaad0e676bb3dc3f2edd9'),
   ('openpilot', 'system/camerad/cameras/camera_common.cc', 'bd9a416a6ee21047b4deec6df04276d8717cd92fe14de43f3e9daff86b62bb8f'),
   # Night Star port: our modeld.py (merged bob-unify-car + Honda-ATM-Angle-Testing 2026-12-03: Clarity angle lookahead, Blendful,
-  # lane change abort, prediction time; Chronos light_transform warp after calibration 2026-12-07; same frame clock path)
-  ('openpilot', 'selfdrive/modeld/modeld.py', 'f23e998d3b2cab11762889fdfbe1d020e114e12ac597728a3122c3302a870e9b'),
+  # lane change abort, prediction time; Chronos light_transform warp after calibration 2026-12-07; StarPilot 7.1.0's
+  # VW/Kona/Bolt steering smoothing); same frame clock path
+  ('openpilot', 'selfdrive/modeld/modeld.py', 'de5308396d131f2266eb320c98221f14e3623bf85275047bbd3567f2e8ee8786'),
+  ('openpilot', 'starpilot/car/gm/model_smoothing.py', '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f'),
+  ('openpilot', 'starpilot/car/volkswagen/model_smoothing.py', '50bd49cc18ceef6b044ce71a4ab6e31a4ba6f1ecb9b4a6a521ff9c50f05e438d'),
+  ('openpilot', 'starpilot/car/hyundai/model_smoothing.py', '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243'),
   ('openpilot', 'selfdrive/modeld/fill_model_msg.py', 'b3916c34d1073d0c26a7a8adc51e7b148f63a1ac68b388226170fd0f8b8b56b4'),
   ('openpilot', 'system/sensord/sensord.py', '7c79ab07d775622a43001e5a9b9ccc9a7bafb065940185849b33eefc2fd26420'),
   ('openpilot', 'system/sensord/sensors/lsm6ds3_gyro.py', '3e561f3d8572e1477c9b4b810c7570837d51e81c5672fe21ec67a68cae00dd92'),

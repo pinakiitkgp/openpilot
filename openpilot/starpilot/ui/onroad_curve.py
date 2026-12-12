@@ -8,6 +8,7 @@ import math
 
 from openpilot.starpilot.ui.raylib import rl
 
+from openpilot.starpilot.ui.onroad_conditional import curve_slowing
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadState
 
 
@@ -74,6 +75,16 @@ def glowing(state: OnroadState) -> bool:
               state.longitudinal_active and state.slc_system_long_available and state.alert.size == AlertSize.NONE)
 
 
+def active_curve_curvature(state: OnroadState) -> float | None:
+  if state.alert.critical or state.alert.size != AlertSize.NONE:
+    return None
+  if state.visual_preview is not None and state.visual_preview.curve_curvature is not None:
+    return abs(state.visual_preview.curve_curvature)
+  if glowing(state) or curve_slowing(state):
+    return abs(state.curve.road_curvature or 0.) if state.curve is not None else 0.
+  return None
+
+
 def status_label(state: OnroadState) -> str | None:
   """Only a selected, current cap can appear as a controlled target."""
   preview = state.visual_preview
@@ -114,12 +125,11 @@ def render_glow(rect: rl.Rectangle, state: OnroadState, *, border_width: float, 
     active = True
     strength = intensity(preview_curve)
   else:
-    if not glowing(state) and not (state.show_curve_status and training(state)):
+    active = glowing(state) or curve_slowing(state)
+    if not active and not (state.show_curve_status and training(state)):
       return
     curve = state.curve
-    assert curve is not None
-    active = glowing(state)
-    strength = intensity(curve.road_curvature) if active else BASE_INTENSITY
+    strength = intensity(curve.road_curvature if curve is not None else None) if active else BASE_INTENSITY
   color = glow_color(strength) if active else TRAINING
   cycle = period(strength)
   fraction = max(0.0, min(1.0, (strength - BASE_INTENSITY) / (1.0 - BASE_INTENSITY)))

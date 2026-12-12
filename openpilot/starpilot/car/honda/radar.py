@@ -169,8 +169,8 @@ XCP_ASSIST_LOCKED_MIN_VLEAD_MPS = -0.5
 # Bank-glitch grace (C-015, replay evidence only): a locked XCP match that has been held >= LOCK_S keeps assisting for HOLD_S after the
 # bank first reads MORE closing than XCP by > XCP_ASSIST_MAX_DV_MPS (up to the locked-closing 8 m/s, range gap up to MAX_DD_M), instead of
 # being dropped at once and reseeded from the glitching bank KF (that reseed pinned aLeadK at -3.0 for 0.55 s on 0000011f seg 13; it does
-# NOT cover 0000011a seg 4, where XCP was lost before the gate). After HOLD_S the plain dv gate resumes, so a bank that persists wins; the worst delay on a real lead brake that only the
-# bank sees is HOLD_S. Nothing is deleted or coasted. Needs fresh XCP (kin-age gate above) on the same slot; otherwise unchanged.
+# NOT cover 0000011a seg 4, where XCP was lost before the gate). After HOLD_S the plain dv gate resumes, so a bank that persists wins; the worst delay on a
+# real lead brake that only the bank sees is HOLD_S. Nothing is deleted or coasted. Needs fresh XCP (kin-age gate above) on the same slot; otherwise unchanged.
 XCP_ASSIST_GLITCH_LOCK_S = 1.0
 XCP_ASSIST_GLITCH_HOLD_S = 0.5
 XCP_ASSIST_GLITCH_MAX_DD_M = 8.0
@@ -211,8 +211,10 @@ XCP_LOWSPEED_NEARER = True
 XCP_LOWSPEED_VLEAD = 1.5      # m/s, tunable
 XCP_LOWSPEED_MAX_D = 25.0     # m, tunable
 XCP_LOWSPEED_PROB_MIN = 0.5
-#   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour; replay --fix combo turns them all on together
-#   with the guard). None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source switch happens,
+#   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour;
+#   replay --fix combo turns them all on together with the guard).
+#   None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source
+#   switch happens,
 #   the stop bound is min-only on dRel.
 LEAD_STAB_BLEND_RESET = True   # lead absent: reset all blend state (n, start_d, src), not just src, so a new lead starts fresh
 LEAD_STAB_VISION_HYST = True   # relaxed vision<->preferred-track lateral gate: a track already published keeps its match to threshold + margin
@@ -658,7 +660,8 @@ def post_standstill_radar_lead_is_urgent(lead: dict[str, Any]) -> bool:
 
 
 def track_matches_vision(
-  track: Track, lead: capnp._DynamicStructReader, v_ego: float, *, dist_scale: float, dist_floor: float, vel_limit: float, y_std_scale: float, y_floor: float, y_extra: float = 0.0
+  track: Track, lead: capnp._DynamicStructReader, v_ego: float, *, dist_scale: float, dist_floor: float, vel_limit: float,
+  y_std_scale: float, y_floor: float, y_extra: float = 0.0
 ) -> bool:
   offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
   dist_sane = abs(track.dRel - offset_vision_dist) < max(abs(offset_vision_dist) * dist_scale, dist_floor)
@@ -1069,6 +1072,12 @@ def in_path_radar_keep(preferred_track: Track | None, lead: capnp._DynamicStruct
   return preferred_track.vRel < KEEP_VREL_MAX
 
 
+def vision_braking_priority(track: Track, lead: capnp._DynamicStructReader) -> bool:
+  if not lead.a or not all(math.isfinite(value) for value in (lead.a[0], lead.v[0])):
+    return True
+  return lead.a[0] < min(track.aLeadK, 0.0) or track.vLead - lead.v[0] > 10.0
+
+
 def match_vision_to_track(
   v_ego: float,
   lead: capnp._DynamicStructReader,
@@ -1085,6 +1094,14 @@ def match_vision_to_track(
   if preferred_track is not None and preferred_track.cnt >= 3:
     if track_matches_vision(preferred_track, lead, v_ego, dist_scale=0.4, dist_floor=8.0, vel_limit=13.0, y_std_scale=2.0, y_floor=1.5,
                            y_extra=LEAD_STAB_VISION_HYST_M if (preferred_hyst and LEAD_STAB_VISION_HYST) else 0.0):
+      return preferred_track
+    # Keep a moving radar lead through a brief farther vision outlier; the policy bounds this grace.
+    # Not when vision puts the lead in our lane (|y| < KEEP_Y_MAX) and the track sits outside it: that is a different car,
+    # e.g. the next-lane box truck beside an on-centre vision lead that the 1.5 m floor alone kept (route 7b i5143).
+    next_lane = abs(lead.y[0]) < KEEP_Y_MAX <= abs(preferred_track.yRel)
+    if (preferred_track.vLead > 3.0 and not next_lane and not vision_braking_priority(preferred_track, lead) and
+        lead.x[0] - RADAR_TO_CAMERA > preferred_track.dRel and track_matches_vision(
+                preferred_track, lead, v_ego, dist_scale=1.0, dist_floor=8.0, vel_limit=13.0, y_std_scale=3.0, y_floor=1.5)):
       return preferred_track
   if in_path_radar_keep(preferred_track, lead):
     return preferred_track
@@ -1212,7 +1229,10 @@ class BoschALeadPolicy:
     distance_mismatch = abs(preferred_track.dRel - (lead.x[0] - RADAR_TO_CAMERA))
     if strict_match:
       self.preferred_gross_distance_stale_counts[lead_index] = 0
-    elif distance_mismatch > HONDA_BOSCH_A_GROSS_DISTANCE_M and not in_path_radar_keep(preferred_track, lead):
+    elif ((not relaxed_match or preferred_track.vLead <= 3.0 or vision_braking_priority(preferred_track, lead)) and
+          (distance_mismatch > HONDA_BOSCH_A_GROSS_DISTANCE_M or
+           (not relaxed_match and lead.x[0] - RADAR_TO_CAMERA > preferred_track.dRel)) and
+          not in_path_radar_keep(preferred_track, lead)):
       # Gross-distance staleness is exactly "vision disagrees with the track by a lot"; that is the case the
       # in-path keep exists for, so it must not count against the track while the keep conditions hold.
       self.preferred_gross_distance_stale_counts[lead_index] += 1
@@ -1741,6 +1761,9 @@ class BoschALeadPolicy:
             track.xcp_active = False
             track.update(point.dRel, point.yRel, point.vRel, v_lead_base, measured_base, measured_base)
       track.direct = bool(point.deprecated.measured)
+      if not track.direct:
+        # A range-based coast can close faster than its frozen velocity filter.
+        track.vLeadK = min(track.vLeadK, track.vLead)
       if track.direct:
         track.last_direct_vrel = float(point.vRel)
         track.direct_age = 0

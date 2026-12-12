@@ -120,7 +120,7 @@ class Sidebar(Widget):
 
   def _update_temperature_status(self, device_state):
     temperature = device_state.maxTempC
-    value = f"{temperature:.0f}°C" if ui_state.is_metric else f"{temperature * 1.8 + 32:.0f}°F"
+    value = f"{temperature:.0f}°C"  # the device temperature is always in Celsius, whatever the metric setting
     color = Colors.GOOD if device_state.thermalStatus == ThermalStatus.ok else Colors.DANGER
     self._temp_status.update(tr_noop("TEMP"), value, color)
 

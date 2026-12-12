@@ -1,6 +1,6 @@
 """Immutable saved-feature settings presentation and guarded user intent."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import math
 from collections import deque
@@ -27,6 +27,9 @@ FEATURE_FLICK_DISTANCE = 60
 FEATURE_FLICK_VELOCITY = 800
 FEATURE_FLICK_WINDOW = 0.1
 FEATURE_FLICK_PAUSE = 0.06
+TOOLBAR_CHIP_HEIGHT = FEATURE_ROW_HEIGHT - 2 * 36
+TOOLBAR_LABEL_WIDTH = 110
+TOOLBAR_SLOT_GAP = 40
 
 SOUND_PRESETS = ("0", "10", "25", "50", "75", "100", "Auto")
 SYSTEM_PRESETS = {
@@ -57,6 +60,8 @@ class FeaturePage(StrEnum):
   TRAFFIC = "traffic"
   CURVE = "curve"
   TORQUE = "torque"
+  DEVELOPER_LATERAL = "torque/developer"
+  DEVELOPER_LONGITUDINAL = "profiles/developer"
   TUNING = "tuning"
   BLUEPILOT = "torque/bluepilot"
   AOL = "aol"
@@ -86,6 +91,11 @@ def is_heading(key: str) -> bool:
   return key.startswith(HEADING_PREFIX)
 
 
+class SettingLevel(StrEnum):
+  SIMPLE = "simple"
+  ADVANCED = "advanced"
+
+
 @dataclass(frozen=True)
 class FeatureRow:
   key: str
@@ -111,9 +121,16 @@ class FeatureRow:
   actions: tuple[tuple[str, bool], ...] = ()
   presets: tuple[tuple[str, str], ...] = ()
   default_reset_available: bool = False
+  status: bool = False  # a read-only status: Galaxy shows it normally instead of grayed
+  links: tuple[tuple[str, str], ...] = ()  # (label, https URL) buttons shown in Galaxy
   # A page row that runs a command, not a sub-menu, names its verb here instead of "Open >".
   action_label: str = ""
   collapsed: bool = False  # a heading whose rows are hidden until it is opened
+  learned_value: str = field(default='', compare=False, repr=False)
+  accepted_finding_value: float | None = None
+  coordinate_locked: bool | None = None
+  learning_eligible: bool | None = None
+  level: SettingLevel | None = None  # None inherits the containing category.
 
 
 @dataclass(frozen=True)
@@ -130,10 +147,51 @@ class FeatureSettingsState:
   save_hint: str = "Changes save automatically"
   subtitle_accent: str = ""
   subtitle_tone: str = ""
+  choice_offset: int = 0  # paged choice-strip window; only meaningful for editor rows with more than 3 choices
+  # Pinned (title, current value) chips; a tap emits FeatureUiAction("toolbar", direction=index).
+  toolbar: tuple[tuple[str, str], ...] = ()
+  level: SettingLevel = SettingLevel.SIMPLE
+
+  def row_level(self, row: FeatureRow) -> SettingLevel:
+    return row.level if row.level is not None else self.level
+
+
+def setting_levels(state: FeatureSettingsState, resolve_page: Callable[[str], FeatureSettingsState | None],
+                   visited: frozenset[str] = frozenset()) -> frozenset[SettingLevel]:
+  if state.page in visited:
+    return frozenset()
+  levels = set()
+  for row in state.rows:
+    if is_heading(row.key):
+      continue
+    child = resolve_page(row.page) if row.page else None
+    if child is not None:
+      levels.update(setting_levels(child, resolve_page, visited | {state.page}))
+    else:
+      levels.add(state.row_level(row))
+  return frozenset(levels)
+
+
+def feature_body_top(state: FeatureSettingsState) -> int:
+  return FEATURE_ROW_TOP + (52 if state.subtitle else 0)
 
 
 def feature_row_top(state: FeatureSettingsState) -> int:
-  return FEATURE_ROW_TOP + (52 if state.subtitle else 0)
+  return feature_body_top(state) + (FEATURE_ROW_HEIGHT if state.toolbar else 0)
+
+
+def feature_page_rows(state: FeatureSettingsState) -> int:
+  return FEATURE_VISIBLE_ROWS - (1 if state.toolbar else 0)
+
+
+def toolbar_rects(state: FeatureSettingsState) -> tuple[tuple[str, str, tuple[float, float, float, float]], ...]:
+  if not state.toolbar:
+    return ()
+  left = (520 if state.sidebar_expanded else 20) + 55
+  slot = (FEATURE_CONTROL_RIGHT - left + TOOLBAR_SLOT_GAP) / len(state.toolbar)
+  y = feature_body_top(state) + (FEATURE_ROW_HEIGHT - TOOLBAR_CHIP_HEIGHT) / 2
+  return tuple((title, value, (left + index * slot + TOOLBAR_LABEL_WIDTH, y, slot - TOOLBAR_SLOT_GAP - TOOLBAR_LABEL_WIDTH,
+                               TOOLBAR_CHIP_HEIGHT)) for index, (title, value) in enumerate(state.toolbar))
 
 
 def value_editor_rect(state: FeatureSettingsState) -> tuple[float, float, float, float]:
@@ -147,6 +205,62 @@ def value_done_rect(state: FeatureSettingsState) -> tuple[float, float, float, f
   return x, y + height - 140, width, 140
 
 
+def choice_strip_values(row: FeatureRow) -> tuple[str, ...]:
+  return tuple(value for value, _ in row.presets) if row.presets else row.choices
+
+
+def choice_strip_paged(row: FeatureRow) -> bool:
+  """Only a strip that lists the row's whole choice list is paged; explicit preset sets keep one button each."""
+  values = choice_strip_values(row)
+  return not row.step and len(values) > 3 and values == tuple(row.choices)
+
+
+def choice_strip_page(row: FeatureRow, offset: int) -> int:
+  """Clamped strip window for a paged choice row; 0 when the row is not paged."""
+  if not choice_strip_paged(row):
+    return 0
+  return max(0, min(len(choice_strip_values(row)) - 3, offset))
+
+
+def choice_strip_initial(row: FeatureRow) -> int:
+  """Window that shows the current value when the editor opens."""
+  values = choice_strip_values(row)
+  return choice_strip_page(row, values.index(row.value) - 1 if row.value in values else 0)
+
+
+def choice_strip_follow(row: FeatureRow, offset: int) -> int:
+  """Smallest window move that keeps the row's value visible; none when it is absent from the strip."""
+  values = choice_strip_values(row)
+  if row.value not in values:
+    return choice_strip_page(row, offset)
+  return choice_strip_page(row, min(max(offset, values.index(row.value) - 2), values.index(row.value)))
+
+
+class ChoiceStrip:
+  """Choice window of each area's open editor: placed on open, moved by its arrows, kept on the value."""
+
+  def __init__(self):
+    self._open: dict[str, tuple[str, str, int]] = {}
+
+  def window(self, area: str, state: FeatureSettingsState) -> FeatureSettingsState:
+    row = state.rows[0] if state.editor and len(state.rows) == 1 else None
+    if row is None:
+      self._open.pop(area, None)
+      return state
+    key, value, offset = self._open.get(area, ("", "", 0))
+    if area not in self._open or key != row.key:
+      offset = choice_strip_initial(row)
+    elif value != row.value:
+      offset = choice_strip_follow(row, offset)
+    self._open[area] = (row.key, row.value, offset)
+    return replace(state, choice_offset=offset)
+
+  def page(self, action: "FeatureUiAction") -> None:
+    for area, (key, value, offset) in tuple(self._open.items()):
+      if action.row is not None and key == action.row.key:
+        self._open[area] = (key, value, choice_strip_page(action.row, offset + 3 * action.direction))
+
+
 def value_buttons(state: FeatureSettingsState, row: FeatureRow, y: float = 0) -> tuple[tuple[str, tuple[float, float, float, float], bool], ...]:
   """Shared value-editor geometry; limits and choices come from the saved row."""
   if not state.editor or len(state.rows) != 1 or not row.presets or row.repair_value:
@@ -154,7 +268,17 @@ def value_buttons(state: FeatureSettingsState, row: FeatureRow, y: float = 0) ->
   left, _, editor_width, _ = value_editor_rect(state)
   step_width, gap, height = 200, 24, 200
   presets = tuple(value for value, _ in row.presets)
-  width = (editor_width - (len(presets) - 1) * gap) / len(presets)
+  paged = choice_strip_paged(row)
+  offset = choice_strip_page(row, state.choice_offset) if paged else 0
+  if paged:
+    arrow_width = 120
+    width = (editor_width - 2 * arrow_width - 4 * gap) / 3
+    strip_left = left + arrow_width + gap
+    presets = presets[offset:offset + 3]
+  else:
+    arrow_width = 0
+    width = (editor_width - (len(presets) - 1) * gap) / len(presets)
+    strip_left = left
   if row.step:
     try:
       current = float(row.value)
@@ -167,9 +291,14 @@ def value_buttons(state: FeatureSettingsState, row: FeatureRow, y: float = 0) ->
     minus, plus = index > 0, 0 <= index < len(row.choices) - 1
   buttons = [("-", (left, y + 110, step_width, height),
               row.available and minus)]
-  buttons.extend((value, (left + slot * (width + gap), y + 356, width, height),
+  if paged:
+    buttons.append(("<", (left, y + 356, arrow_width, height), row.available and offset > 0))
+  buttons.extend((value, (strip_left + slot * (width + gap), y + 356, width, height),
                   row.available and row.value != value)
                  for slot, value in enumerate(presets))
+  if paged:
+    buttons.append((">", (left + editor_width - arrow_width, y + 356, arrow_width, height),
+                    row.available and offset < len(row.presets) - 3))
   buttons.append(("+", (left + editor_width - step_width, y + 110, step_width, height),
                   row.available and plus))
   return tuple(buttons)
@@ -191,7 +320,7 @@ def lane_strength_level(row: FeatureRow) -> float | None:
 def value_reason(row: FeatureRow) -> str:
   if row.available and lane_strength_level(row) is not None:
     return "1–10; 5 is normal. Lower values reduce centering and higher values strengthen it"
-  return row.reason
+  return (row.learned_value + ' · ' + row.reason) if row.learned_value else row.reason
 
 
 def value_text(row: FeatureRow) -> str:
@@ -227,16 +356,14 @@ def value_editor_state(state: FeatureSettingsState, key: str | None) -> FeatureS
         except ValueError:
           pass
       elif len(row.choices) > 1 and row.value in row.choices:
-        choices = row.choices if len(row.choices) <= 3 else tuple(dict.fromkeys((
-          row.choices[0], row.default_value if row.default_value in row.choices else row.choices[len(row.choices) // 2], row.choices[-1])))
-        presets = tuple((value, value) for value in choices)
+        presets = tuple((value, value) for value in row.choices)
       if presets:
         row = replace(row, presets=presets, page=row.key)
     rows.append(row)
   selected = next((row for row in rows if row.key == key and row.presets), None)
   if selected is not None:
     return replace(state, title=selected.label, subtitle=value_reason(selected), rows=(replace(selected, page=""),),
-                   parent_title=state.title, scroll=0, editor=True)
+                   parent_title=state.title, scroll=0, editor=True, choice_offset=choice_strip_initial(selected))
   return replace(state, rows=tuple(rows))
 
 
@@ -258,7 +385,7 @@ def feature_page_counter_left(state: FeatureSettingsState) -> float:
 
 
 def feature_footer_top(state: FeatureSettingsState) -> float:
-  return feature_row_top(state) + FEATURE_VISIBLE_ROWS * FEATURE_ROW_HEIGHT
+  return feature_body_top(state) + FEATURE_VISIBLE_ROWS * FEATURE_ROW_HEIGHT
 
 
 def feature_footer_buttons(state: FeatureSettingsState) -> tuple[tuple[float, float, float, float], tuple[float, float, float, float]]:
@@ -294,7 +421,7 @@ def feature_parent_page(page: str) -> str | None:
 def feature_parent_title(page: str) -> str:
   parent = feature_parent_page(page)
   return {None: "StarPilot", FeaturePage.HUB: "Driving Controls", FeaturePage.PROFILES: "Long Planner",
-          FeaturePage.CONDITIONAL: "Conditional Driving Modes", FeaturePage.TORQUE: "Steering and Torque"}.get(parent, (parent or "").replace("_", " ").title())
+          FeaturePage.CONDITIONAL: "Conditional Driving Modes", FeaturePage.TORQUE: "Steering & Torque"}.get(parent, (parent or "").replace("_", " ").title())
 
 
 def boolean_value(row: FeatureRow) -> bool | None:
@@ -313,16 +440,17 @@ def feature_action_left(row: FeatureRow) -> float:
 
 
 def feature_action_rects(row: FeatureRow, y: float) -> tuple[tuple[float, float, float, float], ...]:
-  width = 300 if row.key == "drive_state" else FEATURE_CONTROL_RIGHT - FEATURE_CONTROL_LEFT
+  width = (300 if row.key == "drive_state" else 240 if row.key.startswith("model:") or row.key == "models:active" else
+           FEATURE_CONTROL_RIGHT - FEATURE_CONTROL_LEFT)
   margin = 14 if row.key == "drive_state" else FEATURE_ACTION_MARGIN
   left = FEATURE_CONTROL_RIGHT - len(row.actions) * width - max(0, len(row.actions) - 1) * 16
   return tuple((left + index * (width + 16), y + margin, width, FEATURE_ROW_HEIGHT - 2 * margin)
                for index in range(len(row.actions)))
 
 
-def feature_scroll(scroll: int, direction: int, row_count: int) -> int:
-  last_page = max(0, row_count - 1) // FEATURE_VISIBLE_ROWS * FEATURE_VISIBLE_ROWS
-  return max(0, min(last_page, scroll + direction * FEATURE_VISIBLE_ROWS))
+def feature_scroll(scroll: int, direction: int, row_count: int, page: int = FEATURE_VISIBLE_ROWS) -> int:
+  last_page = max(0, row_count - 1) // page * page
+  return max(0, min(last_page, scroll + direction * page))
 
 
 @dataclass(frozen=True)
@@ -376,7 +504,7 @@ class FeatureInput:
     left = (520 if state.sidebar_expanded else 20) + 25
     if include_sidebar and state.sidebar_expanded:
       left = 0
-    return left <= x <= 2125 and feature_row_top(state) <= y < feature_row_top(state) + FEATURE_VISIBLE_ROWS * FEATURE_ROW_HEIGHT
+    return left <= x <= 2125 and feature_row_top(state) <= y < feature_row_top(state) + feature_page_rows(state) * FEATURE_ROW_HEIGHT
 
   @staticmethod
   def target(x: float, y: float, state: FeatureSettingsState) -> FeatureUiAction | None:
@@ -386,7 +514,12 @@ class FeatureInput:
       return None
     if 12 <= y <= 12 + FEATURE_HEADER_HEIGHT:
       return FeatureUiAction("back") if not state.sidebar_expanded and x < left + FEATURE_BACK_WIDTH else None
-    if 12 + FEATURE_HEADER_HEIGHT < y < row_top:
+    if state.toolbar and not state.editor and feature_body_top(state) <= y < row_top:
+      for index, (_, _, (bx, by, width, height)) in enumerate(toolbar_rects(state)):
+        if bx <= x <= bx + width and by <= y <= by + height:
+          return FeatureUiAction("toolbar", direction=index)
+      return None
+    if 12 + FEATURE_HEADER_HEIGHT < y < feature_body_top(state):
       return FeatureUiAction("details") if state.subtitle else None
     if state.editor:
       bx, by, width, height = value_done_rect(state)
@@ -395,7 +528,7 @@ class FeatureInput:
     if not state.editor and y >= feature_footer_top(state):
       direction = feature_footer_target(x, y, state)
       return FeatureUiAction("scroll", direction=direction) if direction is not None else None
-    if not row_top <= y < row_top + FEATURE_VISIBLE_ROWS * FEATURE_ROW_HEIGHT:
+    if not row_top <= y < row_top + feature_page_rows(state) * FEATURE_ROW_HEIGHT:
       return None
     if len(state.rows) == 1 and (controls := value_buttons(state, state.rows[0], row_top)):
       row = state.rows[0]
@@ -403,7 +536,11 @@ class FeatureInput:
         if bx <= x <= bx + width and by <= y <= by + height:
           if not enabled:
             return None
-          return FeatureUiAction("change", row, -1 if value == "-" else 1) if value in ("-", "+") else FeatureUiAction("action", row, button)
+          if value in ("-", "+"):
+            return FeatureUiAction("change", row, -1 if value == "-" else 1)
+          if value in ("<", ">"):
+            return FeatureUiAction("page", row, -1 if value == "<" else 1)
+          return FeatureUiAction("action", row, button)
       return FeatureUiAction("details", row) if controls[0][1][1] <= y <= controls[0][1][1] + controls[0][1][3] else None
     visible = int((y - row_top) // FEATURE_ROW_HEIGHT)
     index = state.scroll + visible
@@ -503,7 +640,7 @@ class FeatureInput:
       swipe = abs(dx) >= FEATURE_SWIPE_DISTANCE or (abs(dx) >= FEATURE_FLICK_DISTANCE and self._is_flick(px, dx, now))
       if (self._in_body(px, py, state, include_sidebar=True) and
           (self._in_body(px, py, state) or self._in_body(x, y, state)) and swipe and abs(dx) >= 2 * dy and
-          feature_scroll(state.scroll, direction, len(state.rows)) != state.scroll):
+          feature_scroll(state.scroll, direction, len(state.rows), feature_page_rows(state)) != state.scroll):
         action = FeatureUiAction("scroll", direction=direction)
     self.cancel()
     if action is not None:
@@ -596,3 +733,14 @@ def row_default(row: FeatureRow, *, allow_inactive: bool = False) -> FeatureSett
   return FeatureSettingsRequest(row.default_key or row.key, row.source, row.default_value, confirmation=True,
                                 related_source=row.related_source, vehicle_fingerprint=row.vehicle_fingerprint,
                                 capability=row.capability, dependencies=row.dependencies, display_unit=row.display_unit)
+
+
+def choice_strip(session) -> ChoiceStrip:
+  """The session's choice-strip window; kept out of runtime_app.py for its size limit."""
+  return session.__dict__.setdefault("_choice_strip", ChoiceStrip())  # also works on a mocked session
+
+
+def windowed(session, name: str, value):
+  """The session's choice strip: name "page" pages it by a FeatureUiAction, any other name windows that page's state."""
+  strip = choice_strip(session)
+  return strip.page(value) if name == "page" else strip.window(name, value)

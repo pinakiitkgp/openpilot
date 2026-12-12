@@ -1,5 +1,6 @@
 """Parked onroad layout preview using the same native view as the driving UI."""
 
+from collections import OrderedDict
 from typing import cast
 
 from pathlib import Path
@@ -14,11 +15,13 @@ import numpy as np
 from dataclasses import replace
 
 from openpilot.starpilot.ui.raylib import rl
+from openpilot.starpilot.ui.render_target import load_render_target
 
 from openpilot.starpilot.ui.layout_preview_transport import SCENES, validate_preview_document
+from openpilot.starpilot.ui.pip_shaders import COMPACT_CORNER_FRACTION
 from openpilot.starpilot.ui.developer_preview import OnroadVisualPreview
-from openpilot.starpilot.ui.onroad_customization import (CAMERA_WIDGETS, PROFILES, ROAD_BASE_WIDTH, RUNTIME_PREVIEW_WIDGETS, fit_to_road, placement,
-                                                         validate_document, widget_size)
+from openpilot.starpilot.ui.onroad_customization import (camera_widgets, PROFILES, ROAD_BASE_WIDTH, RUNTIME_PREVIEW_WIDGETS, fit_to_road, placement,
+                                                         validate_document, widget_anchor_shift, widget_size)
 from openpilot.starpilot.ui.onroad_widget_style import draw_widget_frame
 from openpilot.starpilot.curve_speed.status import CurveObservation
 from openpilot.starpilot.ui.onroad_state import ConditionalLead, speed_limit_bounds
@@ -27,7 +30,7 @@ from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice, Onro
 from openpilot.starpilot.ui.onroad_dm import draw_monitor_art, monitor_bounds, monitor_visible
 from openpilot.starpilot.ui.onroad_stopped_timer import PREVIEW_DURATION_S
 from openpilot.starpilot.ui.layout_preview_sidebar import SIDEBAR_WIDTH, render_sidebar
-from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile, default_font_directory
+from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile, configured_font_directory, shared_gui_fonts
 from openpilot.starpilot.speed_limits.speed_domain import OffsetBand, OffsetSchedule
 from openpilot.starpilot.ui.rainbow_path import RainbowPath
 from openpilot.starpilot.ui.road_colors import edge_gradient, lane_color, path_mode, solid_gradient
@@ -36,13 +39,15 @@ from openpilot.system.ui.lib.shader_polygon import Gradient, draw_polygon
 
 
 CEM_SCENE_REASONS = {"cem_stop_light": "STOP LIGHT", "cem_lead": "LEAD", "cem_curve": "CURVE"}
+E2E_PREVIEW_REASONS = {"cem_stop_light": "Stopping", "cem_lead": "Lead vehicle", "cem_curve": "Curve"}
 IDLE_SECONDS = 30.0
 MAX_SHEET_WIDTH = 2048
+SPRITE_GUTTER = 2  # Keep browser filtering from picking up pixels from the next widget.
 ASSET_DIRECTORY = Path(__file__).parents[2] / "selfdrive/assets"
 
 
-def render_sample_road(rect: rl.Rectangle, state: OnroadState, profile: Profile, style: dict | None = None) -> None:
-  style = state.customization["roadColors"][str(profile)] if style is None else style
+def render_sample_road(rect: rl.Rectangle, state: OnroadState, profile: Profile) -> None:
+  style = state.customization["roadColors"][str(profile)]
 
   def points(values):
     return np.array([(rect.x + x * rect.width, rect.y + y * rect.height) for x, y in values], dtype=np.float32)
@@ -102,7 +107,7 @@ def sample_state(scene: str, document: dict) -> OnroadState:
                      longitudinal_active=longitudinal, stock_cruise_active=False,
                      lead_detected=True, gas_pressed_override=scene == 'slc_pedal',
                      slc_system_long_available=longitudinal, slc_wheel_confirmation_available=longitudinal, torque_utilization=0.78 if lateral else 0.0,
-                     customization=document,
+                     customization=document, e2e_slowdown=E2E_PREVIEW_REASONS.get(scene),
                      slc_prompt_open=scene == 'slc_pending',
                      visual_preview=OnroadVisualPreview(cem_reason=CEM_SCENE_REASONS[scene], layout_sample=True) if scene in CEM_SCENE_REASONS else None)
 
@@ -139,10 +144,14 @@ def _chunk(kind: bytes, data: bytes) -> bytes:
 
 def _straight_rgba(pixels: bytes) -> bytes:
   """PNG uses straight alpha; the transparent GL scratch target stores premultiplied RGB."""
-  values = np.frombuffer(pixels, dtype=np.uint8).reshape(-1, 4).astype(np.uint16)
-  alpha = values[:, 3:4]
-  values[:, :3] = np.where(alpha > 0, np.minimum(255, (values[:, :3] * 255 + alpha // 2) // np.maximum(alpha, 1)), 0)
-  return values.astype(np.uint8).tobytes()
+  values = np.frombuffer(pixels, dtype=np.uint8).reshape(-1, 4).copy()
+  alpha = values[:, 3]
+  values[alpha == 0, :3] = 0
+  translucent = (alpha > 0) & (alpha < 255)
+  colors = values[translucent, :3].astype(np.uint16)
+  coverage = alpha[translucent, None].astype(np.uint16)
+  values[translucent, :3] = np.minimum(255, (colors * 255 + coverage // 2) // coverage)
+  return values.tobytes()
 
 
 def _png_rgba(width: int, height: int, pixels: bytes, *, widget_art: dict | None = None) -> bytes:
@@ -193,12 +202,12 @@ class _DriverMonitorArt:
       raise
 
   def render(self, _content: rl.Rectangle, state: OnroadState, *, top_icons: bool = False, y_offset=0) -> None:
-    bounds = monitor_bounds(state.customization, self.profile, state.right_hand_drive)
+    bounds = monitor_bounds(state.customization, self.profile, state.right_hand_drive, horizon=state.horizon_layout)
     bounds.y += y_offset
     if not monitor_visible(self.profile, state, fresh=True, onroad=True, top_icons=top_icons, bounds=bounds):
       return
     draw_widget_frame(bounds, state.customization, self.profile, "driver_monitor")
-    draw_monitor_art(self.renderer, bounds, self.profile)
+    draw_monitor_art(self.renderer, bounds, self.profile, horizon=state.horizon_layout)
 
   def close(self) -> None:
     if rl.is_window_ready():
@@ -219,7 +228,8 @@ class _Canvas:
     self.target: rl.RenderTexture | None = None
     self.map = None
     try:
-      self.fonts = BitmapFonts(profile, default_font_directory())
+      font_dir = configured_font_directory()
+      self.fonts = BitmapFonts(profile, font_dir, shared_fonts=shared_gui_fonts(font_dir))
       layers = {'background_layer': self._render_background}
       if viewport is None:
         self.view = OnroadView(self.fonts, ASSET_DIRECTORY, background_layer=layers['background_layer'])
@@ -228,18 +238,21 @@ class _Canvas:
         self.view = ProjectionOnroad.create_view(OnroadView, self.fonts, viewport=viewport, **layers)
         from openpilot.starpilot.system.starport.projection_exit import ProjectionExit
         self.view.projection_exit_layer = ProjectionExit(rl).render
-        ProjectionOnroad.apply_theme(self.view, self.fonts, self._render_theme_overlay)
         self.view.now_playing.track = {'source': 'spotify', 'status': 'playing', 'title': 'Midnight City', 'artist': 'M83', 'album': '',
-                                       'durationMs': 243000, 'position': {'ms': 92000, 'at': 0, 'speed': 0.0}}
+                                       'durationMs': 243000, 'position': {'ms': 92000, 'at': 0, 'speed': 0.0},
+                                       'shuffle': False, 'repeat': 'off', 'artwork': '', 'device': 'StarPilot'}
       if profile == Profile.LARGE:
         from openpilot.starpilot.ui.onroad_map import MapOverlay, SampleTileReader
         self.map = MapOverlay(reader=SampleTileReader(), fonts=self.fonts)
         self.view.map_layer = self._render_map
         from openpilot.starpilot.models.jetlink_status import JetlinkStatus
         from openpilot.starpilot.ui.onroad_jetlink import JetlinkStatusWidget
-        cast(JetlinkStatusWidget, self.view.jetlink_status).status = JetlinkStatus('iPhone', 'active', 24.6, 'connected')
+        cast(JetlinkStatusWidget, self.view.jetlink_status).status = JetlinkStatus('iPhone', 'active', 24.6, 'connected', model='Cinque v3')
         from openpilot.starpilot.ui.network_signal import Signal
         self.view.network_signal.preview = Signal(2, 4, 'wifi', 'LTE', 'connected', ('iPhone 15',), 'Home Wi-Fi')
+        self.view.uniden.preview_data = {'config': {'enabled': True}, 'connected': True, 'model': 'R8', 'can_mute': True,
+                                        'alerts': [{'band': 'KA', 'strength': 6, 'frequency': 35.5, 'direction': 'rear', 'muted': False},
+                                                   {'band': 'K', 'strength': 3, 'frequency': 24.15, 'direction': 'front', 'muted': False}]}
       self.monitor = _DriverMonitorArt(profile)
       self.view.driver_monitor_layer = self._render_driver_monitor
       self.view.preview_pip_layer = self._render_preview_pip
@@ -251,18 +264,7 @@ class _Canvas:
       raise
 
   def _render_background(self, rect: rl.Rectangle, state: OnroadState) -> None:
-    if self.viewport is None:
-      render_sample_road(rect, state, self.profile)
-    else:
-      from openpilot.starpilot.system.starport.projection_theme import road_style
-      render_sample_road(rect, state, self.profile, road_style(state.customization["roadColors"]["large"]))
-    if not state.customization.get("widgetOrder", {}).get(str(self.profile)) and self.viewport is None:
-      self._render_side_cameras(state)
-
-  def _render_theme_overlay(self, content: rl.Rectangle, state: OnroadState) -> None:
-    from openpilot.starpilot.system.starport import projection_theme
-    from openpilot.starpilot.system.starport.projection_onroad import driving_mode_label
-    projection_theme.overlay(self.fonts, content, state, driving_mode_label(state), lead_present=True)
+    render_sample_road(rect, state, self.profile)
 
   @staticmethod
   def _map_placement(state: OnroadState):
@@ -276,43 +278,59 @@ class _Canvas:
       self.map.draw(rl.Rectangle(placed["x"] + shift, placed["y"], placed["width"], placed["height"]), placed["opacity"] / 100.0)
 
   def _render_preview_pip(self, rect, state, *, submit=None):
-    if submit is not None:
-      for key in CAMERA_WIDGETS:
-        submit(key, lambda key=key: self._render_side_cameras(state, only=key))
+    if submit is None:
+      self._render_side_cameras(state)
+      return
+    for key in camera_widgets(self.profile):
+      submit(key, lambda key=key: self._render_side_cameras(state, only=key))
 
   def _render_side_cameras(self, state: OnroadState, only=None) -> None:
-    for key in CAMERA_WIDGETS:
+    for key in camera_widgets(self.profile):
       if only is not None and key != only:
         continue
       position = placement(state.customization, self.profile, key)
       if not position["enabled"]:
         continue
       widget = PROFILES[str(self.profile)]["widgets"][key]
+      if self.profile == Profile.COMPACT:
+        target = rl.Rectangle(position["x"], position["y"], widget["width"], widget["height"])
+        rl.draw_rectangle_rounded(target, 2 * COMPACT_CORNER_FRACTION, 16, rl.Color(21, 44, 57, 90))
+        continue
       radius = widget["width"] / 2
-      center = rl.Vector2(position["x"] + radius, position["y"] + radius)
-      rl.draw_circle_v(center, radius, rl.Color(21, 44, 57, 230))
+      shift = state.viewport_width - 1860 if self.profile == Profile.LARGE and key == "pip_right" and self.viewport is None else 0
+      center = rl.Vector2(position["x"] + shift + radius, position["y"] + radius)
+      rl.draw_circle_v(center, radius, rl.Color(21, 44, 57, 90))
       rl.draw_ring(center, radius - 3, radius, 0, 360, 64, rl.Color(94, 229, 238, 255))
 
   def _render_driver_monitor(self, rect: rl.Rectangle, state: OnroadState, *, general: bool = False) -> None:
     top_icons = (not general and self.profile == Profile.COMPACT and state.alert.size == AlertSize.NONE and
                  state.appearance.camera_view != CameraViewChoice.DRIVER and not state.reverse_driver_camera and
-                 self.view.compact_hud._set_speed_alpha.x > 0.01 and
+                 self.view is not None and self.view.compact_hud._set_speed_alpha.x > 0.01 and
                  placement(state.customization, self.profile, "max_speed")["enabled"])
-    self.monitor.render(rect, state, top_icons=top_icons, y_offset=self.viewport[1] - 1080 if self.viewport else 0)
+    if self.monitor is not None:
+      self.monitor.render(rect, state, top_icons=top_icons, y_offset=self.viewport[1] - 1080 if self.viewport else 0)
 
   def render(self, state: OnroadState, scene: str) -> bytes:
     if self.view is None or self.fonts is None or self.target is None:
       raise RuntimeError("Layout preview resources are closed")
+    if self.profile == Profile.LARGE and self.viewport is None:
+      state = replace(state, horizon_layout=True)
     self._settle(state)
     width, height = self.viewport or self.profile.size
     placed = self._map_placement(state) if self.map is not None else None
-    if placed is not None:
+    if placed is not None and self.map is not None:
       from openpilot.starpilot.ui.onroad_map import sample_input
       self.map.prepare(sample_input(), placed["width"], placed["height"])  # offscreen, before the preview target
     rl.begin_texture_mode(self.target)
     try:
       rl.clear_background(rl.BLACK)
       self.view.render(state)
+      if state.horizon_layout and scene == 'general':
+        from openpilot.system.ui.lib.application import gui_app
+        icon = gui_app.texture('icons_mici/chestnut_green.png')
+        icon_height = 104 * icon.height / icon.width
+        rl.draw_texture_pro(icon, rl.Rectangle(0, 0, icon.width, icon.height),
+                            rl.Rectangle(state.viewport_width - 419, 920 - icon_height / 2, 104, icon_height), rl.Vector2(0, 0), 0, rl.WHITE)
       if self.viewport is not None:
         # ProjectionOnroad adds this permanent brand after the shared onroad view.
         self.fonts.draw('StarPilot', FontRole.BRAND, 30, width - 210, height - 90)
@@ -320,7 +338,7 @@ class _Canvas:
         render_sidebar(self.fonts, rl.Rectangle(width - SIDEBAR_WIDTH, 0, SIDEBAR_WIDTH, height))
     finally:
       rl.end_texture_mode()
-    image = rl.load_image_from_texture(self.target.texture)
+    image = load_render_target(self.target)
     try:
       rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
       rl.image_flip_vertical(image)
@@ -336,9 +354,10 @@ class _Canvas:
     """Transparent arrangement art from the same widgets/fonts as the live view."""
     if self.view is None or self.fonts is None or self.target is None:
       raise RuntimeError("Layout preview resources are closed")
+    live_state = state
     # Sprite crops use the saved 1860px road layout; the editor applies runtime anchor offsets.
     if self.profile == Profile.LARGE and self.viewport is None:
-      state = replace(state, viewport_width=1860)
+      state = replace(state, viewport_width=1860, customization=fit_to_road(state.customization, ROAD_BASE_WIDTH))
     self._settle(state)
     canvas_width, canvas_height = self.viewport or self.profile.size
     road_width = self.viewport[0] if self.viewport else state.viewport_width
@@ -354,40 +373,39 @@ class _Canvas:
       metadata = layout_metadata_for_viewport(self.viewport)['widgets']
       extra = {key: metadata[key] for key in SPRITE_WIDGETS if positions.get(key, {}).get('enabled')}
       keys = (*keys, *extra)
+    base_state, base_width = state, content.width
     for key in keys:
-      # General edit shows a representative CEM sample even though its backdrop
-      # remains engaged. Driving scenes always use their unmodified state.
-      samples = {'cem_gauge': 'cem_curve', 'speed_limit_actions': 'slc_pending'}
-      if self.viewport is not None and placement(state.customization, self.profile, 'speed_limit_actions')['enabled']:
-        samples['cruise_limits'] = 'slc_pending'  # the car screen draws the buttons inside the speed card
-      sample = samples.get(key) if general else None
-      widget_state = sample_state(sample, state.customization) if sample is not None else state
-      if key == "rear_fog":
-        from openpilot.starpilot.car.ford.rear_fog import boot_time_ns
-        widget_state = replace(widget_state, ford_rear_fog_on=True, ford_rear_fog_source_ns=boot_time_ns())
-      position = positions[key]
+      horizon_art = (self.profile == Profile.LARGE and key in ('current_speed', 'cruise_limits') or
+                     live_state.horizon_layout and key in ('driver_monitor', 'following_distance', 'steering_wheel', 'torque_bar'))
+      if horizon_art:
+        state = live_state
+        content.width = state.viewport_width - 60
+      else:
+        state = base_state
+        content.width = base_width
+      position = (state.customization['layouts']['large'][key]
+                  if horizon_art and self.viewport is None else positions[key])
       if key in extra:
         widget = extra[key]
         logical_width, logical_height = placement_size(key, widget, position)
       else:
         widget = PROFILES[str(self.profile)]['widgets'][key]
         logical_width, logical_height = widget_size(state.customization, self.profile, key)
-      if self.viewport is not None and key == 'cruise_limits':
-        # The car screen's own card, sized as drawn: its button row comes and goes with the sample.
-        from openpilot.starpilot.system.starport import projection_theme
-        logical_width, logical_height = projection_theme.CARD_WIDTH, projection_theme.card_height(widget_state) or 1
       crop_x = max(0, math.floor(position['x'] - widget.get('visualInsetLeft', 0)))
       crop_y = max(0, math.floor(position['y'] - widget.get('visualInsetTop', 0)))
       offset_x, offset_y = crop_x - position['x'], crop_y - position['y']
       width, height = math.ceil(logical_width - offset_x), math.ceil(logical_height - offset_y)
       if (key == ('speed_limit' if self.profile == Profile.COMPACT else 'cruise_limits') and
-          widget_state.speed_limit.pending_speed_limit_mps is None and (area := speed_limit_bounds(self.profile, widget_state)) is not None):
+          state.speed_limit.pending_speed_limit_mps is None and (area := speed_limit_bounds(self.profile, state)) is not None):
         # The existing padded touch area includes the raised and SET-limited outlines.
         crop_x, crop_y = max(0, math.floor(min(crop_x, area[0]))), max(0, math.floor(min(crop_y, area[1])))
         width = math.ceil(max(position['x'] + logical_width, area[2]) - crop_x)
         height = math.ceil(max(position['y'] + logical_height, area[3]) - crop_y)
         offset_x, offset_y = crop_x - position['x'], crop_y - position['y']
-      if widget_state.speed_limit.pending_speed_limit_mps is not None and (area := widget.get('confirmation')) is not None:
+      if state.speed_limit.pending_speed_limit_mps is not None and (area := widget.get('confirmation')) is not None:
+        if key == 'cruise_limits':
+          from openpilot.starpilot.ui.large_speed_geometry import confirmation_footprint
+          area = confirmation_footprint('large', position)
         crop_x = math.floor(min(crop_x, position['x'] + area['x']))
         crop_y = math.floor(min(crop_y, position['y'] + area['y']))
         width = math.ceil(max(position['x'] + logical_width, position['x'] + area['x'] + area['width']) - crop_x)
@@ -395,6 +413,8 @@ class _Canvas:
         offset_x, offset_y = crop_x - position['x'], crop_y - position['y']
       if self.profile == Profile.COMPACT and key == 'speed_limit' and 0 <= crop_y < canvas_height:
         height = min(height, canvas_height - crop_y)
+      if horizon_art:
+        crop_x, crop_y, width, height = 0, 0, canvas_width, canvas_height
       if not (0 <= crop_x <= canvas_width - width and 0 <= crop_y <= canvas_height - height):
         if key in extra:
           continue
@@ -409,17 +429,39 @@ class _Canvas:
           if general and key == 'driver_monitor':
             self._render_driver_monitor(content, state, general=True)
           else:
+            # General edit shows a representative CEM sample even though its backdrop
+            # remains engaged. Driving scenes always use their unmodified state.
+            sample = 'cem_curve' if general and key == 'cem_gauge' else None
+            widget_state = sample_state(sample, state.customization) if sample is not None else state
+            if key == "rear_fog":
+              from openpilot.starpilot.car.ford.rear_fog import boot_time_ns
+              widget_state = replace(widget_state, ford_rear_fog_on=True, ford_rear_fog_source_ns=boot_time_ns())
             self._settle(widget_state)
             self.view._ordered_widgets(content, widget_state, only_widget=key)
         finally:
           rl.end_blend_mode()
       finally:
         rl.end_texture_mode()
-      image = rl.load_image_from_texture(self.target.texture)
+      image = load_render_target(self.target)
       try:
+        img_w, img_h = getattr(image, 'width', canvas_width), getattr(image, 'height', canvas_height)
+        if horizon_art:
+          # Horizon can place a widget outside its saved pre-Horizon layout box.
+          rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+          full = np.frombuffer(image.data, dtype=np.uint8, count=img_w * img_h * 4).reshape(img_h, img_w, 4)
+          alpha = full[img_h - canvas_height:, :canvas_width, 3]
+          cols, rows = np.flatnonzero(alpha.any(axis=0)), np.flatnonzero(alpha.any(axis=1))
+          if cols.size:
+            crop_x, crop_y = int(cols[0]), canvas_height - 1 - int(rows[-1])
+            width, height = int(cols[-1] - cols[0] + 1), int(rows[-1] - rows[0] + 1)
+          else:
+            width = height = 1
+          shift = widget_anchor_shift(state.customization, key) * (state.viewport_width - ROAD_BASE_WIDTH) if self.viewport is None else 0
+          offset_x, offset_y = crop_x - position['x'] - shift, crop_y - position['y']
+        # The render texture is bottom-up. Crop first so only the sprite is flipped.
+        rl.image_crop(image, rl.Rectangle(crop_x, img_h - crop_y - height, width, height))
         rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
         rl.image_flip_vertical(image)
-        rl.image_crop(image, rl.Rectangle(crop_x, crop_y, width, height))
         data = _straight_rgba(bytes(image.data[:width * height * 4]))
       finally:
         rl.unload_image(image)
@@ -427,10 +469,28 @@ class _Canvas:
       if key in extra and not any(data[3::4]):
         continue
       if x + width > MAX_SHEET_WIDTH:
-        x, y, row_height = 0, y + row_height, 0
+        x, y, row_height = 0, y + row_height + SPRITE_GUTTER, 0
       sprites[key] = {'x': x, 'y': y, 'width': width, 'height': height, 'offsetX': offset_x, 'offsetY': offset_y,
                       'visible': any(data[3::4])}
-      x += width
+      if horizon_art:
+        sprites[key]['horizon'] = True
+        sprites[key]['ink'] = [0, 0, width, height]
+        if key == 'cruise_limits' and cols.size:
+          groups = np.split(cols, np.flatnonzero(np.diff(cols) > 64) + 1)
+          sprites[key]['hitBands'] = [[int(group[0] - crop_x), int(group[-1] - group[0] + 1)] for group in groups]
+      if not horizon_art and key in ('cruise_limits', 'speed_limit', 'current_speed') and sprites[key]['visible']:
+        alpha = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)[:, :, 3]
+        cols = np.flatnonzero(alpha.any(axis=0))
+        rows = np.flatnonzero(alpha.any(axis=1))
+        left, right = int(cols[0]), int(cols[-1] + 1)
+        if key == 'current_speed' and self.fonts is not None:
+          # Room for a three-digit km/h speed, centered like the HUD draws it
+          for text, role, size in (('888', FontRole.SPEED, 176), ('000', FontRole.SPEED, 176), ('km/h', FontRole.NORMAL, 28)):
+            start = (width - self.fonts.measure(text, role, size).width) / 2
+            ink_left, ink_right = self.fonts.horizontal_ink(text, role, size)
+            left, right = min(left, max(0, math.floor(start + ink_left))), max(right, min(width, math.ceil(start + ink_right)))
+        sprites[key]['ink'] = [left, int(rows[0]), right - left, int(rows[-1] - rows[0] + 1)]
+      x += width + SPRITE_GUTTER
       row_height = max(row_height, height)
       captures.append((key, data))
     sheet_width = max(slot['x'] + slot['width'] for slot in sprites.values())
@@ -499,10 +559,14 @@ class _Canvas:
     self.fonts = None
 
 
+SHEET_CACHE_SIZE = 8  # widget sheets and backdrops for the last few scenes
+
+
 class LayoutPreviewRenderer:
   def __init__(self):
     self._canvas: _Canvas | None = None
     self._last_use = 0.0
+    self._sheets: OrderedDict[str, bytes] = OrderedDict()
 
   @property
   def has_resources(self) -> bool:
@@ -513,6 +577,12 @@ class LayoutPreviewRenderer:
       raise ValueError("Invalid layout preview request")
     if "art" in payload and not (payload["art"] is True or payload["art"] == "backdrop"):
       raise ValueError("Invalid widget art request")
+    sheet_key = None
+    if 'art' in payload:
+      sheet_key = json.dumps(payload, sort_keys=True, separators=(',', ':'), allow_nan=False)
+      if sheet_key in self._sheets:
+        self._sheets.move_to_end(sheet_key)
+        return self._sheets[sheet_key]
     viewport = None
     if payload['profile'] == 'projection':
       from openpilot.starpilot.system.starport.projection_layout import projection_customization
@@ -529,32 +599,39 @@ class LayoutPreviewRenderer:
     if profile == Profile.LARGE and viewport is None:
       width = profile.size[0] - (SIDEBAR_WIDTH if sidebar else 0)
       # Widget art is cropped from the saved 1860px road, as the editor places each sprite itself.
-      document = fit_to_road(document, ROAD_BASE_WIDTH if payload.get('art') is True else width)
+      document = fit_to_road(document, width)
     state = sample_state(scene, document)
     if profile == Profile.LARGE and viewport is None:
-      state = replace(state, viewport_width=width, appearance=replace(state.appearance, show_developer_sidebar=sidebar))
+      state = replace(state, viewport_width=width, horizon_layout=True, appearance=replace(state.appearance, show_developer_sidebar=sidebar))
     elif viewport is not None:
       # Match ProjectionOnroad, which draws at the car canvas width.
       state = replace(state, viewport_width=viewport[0])
     if profile == Profile.LARGE:
       from openpilot.starpilot.ui.navigation_state import NavigationDisplay
       state = replace(state, navigation=NavigationDisplay(("preview", 1), "Turn left onto Desert Inn Road", "turn", "left",
-                                                          152.0, 6800.0, 540.0))
+                                                          152.0, 6800.0, 540.0, False, "turn", "right", 300.0,
+                                                          ((True, ("left",), "left"), (True, ("left",), "left"), (False, ("straight",), ""),
+                                                           (False, ("straight",), ""), (False, ("right",), ""))))
     if not rl.is_window_ready():
       raise RuntimeError("Layout preview requires the UI graphics context")
     if self._canvas is None or self._canvas.profile != profile or self._canvas.viewport != viewport:
       self.close()
       self._canvas = _Canvas(profile, viewport)
     self._last_use = time.monotonic()
-    if payload.get('art') is True:
+    if sheet_key is None:
+      return self._canvas.render(state, scene)
+    if payload['art'] is True:
       positions = payload['document']['layout']['widgets'] if viewport else document['layouts'][str(profile)]
-      return self._canvas.render_widget_art(state, positions, general=scene == 'general')
-    if payload.get('art') == 'backdrop':
+      image = self._canvas.render_widget_art(state, positions, general=scene == 'general')
+    else:
       # Everything the car draws except the movable widgets, which the editor places over it.
       # A non-empty order that names no widget keeps the ordered path and draws none of them.
       order = {**state.customization.get('widgetOrder', {}), str(profile): ['backdrop']}
-      return self._canvas.render(replace(state, customization={**state.customization, 'widgetOrder': order}), scene)
-    return self._canvas.render(state, scene)
+      image = self._canvas.render(replace(state, customization={**state.customization, 'widgetOrder': order}), scene)
+    self._sheets[sheet_key] = image
+    if len(self._sheets) > SHEET_CACHE_SIZE:
+      self._sheets.popitem(last=False)
+    return image
 
   def expire(self) -> None:
     if self._canvas is not None and time.monotonic() - self._last_use >= IDLE_SECONDS:
@@ -564,3 +641,4 @@ class LayoutPreviewRenderer:
     if self._canvas is not None:
       self._canvas.close()
     self._canvas = None
+    self._sheets.clear()

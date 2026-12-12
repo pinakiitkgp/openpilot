@@ -5,15 +5,22 @@ from types import SimpleNamespace
 import pytest
 
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, gen_empty_fingerprint, structs
+from opendbc.car.honda import bosch_gas_alpha
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, bosch_a_harness, qualified
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, CarControllerParams
 
 
-def owner(identity=CAR.HONDA_ACCORD):
+@pytest.fixture(autouse=True)
+def isolated_gas_alpha(tmp_path, monkeypatch):
+  # every BoschLongitudinal loads and saves the learned gas alpha; keep it per test, off the real /data file
+  monkeypatch.setenv(bosch_gas_alpha.PATH_ENV, str(tmp_path / "alpha.json"))
+
+
+def owner(identity=CAR.HONDA_ACCORD, launch_tune=None):
   cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
   assert qualified(cp)
-  return BoschLongitudinal(cp, CarControllerParams(cp))
+  return BoschLongitudinal(cp, CarControllerParams(cp), launch_tune)
 
 
 def inputs(speed=0.0, measured=0.0, active=True, state="pid", gas=False, brake=False):
@@ -67,7 +74,7 @@ def test_braking_hysteresis_stopping_and_inactive_release():
   assert controller.update(cc, cs, -0.03)[3]
   assert not controller.update(cc, cs, -0.01)[3]
   cc.actuators.longControlState = "stopping"
-  assert controller.update(cc, cs, 0.1)[3]
+  assert controller.update(cc, cs, 0.0)[3]  # stopping needs accel <= 0 (MVL 770d31735)
   cc.longActive = False
   assert not controller.update(cc, cs, 0.0)[3]
 
@@ -156,6 +163,7 @@ def test_civic_gas_after_release_ramps_from_35_instead_of_jumping_to_the_cap():
   cc, cs = inputs(speed=3.0)
   for _ in range(100):
     controller.update(cc, cs, -0.4)
+  controller.gas_alpha = 0.0  # this fixture holds aEgo at 0, which would otherwise teach the zero-gas offset
   gases = []
   for _ in range(int(BOSCH_A_RELEASE_GAS_RAMP_S / controller.brake_edge.dt) + 20):
     _, gas, _, braking = controller.update(cc, cs, 0.3)
@@ -173,7 +181,7 @@ def test_civic_gas_after_release_ramps_from_35_instead_of_jumping_to_the_cap():
 def test_civic_brake_edge_keeps_stopping_and_long_drop_behavior():
   controller = owner(CAR.HONDA_CIVIC_BOSCH)
   cc, cs = inputs(speed=1.0, state="stopping")
-  assert controller.update(cc, cs, 0.1)[3]
+  assert controller.update(cc, cs, 0.0)[3]  # stopping needs accel <= 0 (MVL 770d31735)
   cc.longActive = False
   assert not controller.update(cc, cs, -1.0)[3]
 
@@ -272,3 +280,250 @@ def test_brake_edge_near_stop_hold_resets_when_long_inactive():
   assert not edge.update(0.0, False, False, 0.2, -0.36)
   assert not edge.braking and edge.hold_s == 0.0
   assert not edge.update(0.0, False, True, 0.2, -0.1)
+
+
+def test_configure_applies_the_saved_launch_tune_preference(tmp_path):
+  from openpilot.common.params import Params
+  from openpilot.starpilot.controller_extensions import configure_controller
+
+  def configured(identity):
+    cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
+    ci = CarInterface(cp)
+    configure_controller(ci, params)
+    return ci
+
+  params = Params(str(tmp_path))
+  params.put_bool("HondaBoschLaunchTune", True, block=True)
+  ci = configured(CAR.HONDA_ACCORD)
+  assert ci.CC.bosch_launch_tune.enabled is True
+  assert ci.CC.bosch_longitudinal.launch_tune_enabled
+  ci.CC.bosch_learning_params.persist(0)   # the factor saver next to it keeps its own method
+  params.put_bool("HondaBoschLaunchTune", False, block=True)
+  ci = configured(CAR.HONDA_ACCORD)
+  assert ci.CC.bosch_launch_tune.enabled is False
+  assert not ci.CC.bosch_longitudinal.launch_tune_enabled
+  # The saved preference is stored on; the Accord-only gate stays inside BoschLongitudinal.
+  params.put_bool("HondaBoschLaunchTune", True, block=True)
+  from openpilot.starpilot.car.honda.longitudinal import BoschLaunchTunePreference
+  civic = owner(CAR.HONDA_CIVIC_BOSCH)
+  assert BoschLaunchTunePreference(params, civic).enabled is True
+  assert not civic.launch_tune_enabled
+
+def test_launch_tune_off_is_bit_identical_over_two_launches():
+  # 60 s of a synthetic sequence containing two launches: the switch-off controller must give, frame for
+  # frame, the accel, gas, brake request and factors of the current update() gas path (the reference below
+  # inlines that path).
+  import numpy as np
+  from opendbc.car import DT_CTRL
+  from opendbc.car.honda.bosch_longitudinal import (BoschABrakeEdge, get_honda_bosch_wind_brake_mps2)
+  from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
+  from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
+
+  class Before:
+    def __init__(self, params):
+      self.params = params
+      self.bosch_gas_factor = self.bosch_wind_factor = 1.0
+      self.bosch_wind_factor_before_brake = 1.0
+      self.bosch_gas_factor_before_gasmax = 1.0
+      self.bosch_wind_factor_before_gasmax = 1.0
+      self.bosch_last_gas = 0.0
+      self.accel = 0.0
+      self.brake_edge = BoschABrakeEdge(2 * DT_CTRL)
+      self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL)
+      self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL)
+
+    def update(self, accel, v_ego, a_ego, stopping, long_active, gas_pressed, brake_pressed):
+      wind_brake_mps2 = get_honda_bosch_wind_brake_mps2(v_ego)
+      min_gas = self.params.BOSCH_GAS_LOOKUP_BP[0]
+      self.accel = float(np.clip(accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+      target = self.accel
+      active = long_active and not gas_pressed and not brake_pressed
+      self.accel = self.brake_onset.update(self.accel, active=active and not stopping)
+      self.accel = self.low_speed_brake.update(target, self.accel, a_ego, v_ego, active=active, stopping=stopping)
+      self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+      gas_pedal_force = self.accel
+      gas_pedal_force += wind_brake_mps2 * self.bosch_wind_factor
+      if not stopping and not gas_pressed:
+        gas_error = self.accel - a_ego
+        if gas_error != 0.0 and gas_pedal_force > min_gas:
+          self.bosch_gas_factor = float(np.clip(self.bosch_gas_factor + gas_error / 50.0 * gas_pedal_force, 0.1, 3.0))
+        if gas_error != 0.0 and not brake_pressed and v_ego > 0.0:
+          wind_adjust = 1.0 + wind_brake_mps2 / 1000.0
+          if gas_error > 0.0:
+            self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor * wind_adjust, 0.1, 3.0))
+          else:
+            self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor / wind_adjust, 0.1, 3.0))
+        if gas_pedal_force <= 0.0:
+          self.bosch_wind_factor = max(self.bosch_wind_factor, self.bosch_wind_factor_before_brake)
+        else:
+          self.bosch_wind_factor_before_brake = self.bosch_wind_factor
+        if gas_pedal_force >= self.params.BOSCH_ACCEL_MAX:
+          self.bosch_gas_factor = min(self.bosch_gas_factor, self.bosch_gas_factor_before_gasmax)
+          self.bosch_wind_factor = min(self.bosch_wind_factor, self.bosch_wind_factor_before_gasmax)
+        else:
+          self.bosch_gas_factor_before_gasmax = self.bosch_gas_factor
+          self.bosch_wind_factor_before_gasmax = self.bosch_wind_factor
+      gas = float(np.interp(gas_pedal_force * self.bosch_gas_factor,
+                            self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
+      gas = min(gas, max(60.0, self.bosch_last_gas + 60.0))
+      braking = self.brake_edge.update(gas_pedal_force, stopping, long_active)
+      gas = self.brake_edge.limit_gas(gas)
+      self.bosch_last_gas = gas
+      return self.accel, gas, gas_pedal_force, braking
+
+  dt = 0.02
+  n = int(60.0 / dt)
+  accel = np.zeros(n)
+  state = ["pid"] * n
+  long_active = np.ones(n, dtype=bool)
+  gas_pressed = np.zeros(n, dtype=bool)
+  brake_pressed = np.zeros(n, dtype=bool)
+  accel[0:60] = -0.3
+  state[0:60] = ["stopping"] * 60
+  accel[60:210] = 0.3 + 0.9 * np.arange(150) / 150.0          # launch 1
+  accel[210:600] = 0.15
+  accel[600:750] = -0.95
+  accel[750:870] = -0.3
+  state[750:870] = ["stopping"] * 120
+  accel[870:1020] = 1.3                                        # launch 2
+  accel[1020:] = 0.2
+  v = np.clip(np.concatenate([[0.0], np.cumsum(accel[:-1]) * dt]), 0.0, None)
+  a_ego = np.zeros(n)
+  a_ego[40:] = (v[25:-15] - v[:-40]) / 0.5
+  a_ego[v < 0.05] = 0.0
+  long_active[1500:1520] = False
+  gas_pressed[2000:2020] = True
+  brake_pressed[2500:2520] = True
+
+  cp = CarInterface.get_params(CAR.HONDA_ACCORD, gen_empty_fingerprint(), [], True, False, False)
+  params = CarControllerParams(cp)
+  controller = BoschLongitudinal(cp, params)
+  ref = Before(params)
+  assert not controller.launch_tune_enabled
+  controller._learn_gas_alpha = lambda *args: None  # the reference has no zero-gas offset learner
+  for k in range(n):
+    cc = structs.CarControl(longActive=bool(long_active[k]))
+    cc.actuators.longControlState = str(state[k])
+    cs = SimpleNamespace(out=SimpleNamespace(vEgo=float(v[k]), aEgo=float(a_ego[k]),
+                                             gasPressed=bool(gas_pressed[k]), brakePressed=bool(brake_pressed[k])))
+    got = controller.update(cc, cs, float(accel[k]))
+    want = ref.update(accel[k], v[k], a_ego[k], state[k] == "stopping", bool(long_active[k]),
+                      bool(gas_pressed[k]), bool(brake_pressed[k]))
+    assert got == want
+    assert (controller.bosch_gas_factor, controller.bosch_wind_factor) == (
+      ref.bosch_gas_factor, ref.bosch_wind_factor)
+  assert not controller.launch_window_open
+
+
+def test_launch_tune_freezes_the_learner_in_the_window_and_resumes_after():
+  from opendbc.car.honda.bosch_longitudinal import BOSCH_A_LAUNCH_FACTOR
+  controller = owner(launch_tune=True)
+  controller.set_factors(0.8, 1.1)
+  cc, cs = inputs(state="stopping")
+  controller.update(cc, cs, -0.2)
+  assert controller.launch_window_open
+  cc.actuators.longControlState = "pid"
+  for _ in range(20):
+    # a 1.0 request against zero measured accel: the unfrozen learner would wind the factors up hard
+    controller.update(cc, cs, 1.0)
+  assert controller.bosch_gas_factor == pytest.approx(0.8)
+  assert controller.bosch_wind_factor == pytest.approx(1.1)
+  for _ in range(80):  # past the 1.0 s freeze after vEgo exceeds 0.3 m/s
+    cs.out.vEgo = 0.5
+    cs.out.aEgo = 1.0  # zero gas error, so the hand-over frame adds no learning step
+    controller.update(cc, cs, 1.0)
+    if not controller.launch_window_open:
+      break
+  assert controller.bosch_gas_factor == pytest.approx(BOSCH_A_LAUNCH_FACTOR)  # the normal-end hand-over
+  before = controller.bosch_gas_factor
+  for _ in range(10):
+    cs.out.aEgo = 0.0
+    controller.update(cc, cs, 1.0)
+  assert controller.bosch_gas_factor > before
+
+
+def test_launch_window_aborts_leave_the_factors_unchanged():
+  # An abort (driver gas, driver brake, long-control drop) ends the window at once and must leave the learned
+  # factors exactly as they were when the window opened -- no hand-over on an abort.
+  for abort in ("gas", "brake", "long_drop"):
+    controller = owner(launch_tune=True)
+    controller.set_factors(0.8, 1.1)
+    cc, cs = inputs(state="stopping")
+    controller.update(cc, cs, 0.0)
+    assert controller.launch_window_open
+    if abort == "gas":
+      cs.out.gasPressed = True
+    elif abort == "brake":
+      cs.out.brakePressed = True
+    else:
+      cc.longActive = False
+    controller.update(cc, cs, 0.0)
+    assert not controller.launch_window_open
+    assert controller.bosch_gas_factor == pytest.approx(0.8)
+    assert controller.bosch_wind_factor == pytest.approx(1.1)
+
+
+def test_launch_tune_hands_over_on_a_normal_end_without_a_gas_step():
+  from opendbc.car.honda.bosch_longitudinal import BOSCH_A_LAUNCH_FACTOR
+  assert BOSCH_A_LAUNCH_FACTOR == 1.1
+  controller = owner(launch_tune=True)
+  controller.set_factors(0.8, 1.0)
+  cc, cs = inputs(state="stopping")
+  controller.update(cc, cs, 0.0)
+  cc.actuators.longControlState = "pid"
+  cs.out.vEgo = 0.5
+  cs.out.aEgo = 1.0  # zero gas error, so the hand-over is the only factor change
+  prev = controller.update(cc, cs, 1.0)[1]
+  for _ in range(60):
+    prev = controller.update(cc, cs, 1.0)[1]
+  gas = controller.update(cc, cs, 1.0)[1]
+  assert not controller.launch_window_open
+  assert controller.bosch_gas_factor == pytest.approx(1.1)
+  assert gas == prev  # the lookup input is unchanged at the hand-over, so the gas has no step
+
+
+def test_launch_window_rolling_to_a_stop_is_not_a_launch():
+  controller = owner(launch_tune=True)
+  controller.set_factors(0.8, 1.0)
+  cc, cs = inputs(state="stopping")
+  cs.out.vEgo = 0.6  # the stopping state starts while the car still rolls
+  for _ in range(120):
+    controller.update(cc, cs, -0.5)
+  assert controller.launch_window_open and controller.launch_move_s is None
+  assert controller.bosch_gas_factor == pytest.approx(0.8)  # no hand-over while rolling to the stop
+  cs.out.vEgo = 0.0
+  controller.update(cc, cs, -0.5)
+  cc.actuators.longControlState = "pid"
+  cs.out.vEgo = 0.5
+  controller.update(cc, cs, 1.0)
+  assert controller.launch_move_s == 0.0  # the timer starts with the pull-away
+
+
+def test_launch_window_never_opens_for_non_accord_or_switch_off():
+  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_CIVIC_2022):
+    controller = owner(identity, launch_tune=True)
+    assert not controller.launch_tune_enabled
+    cc, cs = inputs(state="stopping")
+    for _ in range(10):
+      controller.update(cc, cs, 0.0)
+    assert not controller.launch_window_open, identity
+  controller = owner()
+  cc, cs = inputs(state="stopping")
+  for _ in range(10):
+    controller.update(cc, cs, 0.0)
+  assert not controller.launch_tune_enabled and not controller.launch_window_open
+
+
+def test_set_launch_tune_applies_the_preference():
+  controller = owner()
+  assert not controller.launch_tune_enabled
+  controller.set_launch_tune(True)
+  assert controller.launch_tune_enabled
+  cc, cs = inputs(state="stopping")
+  controller.update(cc, cs, 0.0)
+  assert controller.launch_window_open
+  controller.set_launch_tune(False)
+  assert not controller.launch_tune_enabled and not controller.launch_window_open
+  civic = owner(CAR.HONDA_CIVIC_BOSCH)
+  civic.set_launch_tune(True)
+  assert not civic.launch_tune_enabled

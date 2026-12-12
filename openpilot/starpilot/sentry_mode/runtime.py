@@ -49,7 +49,7 @@ def boot_time_ns() -> int:
 
 class SentryRuntime:
   def __init__(self, params: Params, messages: Any, *, mono_clock: Callable[[], int] = time.monotonic_ns,
-               boot_clock: Callable[[], int] = boot_time_ns, wall_clock: Callable[[], float] = time.time,
+               boot_clock: Callable[[], int] = boot_time_ns, wall_clock: Callable[[], float] = time.time,  # noqa: TID251
                record: Callable[[str, int, Callable[[], bool]], Any] | None = None, status: RuntimeStatus | None = None,
                start: Callable[[Callable[[], None]], Any] = start_thread, shake_log: Any = None,
                battery: Callable[[int, int], Any] | None = None, prewarm: Callable[[], Any] | None = None):

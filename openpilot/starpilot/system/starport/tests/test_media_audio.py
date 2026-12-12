@@ -19,7 +19,7 @@ SILENCE = b'\x00' * len(TONE)
 
 class Session:
   def __init__(self):
-    self.channels = CIVIC
+    self.channels: list[dict] = CIVIC
     self.sent = []
   def send(self, channel, kind, body=b'', control=False):
     self.sent.append((channel, kind, body))
@@ -38,13 +38,6 @@ class Source:
     del self.data[:limit]
     return out
   def close(self): self.closed = True
-
-
-@pytest.fixture(autouse=True)
-def fresh_carry():
-  ma.CARRY.clear()
-  yield
-  ma.CARRY.clear()
 
 
 @pytest.fixture
@@ -71,9 +64,96 @@ def play(stream, session, source, now):
   assert session.sent[-1] == (4, ma.AV_START_INDICATION, field(1, 1) + field(2, 0))
 
 
-def test_media_channel_picks_pcm_media_not_guidance_or_aac():
-  assert ma.media_channel(CIVIC) == (4, 0)
-  assert ma.media_channel([c for c in CIVIC if c['id'] != 4]) is None
+# A 2022 CR-V's DUDUAUTO head unit: media only as AAC-LC, guidance/system as PCM.
+DUDUAUTO = [
+  {'id': 4, 'media_type': 2, 'audio_type': 3, 'audio_configs': [{1: [48000], 2: [16], 3: [2]}]},
+  {'id': 5, 'media_type': 1, 'audio_type': 1, 'audio_configs': [{1: [16000], 2: [16], 3: [1]}]},
+  {'id': 6, 'media_type': 1, 'audio_type': 2, 'audio_configs': [{1: [16000], 2: [16], 3: [1]}]},
+  {'id': 15, 'media_type': None},
+]
+
+
+class Encoder:
+  config = b'\x11\x90'
+  def encode(self, pcm):
+    assert len(pcm) == ma.AAC_FRAME_BYTES
+    return [b'au%d' % len(pcm)]
+
+
+def test_media_channel_prefers_pcm_and_falls_back_to_aac():
+  assert ma.media_channel(CIVIC) == (4, 0, ma.CODEC_PCM)
+  assert ma.media_channel([c for c in CIVIC if c['id'] != 4]) == (18, 0, ma.CODEC_AAC_LC)
+  assert ma.media_channel(DUDUAUTO) == (4, 0, ma.CODEC_AAC_LC)
+  assert ma.media_channel([c for c in CIVIC if c['id'] not in (4, 18)]) is None
+
+
+def test_create_logs_what_the_car_offered():
+  logs, session = [], Session()
+
+  def record(name, **values):
+    logs.append((name, values))
+  assert ma.MediaAudio.create(session, record, source=Source()).codec == ma.CODEC_PCM
+  assert logs[-1][0] == 'media_audio_offered' and logs[-1][1]['chosen'] == {'channel': 4, 'config': 0, 'codec': 1}
+  assert {'id': 18, 'media_type': 2, 'audio_type': 3, 'configs': [[48000, 16, 2]]} in logs[-1][1]['channels']
+  session.channels = DUDUAUTO
+  assert ma.MediaAudio.create(session, record, source=Source()).codec == ma.CODEC_AAC_LC
+  assert logs[-1][1]['chosen']['codec'] == ma.CODEC_AAC_LC
+  session.channels = [c for c in DUDUAUTO if c['id'] != 4]
+  assert ma.MediaAudio.create(session, record, source=Source()) is None
+  assert logs[-1][1]['chosen'] is None and len(logs[-1][1]['channels']) == 2
+
+
+def aac_stream(make_encoder=Encoder, window=4):
+  session, source, now = Session(), Source(), [100.0]
+  session.channels = DUDUAUTO
+  stream = ma.MediaAudio(session, 4, 0, source, lambda *a, **k: None, clock=lambda: now[0],
+                         codec=ma.CODEC_AAC_LC, make_encoder=make_encoder)
+  stream.service()
+  stream.handle(4, ma.MSG_CHANNEL_OPEN_RESPONSE, {1: [0]})
+  assert parse_fields(session.sent[-1][2]) == {1: [ma.CODEC_AAC_LC]}
+  stream.handle(4, ma.AV_SETUP_RESPONSE, {1: [2], 2: [window], 3: [0]})
+  source.data += TONE
+  return stream, session
+
+
+def test_aac_sends_config_then_one_frame_per_message():
+  stream, session = aac_stream()
+  stream.service()
+  stream.handle(0, ma.AUDIO_FOCUS_NOTIFICATION, {1: [ma.STATE_GAIN]})
+  assert session.sent[-1] == (4, ma.AV_MEDIA_CODEC_CONFIG, b'\x11\x90')
+  stream.service()
+  media = [body for _, kind, body in session.sent if kind == ma.AV_MEDIA_WITH_TIMESTAMP]
+  assert len(media) == 4  # window of 4
+  stamps = [struct.unpack('>Q', body[:8])[0] - stream.base_us for body in media]
+  assert stamps == [0, 21333, 42666, 64000] and media[0][8:] == b'au4096'
+  stream.handle(4, ma.AV_MEDIA_ACK, {1: [1], 2: [5]})  # the car counted the codec config too
+  assert stream.unacked == 0 and stream.config_slack == 0 and stream.status()['acked'] == 4
+
+
+def test_aac_frame_acks_work_when_the_config_is_not_acknowledged():
+  stream, session = aac_stream()
+  stream.service()
+  stream.handle(0, ma.AUDIO_FOCUS_NOTIFICATION, {1: [ma.STATE_GAIN]})
+  stream.service()
+  stream.handle(4, ma.AV_MEDIA_ACK, {1: [1], 2: [4]})
+  assert stream.unacked == 0 and stream.config_slack == 1 and stream.status()['acked'] == 4
+
+
+def test_aac_encoder_failure_raises_before_asking_for_focus():
+  def broken():
+    raise RuntimeError('No aac encoder available')
+  stream, session = aac_stream(broken)
+  with pytest.raises(RuntimeError):
+    stream.service()
+  assert (0, ma.AUDIO_FOCUS_REQUEST) not in session.kinds()
+
+
+def test_real_aac_encoder_makes_raw_lc_frames():
+  pytest.importorskip('av')
+  encoder = ma.AacEncoder()
+  assert encoder.config == b'\x11\x90'  # AAC-LC, 48 kHz, stereo
+  units = [u for _ in range(4) for u in encoder.encode(TONE[:ma.AAC_FRAME_BYTES])]
+  assert units and all(u[:2] != b'\xff\xf1' for u in units)  # no ADTS header
 
 
 def test_stays_closed_until_spotify_is_routed(audio):
@@ -151,12 +231,12 @@ def test_rejections_and_timeouts_leave_projection_alone(audio):
   stream, session, source, now, _ = audio
   stream.service()
   stream.handle(4, ma.MSG_CHANNEL_OPEN_RESPONSE, {1: [0xFFFFFFFFFFFFFFFF]})  # -1 as a varint
-  assert stream.state == 'unavailable'
+  assert stream.state == 'unavailable' and source.closed
   other = ma.MediaAudio(Session(), 4, 0, Source(), lambda *a, **k: None, clock=lambda: now[0])
   other.service()
   now[0] += ma.STEP_TIMEOUT + 1
   other.service()
-  assert other.state == 'unavailable'
+  assert other.state == 'unavailable' and other.source.closed
 
 
 def test_ack_stall_gives_focus_back(audio):
@@ -273,107 +353,27 @@ def test_replaced_pipe_reopens_instead_of_reading_previous_source(tmp_path):
     os.close(new)
 
 
-def test_refused_focus_right_after_reconnect_retries_instead_of_pausing(audio):
-  # 2026-11-01 session 77: the car answered the first request with a solicited LOSS 2 s before projection
-  # came up; pausing there left Spotify stopped until the driver pressed play.
-  stream, session, source, now, paused = audio
+def test_alerts_deliverable_only_while_the_car_can_take_media_audio(audio):
+  stream, session, source, now, _ = audio
   ready(stream, session)
+  assert source.deliverable is False
+  stream.service()
+  assert source.deliverable is True
+
   source.data += TONE
   stream.service()
   assert stream.state == 'focus_wait'
-  stream.handle(0, ma.AUDIO_FOCUS_NOTIFICATION, {1: [ma.STATE_LOSS], 2: [0]})
-  assert paused == [] and not stream.car_paused and stream.state == 'ready'
-  source.data += TONE
+  now[0] += ma.STEP_TIMEOUT + 0.1
   stream.service()
-  assert stream.state == 'ready'  # waits FOCUS_RETRY before asking again
-  now[0] += ma.FOCUS_RETRY
+  stream.service()
+  assert stream.state == 'ready' and source.deliverable is False
+  now[0] += ma.RETRY_AFTER
+  stream.service()
+  assert source.deliverable is True
+
   play(stream, session, source, now)
-  assert stream.state == 'playing'
-
-
-def test_refused_focus_keeps_being_refused_is_the_drivers_choice(audio):
-  stream, session, source, now, paused = audio
-  ready(stream, session)
-  for _ in range(ma.FOCUS_RETRIES):
-    source.data += TONE
-    stream.service()
-    assert stream.state == 'focus_wait'
-    stream.handle(0, ma.AUDIO_FOCUS_NOTIFICATION, {1: [ma.STATE_LOSS], 2: [0]})
-    assert paused == []
-    now[0] += ma.FOCUS_RETRY
-  source.data += TONE
   stream.service()
-  stream.handle(0, ma.AUDIO_FOCUS_NOTIFICATION, {1: [ma.STATE_LOSS], 2: [0]})
-  assert paused == [True] and stream.car_paused
-
-
-def test_late_refusal_is_the_drivers_choice(audio):
-  stream, session, source, now, paused = audio
-  ready(stream, session)
-  now[0] += ma.FOCUS_GRACE + 1
-  source.data += TONE
+  assert source.deliverable is True
+  stream.handle(0, ma.AUDIO_FOCUS_NOTIFICATION, {1: [ma.STATE_LOSS], 2: [1]})
   stream.service()
-  stream.handle(0, ma.AUDIO_FOCUS_NOTIFICATION, {1: [ma.STATE_LOSS], 2: [0]})
-  assert paused == [True]
-
-
-def make_stream(now, resumed, carry):
-  session, source = Session(), Source()
-  stream = ma.MediaAudio(session, 4, 0, source, lambda *a, **k: None, pause=lambda: None, clock=lambda: now[0],
-                         resume=lambda: resumed.append(True), carry=carry)
-  return stream, session, source
-
-
-def test_music_playing_at_a_drop_resumes_after_the_reconnect():
-  now, resumed, carry = [100.0], [], {}
-  stream, session, source = make_stream(now, resumed, carry)
-  ready(stream, session)
-  play(stream, session, source, now)
-  stream.close()  # projection dropped mid-song
-  now[0] += 20
-  stream, session, source = make_stream(now, resumed, carry)
-  ready(stream, session)
-  stream.service()
-  assert resumed == []  # give the player a moment to come back on its own
-  now[0] += ma.RESUME_AFTER
-  stream.service()
-  assert resumed == [True]
-  now[0] += 10
-  stream.service()
-  assert resumed == [True]  # once only
-  play(stream, session, source, now)
-
-
-def test_no_resume_when_music_was_stopped_or_comes_back_by_itself():
-  now, resumed, carry = [100.0], [], {}
-  stream, session, source = make_stream(now, resumed, carry)
-  ready(stream, session)
-  stream.close()  # nothing was playing
-  stream, session, source = make_stream(now, resumed, carry)
-  ready(stream, session)
-  now[0] += ma.RESUME_AFTER + 1
-  stream.service()
-  assert resumed == []
-  # playing at the drop, but the sound returns before the resume delay
-  play(stream, session, source, now)
-  stream.close()
-  stream, session, source = make_stream(now, resumed, carry)
-  ready(stream, session)
-  play(stream, session, source, now)
-  now[0] += ma.RESUME_AFTER + 1
-  stream.service()
-  assert resumed == []
-
-
-def test_old_drop_does_not_resume():
-  now, resumed, carry = [100.0], [], {}
-  stream, session, source = make_stream(now, resumed, carry)
-  ready(stream, session)
-  play(stream, session, source, now)
-  stream.close()
-  now[0] += ma.RESUME_WINDOW + 1
-  stream, session, source = make_stream(now, resumed, carry)
-  ready(stream, session)
-  now[0] += ma.RESUME_AFTER + 1
-  stream.service()
-  assert resumed == []
+  assert source.deliverable is False

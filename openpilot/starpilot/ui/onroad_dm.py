@@ -23,19 +23,46 @@ def valid_observation(monitor, driver):
     return False
 
 
-def monitor_bounds(document, profile, is_rhd):
+# The stock renderer adds this much upward pitch so that a driver looking at the road points the cone to the top of
+# the ring (12 o'clock); looking down swings it to the bottom. Keep it once the pose is centered, or straight ahead
+# has no direction of its own and the cone settles wherever a fraction of a degree of bias puts it.
+FORWARD_PITCH = math.radians(6)
+
+
+def centered_pose(pose):
+  """Head pitch and yaw measured from the driver's own straight-ahead, or None until the monitor has learned it.
+
+  The driver camera sees the driver from the side, so pose.pitch and pose.yaw are not zero when the driver looks at the
+  road. The monitor learns those straight-ahead angles (pitchCalib / yawCalib offsets) from about a minute of driving
+  above 30 mph and reports pose.calibrated once it has them."""
+  try:
+    if pose.calibrated is not True:
+      return None
+    centered = (float(pose.pitch) - float(pose.pitchCalib.offset), float(pose.yaw) - float(pose.yawCalib.offset))
+  except (AttributeError, TypeError, ValueError, OverflowError):
+    return None
+  return centered if all(math.isfinite(number) for number in centered) else None
+
+
+def monitor_bounds(document, profile, is_rhd, *, horizon=False):
   position = placement(document, profile, 'driver_monitor')
   widget = PROFILES[str(profile)]['widgets']['driver_monitor']
   width, height = widget_size(document, profile, 'driver_monitor')
   x, y = position['x'], position['y']
+  if horizon and profile == Profile.LARGE and (x, y) == (widget['default']['x'], widget['default']['y']):
+    return rl.Rectangle(292, 856, width, height)
   if profile == Profile.LARGE and is_rhd and (x, y) == (widget['default']['x'], widget['default']['y']):
     bounds = PROFILES['large']['bounds']
     x = 2 * bounds['x'] + bounds['width'] - x - width
   return rl.Rectangle(x, y, width, height)
 
 
-def draw_monitor_art(renderer, bounds, profile):
+def draw_monitor_art(renderer, bounds, profile, *, horizon=False):
   """Scale the native icon and cone together inside the saved square."""
+  if horizon and profile == Profile.LARGE:
+    from openpilot.starpilot.ui.horizon import draw_monitor
+    draw_monitor(renderer, bounds)
+    return
   base = 128 if profile == Profile.LARGE else 60
   renderer._rect = rl.Rectangle(bounds.x, bounds.y, base, base)
   rl.rl_push_matrix()
@@ -85,12 +112,22 @@ class StableDriverStateRenderer(DriverStateRenderer):
     if self.should_draw:
       self._fade_filter.x = 1.0 if self._face_detected else min(self._fade_filter.x, 0.35)
 
+  def _yaw_sign(self):
+    return 1 if self._is_rhd else -1
 
-class LargeDriverStateRenderer(StableDriverStateRenderer):
   def get_driver_data(self):
     result = super().get_driver_data()
-    self._face_yaw = -ui_state.sm['driverMonitoringState'].visionPolicyState.pose.yaw
+    pose = ui_state.sm['driverMonitoringState'].visionPolicyState.pose
+    centered = centered_pose(pose)
+    if centered is not None:
+      self._face_pitch = centered[0] + FORWARD_PITCH
+    self._face_yaw = (pose.yaw if centered is None else centered[1]) * self._yaw_sign()
     return result
+
+
+class LargeDriverStateRenderer(StableDriverStateRenderer):
+  def _yaw_sign(self):
+    return -1
 
 
 class DriverMonitorLayer:
@@ -105,6 +142,8 @@ class DriverMonitorLayer:
     if self.profile == Profile.COMPACT:
       ready = fresh and valid_observation(monitor, driver)
       visible = monitor_visible(self.profile, state, fresh=ready, onroad=onroad, top_icons=top_icons)
+      self.renderer.attention_warning = bool(visible and ready and state.alert.user_prompt and
+                                             state.alert.alert_type.partition('/')[0] in ('driverDistracted2', 'driverDistracted3'))
       self.renderer.set_should_draw(visible)
       is_rhd = monitor.isRHD if ready else getattr(self.renderer, '_is_rhd', False)
       bounds = monitor_bounds(state.customization, self.profile, is_rhd)
@@ -122,7 +161,7 @@ class DriverMonitorLayer:
 
     ready = fresh and valid_observation(monitor, driver)
     is_rhd = monitor.isRHD if ready else getattr(self.renderer, '_is_rhd', False)
-    bounds = monitor_bounds(state.customization, self.profile, is_rhd)
+    bounds = monitor_bounds(state.customization, self.profile, is_rhd, horizon=state.horizon_layout)
     bounds.y += y_offset
     visible = monitor_visible(self.profile, state, fresh=ready, onroad=onroad, top_icons=top_icons, bounds=bounds)
     self.renderer.set_should_draw(visible)
@@ -135,4 +174,4 @@ class DriverMonitorLayer:
       self.renderer._fade_filter.update(0.35 if visible else 0.0)
     if visible:
       draw_widget_frame(bounds, state.customization, self.profile, "driver_monitor")
-      draw_monitor_art(self.renderer, bounds, self.profile)
+      draw_monitor_art(self.renderer, bounds, self.profile, horizon=state.horizon_layout)

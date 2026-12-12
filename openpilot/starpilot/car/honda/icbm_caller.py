@@ -102,8 +102,8 @@ def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None):
   model = sm["modelV2"] if _fresh(sm, now_ns, ("modelV2",)) else None
   model_v_ego = float(model.velocity.x[0]) if model is not None and len(model.velocity.x) else None
   closing = closing_target_in_path((lead_one, lead_two), model.leadsV3 if model is not None else None, float(CS.vEgo), model_v_ego)
-  debug = dict(launch_target_ms=launch, lead_one=lead_one, closing=closing, lead_distance_m=lead_distance_m,
-               lead_rel_speed_ms=lead_rel_speed_ms, planner_term_ms=planner_term, a_target=a_target, planner_cruise_ms=cap)
+  debug = {"launch_target_ms": launch, "lead_one": lead_one, "closing": closing, "lead_distance_m": lead_distance_m,
+               "lead_rel_speed_ms": lead_rel_speed_ms, "planner_term_ms": planner_term, "a_target": a_target, "planner_cruise_ms": cap}
   return normal, lead_present, debug
 
 

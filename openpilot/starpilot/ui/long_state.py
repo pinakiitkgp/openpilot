@@ -36,27 +36,12 @@ def max_box_mode(icbm_holds: bool, engaged: bool, sign_visible: bool, recently_c
   return "folded" if sign_visible and not recently_changed else "box"
 
 
-def badge_state(lead: bool, lateral: bool) -> tuple[bool, bool]:
-  """(car icon filled, lane lines lit). Always drawn while onroad."""
-  return bool(lead), bool(lateral)
-
-
-def lane_style(lateral: bool, long_on: bool, override: bool) -> str:
-  """Lead-badge lane lines, Honda HUD style: 'lkas' solid | 'acc' hollow (steering off) | 'override' grey | 'off'."""
-  if override and (lateral or long_on):
-    return "override"
-  return "lkas" if lateral else "acc" if long_on else "off"
-
-
-def lane_style_from_sm(sm, CP, aol_latched: bool = False) -> str:
-  """lane_style from live messages with the same definitions as runtime_snapshot (lateral, long or stock cruise, override)."""
+def lanes_hollow(sm, CP) -> bool:
+  """Lane lines drawn as outlines: speed control on (openpilot long, stock cruise or ICBM) with steering off."""
   try:
     cc, cs = sm['carControl'], sm['carState']
-    # lateral = latActive or the armed always-on-lateral latch, as on the car screen (projection_onroad._lane_style).
-    lateral = bool(cc.latActive) or aol_latched is True
-    long_on = bool(cc.longActive or (cs.cruiseState.enabled and not CP.openpilotLongitudinalControl))
-    # override = the driver turning the wheel while lateral is on, as on the car screen (projection_onroad, fc4b667e25);
-    # gas under cruise greyed the lines while LKAS was still steering.
-    return lane_style(lateral, long_on, bool(lateral and cs.steeringPressed))
+    if cc.latActive:
+      return False
+    return bool(cc.longActive or (cs.cruiseState.enabled and not CP.openpilotLongitudinalControl))
   except (AttributeError, KeyError, TypeError):
-    return "off"
+    return False

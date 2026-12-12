@@ -19,20 +19,10 @@ def test_appearance_scales_ink_and_optional_background(key, display, background,
              alert=NS(size='none'))
   # A missing favorite also exercises the status badge's opacity and background.
   with patch('raylib_nb.draw_rectangle_rounded') as fill, patch('raylib_nb.draw_rectangle_rounded_lines_ex') as border, \
-       patch('raylib_nb.draw_line_ex') as lines, patch('raylib_nb.draw_circle') as badge, \
-       patch('raylib_nb.draw_circle_v') as disc, patch('raylib_nb.draw_ring') as ring:
+       patch('raylib_nb.draw_line_ex') as lines, patch('raylib_nb.draw_circle') as badge:
     card.render(key, state)
-  if display == 'icons':
-    # Icons are round glass buttons, like the driver-monitor circle and the now-playing card.
-    assert fill.call_count == border.call_count == 0
-    assert disc.call_count == ring.call_count == int(background)
-    if background:
-      assert disc.call_args.args[-1].a == round(225 * opacity / 100)
-      assert ring.call_args.args[-1].a == round(40 * opacity / 100)
-  else:
-    assert disc.call_count == ring.call_count == 0
-    assert fill.call_count == border.call_count == int(background)
-  if background and display == 'words':
+  assert fill.call_count == border.call_count == int(background)
+  if background:
     assert fill.call_args.args[-1].a == round(245 * opacity / 100)
     assert border.call_args.args[-1].a == round((255 if key == 'bookmark' else 170) * opacity / 100)
   assert all(call.args[-1].a == round(255 * opacity / 100) for call in fonts.draw.call_args_list)
@@ -55,10 +45,9 @@ def test_bookmark_stays_visible_during_navigation_and_needs_no_favorite(display)
   home = {'id': 'home', 'label': 'home'}
   card.document = {'favorites': [home], 'destination': home, 'enabled': True, 'token': 'key'}
   with patch('raylib_nb.draw_rectangle_rounded') as background, patch('raylib_nb.draw_rectangle_rounded_lines_ex'), \
-       patch('raylib_nb.draw_line_ex') as lines, patch('raylib_nb.draw_circle_v') as disc:
+       patch('raylib_nb.draw_line_ex') as lines:
     card.render('bookmark', state)
   background.assert_not_called()
-  disc.assert_not_called()
   assert [call.args[0] for call in fonts.draw.call_args_list] == (['Bookmark', 'Save event'] if display == 'words' else [])
   if display == 'icons':
     assert lines.call_count == 5
@@ -86,9 +75,9 @@ def test_card_changes_to_end_navigation_only_for_its_destination(key):
     card.render(key, state)
     assert [call.args[0] for call in fonts.draw.call_args_list] == ['End route', label.title()]
     fonts.draw.reset_mock()
-    card.document['destination'] = {'id': 'another-place'}
+    card.document['destination'] = {'id': 'another-place', 'name': 'Costco'}
     card.render(key, state)
-    assert [call.args[0] for call in fonts.draw.call_args_list] == ['Navigate', label.title()]
+    assert [call.args[0] for call in fonts.draw.call_args_list] == ['End route', 'Costco']
     for change in ['alert', 'removed']:
       fonts.draw.reset_mock()
       state.alert.size = 'full' if change == 'alert' else 'none'
@@ -120,18 +109,16 @@ def test_icon_rendering_preserves_navigation_status_without_word_card(key, statu
   card.document = {'favorites': [] if status == 'missing' else [place], 'destination': place if status == 'active' else None,
                    'enabled': status != 'disabled', 'token': 'key'}
   card.error = 'Try again' if status == 'error' else ''
-  with patch('raylib_nb.draw_circle_v') as background, patch('raylib_nb.draw_ring') as ring, \
+  with patch('raylib_nb.draw_rectangle_rounded') as background, patch('raylib_nb.draw_rectangle_rounded_lines_ex'), \
        patch('raylib_nb.draw_line_ex') as lines, patch('raylib_nb.draw_circle'):
     card.render(key, state)
-  center, radius = background.call_args.args[:2]
-  assert (center.x, center.y, radius) == (155, 255, 55)
-  assert (ring.call_args.args[-1].r, ring.call_args.args[-1].g) == ((240, 150) if status == 'active' else (255, 255))
+  rect = background.call_args.args[0]
+  assert (rect.x, rect.y, rect.width, rect.height) == (100, 200, 110, 110)
   assert lines.call_count > 0
   if status == 'active':
     assert lines.call_count == 2, 'the favorite icon is replaced by a full X'
   assert [call.args[0] for call in fonts.draw.call_args_list] == ([badge] if badge else [])
-  ink = lines.call_args.args[-1]
-  assert (ink.r, ink.g) == ((240, 150) if status == 'active' else (160, 157) if status in ('disabled', 'missing') else (240, 238))
+  assert lines.call_args.args[-1].r == (240 if status == 'active' else 160 if status in ('disabled', 'missing') else 199)
 
 
 @pytest.mark.parametrize('active', ['home', 'work'])
@@ -145,12 +132,30 @@ def test_other_favorite_is_hidden_until_route_ends(active, display):
   places = [{'id': label, 'label': label} for label in ('home', 'work')]
   card.document = {'favorites': places, 'destination': next(p for p in places if p['id'] == active), 'enabled': True, 'token': 'key'}
   other = 'nav_work' if active == 'home' else 'nav_home'
-  with patch('raylib_nb.draw_rectangle_rounded') as card_fill, patch('raylib_nb.draw_rectangle_rounded_lines_ex'), \
-       patch('raylib_nb.draw_circle_v') as icon_fill, patch('raylib_nb.draw_ring'), patch('raylib_nb.draw_line_ex'):
-    background = icon_fill if display == 'icons' else card_fill
+  with patch('raylib_nb.draw_rectangle_rounded') as background, patch('raylib_nb.draw_rectangle_rounded_lines_ex'), \
+       patch('raylib_nb.draw_line_ex'):
     card.render(other, state)
     background.assert_not_called()
     # Ending the route restores the other button without changing the saved layout.
     card.document['destination'] = None
     card.render(other, state)
     background.assert_called_once()
+
+
+def test_map_end_button_draws_only_when_no_favorite_slot_can_end_the_route():
+  card = NavigationFavorites(Mock())
+  place = {'id': 'home', 'label': 'home'}
+  placements = {'nav_home': {'x': 0, 'y': 0, 'enabled': False}}
+  card.document = {'favorites': [place], 'destination': None, 'enabled': True, 'token': 'key'}
+  with patch('raylib_nb.draw_circle_v') as circle, patch('raylib_nb.draw_ring'), patch('raylib_nb.draw_line_ex') as line:
+    card.render_map_end(100, 50, 240, 180, placements)
+    circle.assert_not_called()
+    card.document['destination'] = {'id': 'elsewhere', 'name': 'Costco'}
+    card.render_map_end(100, 50, 240, 180, placements)
+    center, radius = circle.call_args.args[:2]
+    assert radius == 30 and 100 < center.x < 160 and 50 < center.y < 110
+    assert line.call_count == 2
+    circle.reset_mock()
+    placements['nav_home']['enabled'] = True
+    card.render_map_end(100, 50, 240, 180, placements)
+    circle.assert_not_called()

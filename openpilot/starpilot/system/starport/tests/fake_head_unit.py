@@ -96,12 +96,10 @@ class FakeHeadUnit:
   def __init__(self, identity: dict[str, Path], *, window: int = 4, reject_auth: bool = False, require_client_cert: bool = True,
                unsolicited_focus: bool = False, version: tuple[int, int] = (1, 7), ack_codec_config: bool | int = True,
                connect_to: tuple[str, int] | None = None, ack_fragments: bool = False,
-               phone_services: bool = False, location: bytes | None = None, bolt: bool = False, silent_discovery: bool = False,
-               withhold_focus: bool = False, grant_focus_after_s: float | None = None, hang_up_after_s: float | None = None,
+               phone_services: bool = False, bolt: bool = False, silent_discovery: bool = False, withhold_focus: bool = False,
+               grant_focus_after_s: float | None = None, hang_up_after_s: float | None = None,
                hang_up_unless: frozenset[int] = frozenset()):
     self.phone_services = phone_services
-    self.location = location  # LocationData sent when the car's GPS is asked for
-    self.opened: list[int] = []
     self.bolt = bolt
     self.silent_discovery = silent_discovery  # never answer service discovery
     self.withhold_focus = withhold_focus  # never grant focus, whatever the phone asks
@@ -156,11 +154,13 @@ class FakeHeadUnit:
       if encrypted:
         self.tls.write(data)
         data = self.outgoing.read()
+      assert self.sock is not None
       self.sock.sendall(struct.pack(">BBH", channel, flags, len(data)) + data)
 
   def _read_exact(self, size: int) -> bytes:
     data = bytearray()
     while len(data) < size:
+      assert self.sock is not None
       chunk = self.sock.recv(size - len(data))
       if not chunk:
         raise EOFError("phone closed")
@@ -286,8 +286,6 @@ class FakeHeadUnit:
         self._send(SENSOR_CHANNEL, 0x8002, field(1, 0))
         if one(fields, 1) == 13:
           self._send(SENSOR_CHANNEL, 0x8003, field(13, field(1, 0)))  # driving status: unrestricted
-        if one(fields, 1) == 1 and self.location is not None:
-          self._send(SENSOR_CHANNEL, 0x8003, field(1, self.location))
       elif (self.phone_services or self.bolt) and channel == BLUETOOTH_CHANNEL and kind == 0x8001:
         address = one(fields, 1, b"")
         self.pairing_requests.append((address.decode() if isinstance(address, bytes) else "", int(one(fields, 2, 0) or 0)))
@@ -445,40 +443,3 @@ def rfcomm_head_unit(sock: socket.socket, endpoint: tuple[str, int], *, version_
       return seen
     elif message_id != bs.WIFI_PING_RESPONSE:
       raise AssertionError(f"unexpected {message_id}")
-
-
-class FixtureEncoder:
-  """Stand-in H.264 encoder for session plumbing tests: a valid keyframe/delta access unit per frame."""
-  backend = "fixture"
-  supports_nv12 = False
-  last_encode_ms = 0.0
-
-  def __init__(self, width: int, height: int):
-    self.width, self.height, self.frames = width, height, 0
-
-  def encode_rgba(self, pixels, *, keyframe=False):
-    assert len(pixels) == self.width * self.height * 4
-    self.frames += 1
-    tag = bytes([self.frames & 0xff])
-    if keyframe or self.frames == 1:
-      return b"\x00\x00\x00\x01\x09\xf0" + b"\x00\x00\x00\x01\x67\x42" + b"\x00\x00\x00\x01\x68\xce" + b"\x00\x00\x00\x01\x65" + tag, True
-    return b"\x00\x00\x00\x01\x09\xf0" + b"\x00\x00\x00\x01\x41" + tag, False
-
-  def close(self):
-    pass
-
-
-def use_fixture_encoder_without_h264(monkeypatch) -> bool:
-  """End-to-end session tests need an H.264 encoder. Off the device (no libaa_encoder.so, no PyAV with
-  libx264) supervisor retries video negotiation forever, so these tests timed out; use FixtureEncoder there.
-  On a comma the real encoder stays in place. Returns True when the fixture is in use."""
-  from openpilot.starpilot.system.starport import encoder, hw_encoder
-  if hw_encoder.LIBRARY.is_file():
-    return False
-  try:
-    encoder.import_av()
-    return False
-  except RuntimeError:
-    pass
-  monkeypatch.setattr(hw_encoder, "create_encoder", lambda width, height, **_kwargs: (FixtureEncoder(width, height), 15))
-  return True

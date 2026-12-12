@@ -127,6 +127,13 @@ class NativeSettingsPageTests(unittest.TestCase):
 
   def choose(self, pane, value):
     state = pane.snapshot()
+    row = state.rows[0]
+    if value not in ("-", "+", "<", ">"):
+      index = next(i for i, (preset, _label) in enumerate(row.presets) if preset == value)
+      # Page the paged choice strip until the choice is in the visible window.
+      while not (pane.choice_offset <= index < pane.choice_offset + 3):
+        self.choose(pane, "<" if index < pane.choice_offset else ">")
+    state = pane.snapshot()
     _, (x, y, width, height), _ = next(button for button in value_buttons(state, state.rows[0], feature_row_top(state)) if button[0] == value)
     pos = MousePos(x + width / 2 + pane.origin[0], y + height / 2 + pane.origin[1])
     pane._handle_mouse_press(pos)
@@ -505,14 +512,14 @@ class NativeSettingsPageTests(unittest.TestCase):
     # Run the real controller methods with only device services isolated.
     source = Path('openpilot/selfdrive/ui/layouts/settings/toggles.py')
     layout = next(node for node in ast.parse(source.read_text()).body if isinstance(node, ast.ClassDef) and node.name == 'TogglesLayout')
-    methods = {'_update_toggles', '_update_state', '_toggle_callback',
+    methods = {'_update_toggles', '_update_state', '_toggle_callback', '_toggle_action',
                'request_toggle', 'request_personality', '_set_longitudinal_personality'}
     layout.bases = []
     layout.body = [node for node in layout.body if isinstance(node, ast.FunctionDef) and node.name in methods]
     ui = NS(CP=None, engaged=False, parked=True, update_params=Mock(), sm=NS(updated={'selfdriveState': False}))
     app = NS(push_widget=Mock())
     namespace = ModuleType('toggles_controller_test')
-    namespace.__dict__.update(tr=lambda text: text, ui_state=ui)
+    namespace.__dict__.update(tr=lambda text: text, ui_state=ui, ToggleAction=ToggleAction)
     exec(compile(ast.Module(body=[layout], type_ignores=[]), str(source), 'exec'), namespace.__dict__)
     owner = namespace.TogglesLayout()
     class SavedParams(Params):
@@ -526,7 +533,7 @@ class NativeSettingsPageTests(unittest.TestCase):
     owner._params = saved
     owner._localization = LocalizationSettingsOwner(saved, lambda: True, lambda: ui.parked)
     toggle = item('Lane Departure Warnings', ToggleAction())
-    experimental = item('Experimental Mode', ToggleAction())
+    experimental = item('End to End', ToggleAction())
     rhd = item('Right Hand Driving', ToggleAction())
     experimental.set_description = Mock()
     with patch.object(gui_app, 'font', return_value=rl.Font()):

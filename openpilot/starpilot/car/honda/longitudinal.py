@@ -32,9 +32,10 @@ class BoschLearningParams:
       factors.append(value)
     version = getattr(owner, "learner_version", None)
     if version is not None and not _meta_matches(meta_path, version):
-      # Saved factors came from different learner math: start this learner from 1.0 once and record it.
-      factors = [1.0, 1.0]
-      params.put("HondaGasFactorParams", 1.0)
+      # Saved factors came from different learner math: start this learner from its start value once and record it.
+      start_gas = float(getattr(owner, "learner_start_gas", 1.0))
+      factors = [start_gas, 1.0]
+      params.put("HondaGasFactorParams", start_gas)
       params.put("HondaWindFactorParams", 1.0)
       try:
         tmp = meta_path + ".tmp"
@@ -114,3 +115,10 @@ class BoschCoastPreference:
     except Exception:  # an unregistered key (stale params artifact) must leave the feature off, never stop the car starting
       self.enabled = False
     owner.set_coast(self.enabled)
+
+
+class BoschLaunchTunePreference:
+  """The saved launch-tune toggle (HondaBoschLaunchTune), applied once at car start; takes effect the next start."""
+  def __init__(self, params, owner):
+    self.enabled = _flag(params, "HondaBoschLaunchTune", False)
+    owner.set_launch_tune(self.enabled)

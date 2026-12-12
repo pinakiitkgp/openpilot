@@ -49,7 +49,7 @@ WRITE_CHUNK = 8192
 READ_SIZE = 1024
 # While the Jetson answers, a check costs the comma only the crop, not the ~375 ms model, so runtime checks
 # every 200 ms: each side every 0.4 s instead of every 2 s. That is above WarningPolicy's 0.2 s smoothing,
-# so every check still counts in full (alpha = 1), as at 1 s. runtime's CpuBudget still scales it.
+# so every check still counts in full (alpha = 1), as at 1 s.
 JETSON_INTERVAL_NS = 200_000_000
 TIMING_SECONDS = 60
 TIMING_PATH = '/tmp/vasm_jetson_stats.json'

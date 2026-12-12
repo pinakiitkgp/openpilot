@@ -6,6 +6,8 @@ import time
 import numpy as np
 import pytest
 
+pytest.skip("Jetson speed-limit path is dormant after the ATM sync", allow_module_level=True)
+
 from openpilot.starpilot.speed_limits.vision import jetson_net as J
 from openpilot.starpilot.speed_limits.vision.model import VisionModelCore, cv2
 

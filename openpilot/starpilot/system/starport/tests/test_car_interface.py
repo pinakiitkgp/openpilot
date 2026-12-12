@@ -1,4 +1,5 @@
 from typing import Any
+import json
 import os
 import subprocess
 import sys
@@ -294,11 +295,10 @@ def test_session_stop_cancels_a_slow_aa0_setup():
 class FakeNM:
   def __init__(self, devices=None, autoconnect=True, overlap=False, appears_after=0, state=30):
     self.devices = devices if devices is not None else {"/dev/wlan0": "wlan0", "/dev/aa0": "aa0"}
-    self.autoconnect = dict.fromkeys(self.devices, autoconnect)
-    self.active = {path: ("/active/home" if name == "wlan0" else "/") for path, name in self.devices.items()}
+    self.state = state
+    self.autoconnect = autoconnect
     self.overlap = overlap
     self.appears_after = appears_after  # GetDevices calls before NetworkManager lists aa0
-    self.state = state
     self.calls = []
     self.set = []
 
@@ -310,18 +310,7 @@ class FakeNM:
         return [[path for path, name in self.devices.items() if name != "aa0"]]
       return [list(self.devices)]
     if member == "AddAndActivateConnection2":
-      dev = body[1] if len(body) > 1 else "/dev/aa0"
-      self.active[dev] = "/active/aa"
       return ["/settings/aa", "/active/aa"]
-    if member == "DeactivateConnection":
-      target = body[0]
-      for dev, act in list(self.active.items()):
-        if act == target:
-          self.active[dev] = "/"
-      return []
-    if member == "ActivateConnection":
-      self.active[body[1]] = "/active/restored"
-      return ["/active/restored"]
     if member == "GetSettings":
       return [{"connection": {"id": ("s", "home")}}]
     return []
@@ -337,59 +326,38 @@ class FakeNM:
       return [{"address": ("s", "192.168.180.183"), "prefix": ("u", 24)}]
     if name == "Frequency":
       return 5745 if path == "/ap/aa0" else 2437
-    if name == "ActiveConnection":
-      return self.active.get(path, "/")
-    if name == "Autoconnect":
-      return self.autoconnect.get(path, True)
-    state = self.state(path) if callable(self.state) else self.state  # an int, or a per-device function
-    return {"WirelessEnabled": True, "DeviceType": 2, "State": state if path.startswith("/dev") else 2,
-            "Connection": "/settings/home", "ActiveAccessPoint": "/ap/" + path.rsplit("/", 1)[-1]}[name]
+    if name == "Strength":
+      return 55
+    return {"WirelessEnabled": True, "DeviceType": 2, "ActiveConnection": "/active/home", "State": self.state if path.startswith("/dev") else 2,
+            "Autoconnect": self.autoconnect, "Connection": "/settings/home", "ActiveAccessPoint": "/ap/" + path.rsplit("/", 1)[-1]}[name]
 
   def set_property(self, path, interface, name, signature, value):
     self.set.append((path, name, value))
-    if name == "Autoconnect":
-      self.autoconnect[path] = value
+    self.autoconnect = value
 
 
-def nm_lease(nm, dedicated=True, tmp_path=None):
+def nm_lease(nm, dedicated=True, monkeypatch=None):
   lease: Any = NetworkLease(Log(), "aa0", dedicated=dedicated)
-  if tmp_path is not None:
-    lease.marker = tmp_path / "paused.json"
   lease._call, lease._get, lease._set = nm.call, nm.get, nm.set_property
   lease._delete_stale_profiles = lambda: None  # test double
   lease.router = type("R", (), {"close": lambda self: None})()
   return lease
 
 
-def test_dedicated_network_lease_yields_wlan0_and_restores_on_stop(tmp_path):
-  nm = FakeNM(autoconnect=True)
-  lease = nm_lease(nm, tmp_path=tmp_path)
+def test_dedicated_network_lease_leaves_home_wifi_alone(monkeypatch):
+  nm = FakeNM(autoconnect=False)
+  lease = nm_lease(nm)
   assert lease.acquire(credentials(), timeout=2.0) == "192.168.180.183"
-  assert nm.active["/dev/wlan0"] == "/" and not nm.autoconnect["/dev/wlan0"]
-  assert lease.previous_connection == "/settings/home"
-  assert "wifi_yielded" in lease.log.names()
-  lease.release(restore=False)  # retrying keeps wlan0 yielded
-  assert nm.active["/dev/wlan0"] == "/" and not nm.autoconnect["/dev/wlan0"]
+  assert lease.previous_connection == ""
+  lease.release(restore=True)
   assert "ActivateConnection" not in nm.calls
-  lease.release(restore=True)
-  assert nm.autoconnect["/dev/wlan0"] and nm.active["/dev/wlan0"] == "/active/restored"
-  assert "ActivateConnection" in nm.calls and not lease.marker.exists()
 
 
-def test_dedicated_network_lease_does_not_overwrite_user_wlan0_choice(tmp_path):
+def test_dedicated_network_lease_turns_off_autoconnect_before_joining():
   nm = FakeNM(autoconnect=True)
-  lease = nm_lease(nm, tmp_path=tmp_path)
+  lease = nm_lease(nm)
   lease.acquire(credentials(), timeout=2.0)
-  nm.active["/dev/wlan0"] = "/active/user-picked"
-  lease.release(restore=True)
-  assert nm.autoconnect["/dev/wlan0"] and "ActivateConnection" not in nm.calls
-
-
-def test_dedicated_network_lease_turns_off_autoconnect_before_joining(tmp_path):
-  nm = FakeNM(autoconnect=True)
-  lease = nm_lease(nm, tmp_path=tmp_path)
-  lease.acquire(credentials(), timeout=2.0)
-  assert ("/dev/aa0", "Autoconnect", False) in nm.set
+  assert nm.set == [("/dev/aa0", "Autoconnect", False)]
   assert nm.calls.index("AddAndActivateConnection2") > 0
   joined = dict(lease.log.events)["wifi_joined"]
   assert joined["freq"] == 5745 and joined["wlan0_freq"] == 2437 and joined["wlan0_state"] == 30
@@ -405,27 +373,6 @@ def test_dedicated_network_lease_waits_for_networkmanager_to_list_aa0(monkeypatc
   lease.acquire(credentials(), timeout=2.0)
   assert nm.calls.count("AddAndActivateConnection2") == nm.calls.count("RequestScan") == 1
   assert nm.calls.index("RequestScan") < nm.calls.index("AddAndActivateConnection2")
-
-
-def test_dedicated_network_lease_waits_for_a_cold_start(monkeypatch):
-  # 2026-10-29 cold start: NetworkManager took aa0 16 s after the comma created it.
-  clock = [0.0]
-  monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-  monkeypatch.setattr(time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-  nm = FakeNM(autoconnect=False, state=lambda path: 30 if path != "/dev/aa0" or clock[0] >= 16 else 10)
-  lease = nm_lease(nm)
-  lease.prepare_device()
-  assert lease.device_ready and 16 <= clock[0] < 17
-
-
-def test_dedicated_network_lease_gives_up_on_aa0_after_the_ready_timeout(monkeypatch):
-  clock = [0.0]
-  monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-  monkeypatch.setattr(time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-  lease = nm_lease(FakeNM(autoconnect=False, state=lambda path: 10 if path == "/dev/aa0" else 30))
-  with pytest.raises(DedicatedUnavailable, match="did not take aa0"):
-    lease.prepare_device()
-  assert network.DEVICE_READY_TIMEOUT_S <= clock[0] < network.DEVICE_READY_TIMEOUT_S + 1
 
 
 def test_dedicated_network_lease_never_falls_back_to_another_device(monkeypatch):
@@ -453,11 +400,16 @@ def test_hold_autoconnect_on_lost_home_wifi(tmp_path, state, held, disconnected)
   lease._call, lease._get, lease._set = nm.call, nm.get, nm.set_property
   lease.router = type("R", (), {"close": lambda self: None})()
   lease.marker = tmp_path / "paused.json"
+  lease.rejoin_marker = tmp_path / "rejoin.json"
   assert lease.hold_autoconnect() is held
   assert ("Disconnect" in nm.calls) is disconnected
   assert nm.set == ([("/dev/wlan0", "Autoconnect", False)] if held else [])
+  # NetworkManager blocks a network stopped mid-join, so only that one is noted for a rejoin
+  assert lease.rejoin_marker.exists() is disconnected
+  if disconnected:
+    assert json.loads(lease.rejoin_marker.read_text())["connections"] == ["/settings/home"]
   lease.release(restore=True)
-  assert nm.autoconnect["/dev/wlan0"] and not lease.marker.exists()
+  assert nm.autoconnect and not lease.marker.exists()
 
 
 def test_legacy_lease_still_falls_back():
@@ -482,6 +434,7 @@ def test_interface_lease_ready_heartbeat_and_close(monkeypatch):
   child = iface.child
   time.sleep(0.3)
   iface.close()
+  assert child is not None
   assert child.returncode == 0
 
 
@@ -614,3 +567,84 @@ def test_daemon_saves_and_reports_the_dedicated_wifi_choice(identity, tmp_path, 
   assert json.loads(identity_store.CONFIG_PATH.read_text())["dedicated_wifi_interface"] is True
   daemon.handle(sup, {"command": "set_dedicated_wifi", "enabled": "yes"})  # only a real true turns it on
   assert sup.status()["dedicated_wifi_interface"] is False
+
+
+class JoiningLease(FakeLease):
+  outcomes: list = []
+  calls: list = []
+
+  def hold_autoconnect(self):
+    self.held = True
+    return True
+
+  def drive_join(self, allowed, before=lambda: True, after=lambda: None, cancelled=lambda: False):
+    JoiningLease.calls.append((allowed("parked-only"), allowed("anywhere"), before()))
+    after()
+    return JoiningLease.outcomes.pop(0)
+
+
+class FakeHotspot:
+  INTERFACE = "no-such-interface"
+
+  def __init__(self):
+    self.events = []
+
+  def request_pause(self, seconds):
+    self.events.append("pause")
+
+  def clear_pause(self):
+    self.events.append("clear")
+
+
+def make_joining(outcomes, prefs):
+  JoiningLease.outcomes, JoiningLease.calls = list(outcomes), []
+  log, hotspot = Log(), FakeHotspot()
+  lease = DedicatedLease(log, "wlan0", lambda log, interface, dedicated=False: JoiningLease(log, interface, dedicated),
+                         interface_factory=lambda log: FakeInterface(log), join_policy=lambda: prefs, hotspot=hotspot)
+  lease.acquire(credentials())
+  return lease, log, hotspot
+
+
+def test_a_hold_that_runs_out_joins_an_allowed_network_with_the_hotspot_paused(monkeypatch):
+  monkeypatch.setattr(car_interface, "HOME_RETRY_S", 0.02)
+  monkeypatch.setattr(car_interface, "HOME_CHECK_S", 0.02)
+  lease, log, hotspot = make_joining(["none", "joined"], {"parkedOnly": ["parked-only"], "pauseHotspot": True})
+  lease.hold_home_wifi()
+  deadline = time.monotonic() + 2
+  while log.names().count("wifi_drive_join") < 2:
+    assert time.monotonic() < deadline
+    time.sleep(0.01)
+  assert JoiningLease.calls == [(False, True, True)] * 2 and hotspot.events == ["pause", "clear"] * 2
+  assert [fields["outcome"] for event, fields in log.events if event == "wifi_drive_join"] == ["none", "joined"]
+  assert lease.home is not None and lease._home_retry is None  # still held: wlan0 never hunts by itself during a drive
+  assert "wifi_home_released" not in log.names()
+  lease.hold_home_wifi()  # the joined network was lost again
+  assert lease._home_retry is not None
+  lease.release(restore=True)
+  assert lease.home is None and "wifi_home_released" in log.names()
+
+
+def test_a_failed_drive_join_retries_soon_and_never_pauses_the_hotspot_when_switched_off(monkeypatch):
+  monkeypatch.setattr(car_interface, "HOME_RETRY_S", 0.02)
+  lease, log, hotspot = make_joining(["failed"], {"parkedOnly": [], "pauseHotspot": False})
+  lease.hold_home_wifi()
+  deadline = time.monotonic() + 2
+  while "wifi_drive_join" not in log.names():
+    assert time.monotonic() < deadline
+    time.sleep(0.01)
+  time.sleep(0.01)
+  assert lease._home_holds == 1 and hotspot.events == [] and JoiningLease.calls == [(True, True, True)]
+  assert lease._home_retry.interval == car_interface.HOME_CHECK_S
+  lease.stop_home_join()  # a stall while already held stops the join instead of taking a second hold
+  assert lease._join_stalled and log.names().count("wifi_home_held") == 1
+  lease.release(restore=True)
+
+
+def test_drive_join_logs_only_outcome_changes(monkeypatch):
+  lease, log, _ = make_joining(["failed", "failed", "none", "failed"], {"pauseHotspot": False})
+  lease.home = JoiningLease(log, "wlan0")
+  monkeypatch.setattr(lease, "_arm", lambda seconds: None)
+  for _ in range(4):
+    lease._retry_home()
+  assert [fields["outcome"] for event, fields in log.events if event == "wifi_drive_join"] == ["failed", "none", "failed"]
+  lease.release(restore=True)

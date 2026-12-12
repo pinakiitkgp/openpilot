@@ -1,6 +1,6 @@
 """Turn guidance, openpilot's mode and the car's position for the head unit's cluster map (tools/head_unit/aaroad).
 
-The cluster map colours the route by what openpilot is doing (exp orange, chill green, lateral-only blue,
+The cluster map colors the route by what openpilot is doing (exp orange, chill green, lateral-only blue,
 white when openpilot is not driving) and draws the car on the road map around it. Android Auto's own nav
 channel carries only the next turn as text and a picture, about once a second, and only while the comma is
 the head unit's Android Auto source, so this rides on the LAN the two share instead.
@@ -25,13 +25,12 @@ Every datagram is one JSON object with "v" (VERSION) and "t" (kind):
      when not given (older apps ignore both);
      through a GPS gap of up to 20 s it stays the last step, counted down at the car's speed, with "held": 1 (older
      apps ignore it); arrival, End navigation, a new destination or a reroute still null it at once (guidance_hold);
-     limit (m/s) is the speed limit openpilot goes by (under the stock planner, with no slcState, navigation's Mapbox
-     limit), or null; "sl" (left out without one; older apps ignore it) says
+     limit (m/s) is the speed limit openpilot goes by, or null; "sl" (left out without one; older apps ignore it) says
      more about it: {"src": where limit came from ("vision", "map", "dashboard", "online", or ""), "pend": a new limit
      (m/s) waiting for the driver's Accept/Decline on the cruise buttons or about to be adopted, else null, "psrc": the
      pend's source, "auto": 1 when pend adopts by itself}; media is the song playing or paused, else null:
-     {"status": "playing"|"paused", "title", "artist", "source": "spotify"|"phone", "art", "dur"}, art the id of its
-     cover (crc32 of the cover URL) or 0 without one, dur the song length in ms or 0. pos is how far into the song it
+     {"status": "playing"|"paused", "title", "artist", "source": "spotify"|"phone", "art", "dur"}, art the id of its  # codespell:ignore dur
+     cover (crc32 of the cover URL) or 0 without one, dur the song length in ms or 0. pos is how far into the song it  # codespell:ignore dur
      is (ms) when sent, or null; it is left out of the change check, so a playing song does not resend every tick.
   r  route, on change and every ROUTE_EVERY s: {"id", "i", "n", "pts": [[lat, lon], ...], "c": [level, ...]}, n datagrams;
      c is the traffic on each point's stretch to the next, one per pts entry (0 unknown, 1 low, 2 moderate, 3 heavy,
@@ -78,7 +77,6 @@ TILE_CHUNK = 1000          # tile bytes per datagram, about 1.4 kB once base64'd
 TILE_CHUNKS_PER_TICK = 20  # 400 datagrams a second at most
 TILE_SCAN_EVERY = 1.       # s between looks for a tile the head unit lacks
 TILE_RETRY = 3.            # s after sending a tile before it goes again, if the hellos still lack it
-TRAFFIC_RESEND = 300.      # s after which a traffic tile goes again though unchanged: the head unit drops it 15 min after receipt
 # navigationd publishes once a second but can pause for a few seconds while it reroutes. A missing nav makes the
 # cluster drop the route and fall back to every nearby street in grey, so a pause shorter than this keeps the last turn.
 NAV_HOLD_NS = 10_000_000_000
@@ -199,7 +197,7 @@ def brake_of(car_state, car_control) -> bool:
 
 def blind_of(car_state, vasm) -> tuple[bool, bool]:
   """(left, right) blind-spot warning for the cluster car's side glow: the car's own blind-spot monitor OR the V-ASM
-  warning, as projection_theme.side_colors does. car_state None (not seen yet) adds nothing; vasm None is (False, False)."""
+  warning, as the car screen draws it. car_state None (not seen yet) adds nothing; vasm None is (False, False)."""
   left = bool(car_state.leftBlindspot) if car_state is not None else False
   right = bool(car_state.rightBlindspot) if car_state is not None else False
   vasm_left, vasm_right = (bool(vasm[0]), bool(vasm[1])) if vasm is not None else (False, False)
@@ -281,7 +279,7 @@ def tile_for(raw: bytes, version: int) -> bytes:
 
 
 def tiles_around(lat: float, lon: float) -> list[str]:
-  """The tile under the car and its eight neighbours, nearest first."""
+  """The tile under the car and its eight neighbors, nearest first."""
   from openpilot.starpilot.navigation.road_tiles import world_xy
   x, y = world_xy(lat, lon)
   cx, cy = int(x), int(y)
@@ -306,12 +304,12 @@ def elapsed_of(song: dict | None, now_ms: float) -> int | None:
   """How far into the song it is, in ms, for the ring round the play button; None when the player gives no position."""
   if not isinstance(song, dict) or not isinstance(song.get('position'), dict):
     return None
-  p, dur = song['position'], song.get('durationMs')
+  p, duration = song['position'], song.get('durationMs')
   try:
     value = p['ms'] + max(0.0, now_ms - p['at']) * p.get('speed', 1.0) if song.get('status') == 'playing' else p['ms']
   except (KeyError, TypeError):
     return None
-  return int(max(0, min(dur, value) if isinstance(dur, int) and dur > 0 else value))
+  return int(max(0, min(duration, value) if isinstance(duration, int) and duration > 0 else value))
 
 
 def nfc(text) -> str:
@@ -385,8 +383,8 @@ class CerealReader:
         pass
 
   def vasm(self, fresh: bool, car_state, now: float) -> tuple[bool, bool]:
-    """V-ASM side warnings, gated as projection_onroad._vasm_warning is (fresh drive-gear carState with canValid, saved
-    preferences readable/valid/enabled, a clock pair). Anything wrong, or any exception: (False, False)."""
+    """V-ASM side warnings, gated on a fresh drive-gear carState with canValid, saved
+    preferences readable/valid/enabled and a clock pair. Anything wrong, or any exception: (False, False)."""
     try:
       if not fresh:
         self._gate('not_fresh')
@@ -476,18 +474,13 @@ class CerealReader:
       heading = self._heading(bearing(gps), value['speed'], value['yaw_rate'], now_ns)
       if heading is not None:
         value['fix'] = (stamp, float(gps.latitude), float(gps.longitude), heading)
-    slc_stamp = sm.logMonoTime['slcState']
-    slc_fresh = sm.seen['slcState'] and 0 < slc_stamp <= now_ns <= slc_stamp + NAV_HOLD_NS
-    value['limit'] = posted_limit(sm['slcState']) if slc_fresh else None
-    value['sl'] = limit_detail(sm['slcState']) if slc_fresh else None
+    value['limit'] = posted_limit(sm['slcState']) if sm.seen['slcState'] else None
+    value['sl'] = limit_detail(sm['slcState']) if sm.seen['slcState'] else None
     stamp = sm.logMonoTime['starpilotNavigation']
     state = navigation_state(sm['starpilotNavigation']) if sm.seen['starpilotNavigation'] else None
     if state is None or not 0 < stamp <= now_ns <= stamp + NAV_HOLD_NS:
       self._guidance.clear()
       return value
-    if not slc_fresh:  # stock planner: no slcState, so the sign shows the Mapbox limit navigation publishes
-      value['limit'] = map_limit(state)
-      value['sl'] = {'src': 'map', 'pend': None, 'psrc': '', 'auto': 0} if value['limit'] is not None else None
     step, route = None, None
     if state.status == 'guiding':
       step = {**instruction(state.instruction),
@@ -502,7 +495,7 @@ class CerealReader:
     value['nav'], held = self._guidance(str(state.status), (state.sessionId, state.revision), step, now_ns,
                                          value['speed'], stamp)
     if held:
-      value['nav'] = {**value['nav'], 'held': 1}
+      value['nav'] = {**(value['nav'] or {}), 'held': 1}  # a held step is always a dict
       route = self._route
     self._route = route if value['nav'] is not None else None
     value['route'] = self._route
@@ -528,16 +521,6 @@ def posted_limit(slc) -> float | None:
   return None
 
 
-def map_limit(state) -> float | None:
-  """The Mapbox speed limit (m/s) navigation publishes, for the sign when no slcState comes (the stock planner):
-  the route's limit while guiding, else the map-matched road's (road_limit) once it is valid."""
-  if not state.enabled or state.speedLimit <= 0 or str(state.status) not in ('guiding', 'noDestination'):
-    return None
-  if str(state.status) == 'noDestination' and not state.controlValid:
-    return None
-  return round(float(state.speedLimit), 2)
-
-
 def limit_detail(slc) -> dict | None:
   """Where the sign's limit came from and the new one waiting for the driver, as the comma's own screen shows them
   (unified_speed_presentation): a pending limit with no presentation yet cannot be accepted, so it is not shown."""
@@ -557,12 +540,36 @@ def limit_detail(slc) -> dict | None:
           'auto': int(pend is not None and bool(slc.automaticAdoptionPending))}
 
 
+# PTM's Navigation.Lane carries Mapbox's text arrows (directions List(Text), activeDirection Text); the channel-13 wire
+# format is one bit per arrow (the fork's UInt16 form). Merge arrows (256/512) cannot be derived from text, so none are sent.
+LANE_BITS = {'straight': 1, 'slight right': 2, 'right': 4, 'sharp right': 8, 'uturn': 16, 'sharp left': 32,
+             'left': 64, 'slight left': 128}
+
+
+def lane_bits(arrows) -> int:
+  """Wire bits for a lane's arrows: text names (PTM schema) or an int already in wire form. 'none' draws as straight."""
+  if isinstance(arrows, int):
+    return arrows
+  if isinstance(arrows, str):
+    arrows = [arrows]
+  bits = 0
+  for name in list(arrows or ())[:9]:
+    name = str(name).strip().lower().replace('_', ' ')
+    bits |= LANE_BITS.get('straight' if name == 'none' else name, 0)
+  return bits
+
+
+def lane_row(lane) -> list:
+  active = bool(lane.active)
+  return [lane_bits(lane.directions), int(active), lane_bits(lane.activeDirection) if active else 0]
+
+
 def instruction(step) -> dict:
   value = {'type': step.maneuverType, 'modifier': step.maneuverModifier, 'distance': round(float(step.distanceMeters), 1),
            'exit': int(step.exitNumber), 'degrees': int(step.exitDegrees), 'left': bool(step.drivingLeft),
            'text': step.text, 'road': step.roadName, 'ref': step.roadRef}
   # lane guidance, display only; left out when navigationd gives none (or is older), so the datagram stays as it was
-  lanes = [[int(lane.directions), int(bool(lane.active)), int(lane.activeDirection)] for lane in getattr(step, 'lanes', ())]
+  lanes = [lane_row(lane) for lane in getattr(step, 'lanes', ())]
   if lanes:
     value['lanes'] = lanes
   if getattr(step, 'toward', ''):
@@ -581,7 +588,6 @@ class HeadUnitFeed:
     self._road_sent = 0
     self.sending_q: list[bytes] = []
     self.traffic_sent: dict[str, int] = {}  # tile -> generation the head unit has been sent
-    self.traffic_sent_at: dict[str, float] = {}  # tile -> clock() when it was last sent
     self._read, self.broadcasts, self._tiles, self.around = read, broadcasts, tiles, around
     self._cover = cover or fetch_cover
     self.clock, self.clock_ns, self.log = clock, clock_ns, log
@@ -745,7 +751,7 @@ class HeadUnitFeed:
   def _reset_peer_state(self) -> None:
     self.sent_state, self.sent_route, self.last_route = None, None, -math.inf
     self.sending, self.tile_sent = [], {}
-    self.sending_q, self.traffic_sent, self.traffic_sent_at = [], {}, {}
+    self.sending_q, self.traffic_sent = [], {}
     self.sent_cover, self.last_cover = None, -math.inf
 
   def _apply_hello(self, message: dict) -> None:
@@ -847,14 +853,12 @@ class HeadUnitFeed:
              'media': media}
     if value.get('sl') is not None:
       state['sl'] = value['sl']
-    # brake / blind spot / turn signals also ride the state (on change and once a second), so they outlive a GPS gap
-    # that stops the pose datagrams; left out unless set, as in the pose
-    state.update(self.flags_of(value))
     # pos moves every tick, so it rides along with the state but does not count as a change
     if state != self.sent_state or now - self.last_state >= STATE_EVERY:
-      self._send('s', {**state, 'fl': 1, 'pos': elapsed_of(song, time.time() * 1000) if media is not None else None})  # noqa: TID251 epoch-ms anchors
+      self._send('s', {**state, 'pos': elapsed_of(song, time.time() * 1000) if media is not None else None})  # noqa: TID251 epoch-ms anchors
       self.sent_state, self.last_state = state, now
     if media is not None and media['art']:
+      assert song is not None  # media_of() gives None for anything but a song dict
       self.send_cover(song['artwork'], media['art'], now)
     route = value.get('route')
     if route is None:
@@ -879,7 +883,18 @@ class HeadUnitFeed:
       self._blind_logged = blind_key
       self.log('hu_feed_blind', left=blind_key[0], right=blind_key[1], pose_sent=blind_key[2])
     if pose is not None:
-      pose.update(self.flags_of(value))
+      if value.get('brake'):
+        pose['b'] = 1
+      blind = value.get('blind') or (False, False)
+      if blind[0]:
+        pose['bl'] = 1
+      if blind[1]:
+        pose['br'] = 1
+      turn = value.get('turn') or (False, False)
+      if turn[0]:
+        pose['tl'] = 1
+      if turn[1]:
+        pose['tr'] = 1
       self._send('p', pose)
       self._road_sent = 0
       if self.have is not None:
@@ -887,24 +902,6 @@ class HeadUnitFeed:
       if self.tq:
         self.send_traffic(pose['lat'], pose['lon'])
     return False
-
-  @staticmethod
-  def flags_of(value: dict) -> dict:
-    """b (brake), bl/br (blind spot), tl/tr (turn signals) as 1s, only the ones set; shared by the pose and state datagrams."""
-    flags = {}
-    if value.get('brake'):
-      flags['b'] = 1
-    blind = value.get('blind') or (False, False)
-    if blind[0]:
-      flags['bl'] = 1
-    if blind[1]:
-      flags['br'] = 1
-    turn = value.get('turn') or (False, False)
-    if turn[0]:
-      flags['tl'] = 1
-    if turn[1]:
-      flags['tr'] = 1
-    return flags
 
   @staticmethod
   def chunk_tile(kind: str, key: str, raw: bytes) -> list[bytes]:
@@ -924,14 +921,10 @@ class HeadUnitFeed:
     if self._aa_bulk_full(self.clock()):
       return
     if not self.sending_q:
-      now = self.clock()
       for key, generation, payload in self.traffic.current(keys):
-        if now - self.traffic_sent_at.get(key, now) >= TRAFFIC_RESEND:
-          self.traffic_sent.pop(key, None)  # the head unit forgets a tile 15 min after receipt: say it again
         if self.traffic_sent.get(key) != generation:
           self.sending_q = self.chunk_tile('q', key, payload)
           self.traffic_sent[key] = generation
-          self.traffic_sent_at[key] = now
           break
     budget = 0 if self.sending else TILE_CHUNKS_PER_TICK - self._road_sent
     for data in self.sending_q[:budget]:
@@ -939,6 +932,7 @@ class HeadUnitFeed:
     del self.sending_q[:budget]
 
   def send_tiles(self, lat: float, lon: float, now: float) -> None:
+    assert self.have is not None  # its one caller checks
     if self._aa_bulk_full(now):
       return
     if not self.sending and now - self.last_tile_scan >= TILE_SCAN_EVERY:

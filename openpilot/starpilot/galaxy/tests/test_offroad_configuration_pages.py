@@ -59,10 +59,13 @@ class TestOffroadConfigurationPages(unittest.TestCase):
             if name == 'developer':
               # gated by Park, not by the vehicle
               expected, current = ([row for row in rows if row[0] != 'New pairing experience'] for rows in (expected, current))
-              self.assertEqual([row[0] for row in expected], ['Use VOACC', 'Silent Driver Monitoring'])
-              self.assertEqual([row[1] for row in expected], [False, False])
-              self.assertEqual([row[1] for row in current], [True, True])
-              expected = [(row[0], True, *row[2:]) for row in expected]
+              parked_gated = {'Use VOACC', 'Always Hold Enhanced Stops', 'Silent Driver Monitoring'}
+              expected_gated = [row for row in expected if row[0] in parked_gated]
+              current_gated = [row for row in current if row[0] in parked_gated]
+              self.assertEqual({row[0] for row in expected_gated}, parked_gated)
+              self.assertEqual([row[1] for row in expected_gated], [False] * len(expected_gated))
+              self.assertEqual([row[1] for row in current_gated], [True] * len(current_gated))
+              expected = [(row[0], True, *row[2:]) if row[0] in parked_gated else row for row in expected]
             if name == 'profiles':
               # Saved configuration uses the native catalog; this preference is Galaxy-only.
               label = 'Disengage on Accelerator Pedal'
@@ -104,12 +107,13 @@ class TestOffroadConfigurationPages(unittest.TestCase):
     self.assertTrue(self.gateway.confirm(intent['intent'], 'session', b'generation'))
     expected = {
       'aol': ('Enable Always On Lateral', 'Brake pause below'),
-      'conditional': ('Saved driving mode',),
+      'conditional': ('Driving Mode',),
       'conditional/cem': ('Speed threshold', 'Speed with lead', 'Stop lights'),
       'lane_change': ('Allow lane changes', 'Minimum lane-change speed', 'Automatic Lane Changes', 'Lane Change Speed'),
       'slc': ('Speed Limit Controller', 'Confirm limits'),
       'profiles': ('Enhanced Stops', 'Selected Acceleration Profile', 'Selected Deceleration Profile'),
-      'torque': ('Steering Controller', 'Turn Assist', 'Lat Accel', 'Friction'),
+      'torque': ('Steering Controller', 'Turn Assist'),
+      'torque/developer': ('Lat Accel', 'Friction', 'Actuator delay'),
       'wheel': ('Short press', 'Hold', 'Distance long press', 'MODE press', 'Star button'),
     }
     for selection in (None, 'HYUNDAI_IONIQ_6'):

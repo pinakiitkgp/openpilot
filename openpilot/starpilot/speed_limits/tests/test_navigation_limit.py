@@ -38,7 +38,7 @@ def test_route_progress_reports_the_matched_segment_limit_only_on_route():
   assert route.progress((.005, 0.), 15., 90.).speed_limit_mps == pytest.approx(45 * MPH)
   assert route.progress((.015, 0.), 15., 90.).speed_limit_mps == pytest.approx(30 * MPH)
   assert route.progress((.015, 0.), 15., 270.).speed_limit_mps is None  # driving the other way: off route
-  assert route.progress((.015, .01), 15., 90.).speed_limit_mps is None  # a kilometre away: off route
+  assert route.progress((.015, .01), 15., 90.).speed_limit_mps is None  # a kilometer away: off route
   assert NavigationRoute(route_data(None)).progress((.005, 0.), 15., 90.).speed_limit_mps is None
 
 
@@ -113,29 +113,14 @@ def test_online_is_used_only_when_both_slots_have_no_limit():
   assert chosen.selected_source is sel.Source.VISION
 
 
-def test_a_seen_sign_holds_until_the_route_limit_changes():
-  settings = parse({'SpeedLimitController': True, 'SLCPriority1': 'Dashboard', 'SLCPriority2': 'Vision'})
-  runtime = Runtime(settings, session_id='drive')
-  cp = NS(carFingerprint='civic')
-  sm = NavSM(nav_message(45 * MPH))
-  assert runtime._observations(sm, cp, MONO, MONO)[sel.Source.ONLINE].kind is acc.ObservationKind.VALID
-  runtime.sign_first_online.sign_seen, runtime.sign_first_online.baseline_mps = True, 45 * MPH
-  assert runtime._observations(sm, cp, MONO, MONO)[sel.Source.ONLINE].kind is acc.ObservationKind.UNKNOWN
-  changed = runtime._observations(NavSM(nav_message(30 * MPH)), cp, MONO, MONO)[sel.Source.ONLINE]
-  assert changed.kind is acc.ObservationKind.VALID and changed.candidate.speed_mps == pytest.approx(30 * MPH)
-  # Vision then Maps: the route limit is held behind both.
-  runtime = Runtime(parse({'SpeedLimitController': True, 'SLCPriority1': 'Vision', 'SLCPriority2': 'Maps'}),
-                    session_id='drive')
-  runtime.sign_first_online.sign_seen, runtime.sign_first_online.baseline_mps = True, 45 * MPH
-  assert runtime._observations(sm, cp, MONO, MONO)[sel.Source.ONLINE].kind is acc.ObservationKind.UNKNOWN
+def test_route_limit_fills_in_and_is_accepted_as_the_cruise_cap():
+  """Peter's slots (Dashboard, Vision), no sign and no dash limit: the route's 45 mph is accepted.
 
-
-def test_route_limit_fills_in_and_card_applies_its_command():
-  """Peter's slots (Dashboard, Vision), no sign and no dash limit: the route's 45 mph is adopted."""
+  Dom c974c96c7d removed the SLC cruise command: an accepted limit now reaches the planner as the SLC cap.
+  """
   from opendbc.car.honda.interface import CarInterface
   from opendbc.car.honda.values import CAR
   from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import messages
-  from openpilot.starpilot.speed_limits import physical_actions
   from openpilot.starpilot.speed_limits.tests.test_runtime_replay import ReplaySM
   cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
   data, _ = messages()
@@ -143,7 +128,7 @@ def test_route_limit_fills_in_and_card_applies_its_command():
   limit = 45 * MPH
   runtime = Runtime(parse({'SpeedLimitController': True, 'SLCPriority1': 'Dashboard', 'SLCPriority2': 'Vision',
                            'SLCConfirmationLower': True}), session_id='nav-drive')
-  command = None
+  state = None
   for i in range(80):  # 4 s at 20 Hz; navigation itself refreshes at 1 Hz
     dt = i * 50_000_000
     published = MONO + dt - dt % 1_000_000_000
@@ -154,14 +139,12 @@ def test_route_limit_fills_in_and_card_applies_its_command():
     sm['carState'].vEgoCluster = 15.0
     sm['carControl'].enabled = sm['carControl'].longActive = True
     out = runtime.step(sm, cp, now_ns=MONO + dt, now_boot_ns=MONO + dt)
-    if out.command is not None:
-      command, state, now = out.command.slcCruiseCommand, out.message.slcState, MONO + dt
+    if out.message.slcState.acceptedSpeedLimit > 0:
+      state = out.message.slcState
       break
-  assert command is not None and command.source == 'online'
+  assert state is not None and state.acceptedSource == 'online'
+  assert dt == 0  # Testing adopts a valid automatic limit on its first observation (no SignFirst hold here)
   assert abs(state.acceptedSpeedLimit - limit) < .001
-  current = physical_actions.state_current(ReplaySM({'slcState': state}, now), None, 'card-producer', now)
-  assert physical_actions.command_applicable(command, current, None, 'card-producer', now, 40.0 / 3.6,
-                                             long_active=True, button_event=False)
 
 
 # Road speed limit add-on (navigation/road_limit.py): Mapbox limit without a destination.

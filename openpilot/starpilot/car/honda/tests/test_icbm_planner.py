@@ -21,8 +21,8 @@ class Params:
 
 
 def _cp(**kw):
-  base = dict(brand="honda", flags=int(HondaFlags.BOSCH), pcmCruise=True, openpilotLongitudinalControl=False,
-              passive=False, dashcamOnly=False, notCar=False)
+  base = {"brand": "honda", "flags": int(HondaFlags.BOSCH), "pcmCruise": True, "openpilotLongitudinalControl": False,
+              "passive": False, "dashcamOnly": False, "notCar": False}
   return Msg(**{**base, **kw})
 
 
@@ -69,7 +69,7 @@ def test_proxy_overrides_only_long_fields():
 
 
 def test_long_inactive_cases():
-  for kw in (dict(enabled=False), dict(cruise_enabled=False), dict(gas=True), dict(brake=True)):
+  for kw in ({"enabled": False}, {"cruise_enabled": False}, {"gas": True}, {"brake": True}):
     sm = IcbmSubMaster(FakeSM(**kw))
     assert sm["carControl"].longActive is False and sm["controlsState"].longControlState == LongCtrlState.off
 

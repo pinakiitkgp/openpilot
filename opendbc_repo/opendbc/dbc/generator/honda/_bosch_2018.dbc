@@ -33,6 +33,10 @@ BO_ 399 STEER_STATUS: 7 EPS
  SG_ STEER_STATUS : 39|4@0+ (1,0) [0|15] "" EON
  SG_ STEER_CONTROL_ACTIVE : 35|1@0+ (1,0) [0|1] "" EON
  SG_ STEER_CONFIG_INDEX : 43|4@0+ (1,0) [0|15] "" EON
+ SG_ ANGLE_CARRY : 55|1@0+ (1,0) [0|1] "" EON
+ SG_ CARRY_P7 : 54|1@0+ (1,0) [0|1] "" EON
+ SG_ CARRY_P6_3 : 47|4@0+ (1,0) [0|15] "" EON
+ SG_ CARRY_P2_0 : 34|3@0+ (1,0) [0|7] "" EON
  SG_ COUNTER : 53|2@0+ (1,0) [0|3] "" EON
  SG_ CHECKSUM : 51|4@0+ (1,0) [0|15] "" EON
 
@@ -209,6 +213,7 @@ BO_ 13275 LKAS_HUD_B: 8 ADAS
  SG_ CHECKSUM : 59|4@0+ (1,0) [0|15] "" BDY
  SG_ COUNTER : 61|2@0+ (1,0) [0|3] "" BDY
 
+CM_ SG_ 399 ANGLE_CARRY "RDX TJB angle-carry EPS build (rwd-xray lab/ptm-family/RDX_A_ROUTE2_20261204/carry_probe, carry2), angle mode only: 1 = this frame carries P = the low byte of the 0x6A2 LINEAR_ANGLE word of this pass (P = CARRY_P7, CARRY_P6_3, CARRY_P2_0, MSB first); the high bits come from 0x156 through the rack ratio map (opendbc car/honda/meps/carry_18f.py). These bits are stock internal flags outside angle mode";
 CM_ SG_ 228 DRIVER_OVERRIDE "Appears to acknowledge STEER_STATUS.NO_TORQUE_ALERT_1";
 CM_ SG_ 228 STEER_CONTROL_ARM "Stock camera sends 0 or 1. The Accord angle-loop EPS firmware (39990-TVA,A16x / A34x) runs its lane only while this reads 2";
 CM_ SG_ 576 LINE_DISTANCE_VISIBLE "Length of line visible, undecoded";

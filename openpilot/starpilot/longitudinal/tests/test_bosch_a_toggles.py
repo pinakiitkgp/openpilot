@@ -171,7 +171,7 @@ class TestCarGates(unittest.TestCase):
   def test_accel_boost_takes_no_lead_gate_and_lead_slowing_is_kept_for_set_speed_assist(self):
     from openpilot.selfdrive.controls.lib.accel_boost import lead_slowing
     with self.assertRaises(TypeError):
-      AccelBoost(lead_gate=True)
+      AccelBoost(lead_gate=True)  # ty: ignore[unknown-argument]  # the TypeError is the point of this test
     self.assertFalse(hasattr(AccelBoost(), 'lead_gate'))
     sm = {'radarState': log.RadarState.new_message()}
     sm['radarState'].leadOne.present, sm['radarState'].leadOne.dRel = True, 20.0
@@ -322,7 +322,9 @@ class TestUpstreamPlanner(unittest.TestCase):
          patch.object(plannerd.messaging, 'SubMaster', return_value=SM()):
       with self.assertRaises(InterruptedError):
         plannerd.main()
-    self.assertEqual(calls, [{}])
+    # 7.1.0's upstream plannerd passes its Developer Tuning; no Bosch-A toggle reaches the planner
+    self.assertEqual(len(calls), 1)
+    self.assertEqual(set(calls[0]), {'developer_tuning'})
     self.assertFalse(hasattr(plannerd, 'read_bosch_a_toggles'))
 
 

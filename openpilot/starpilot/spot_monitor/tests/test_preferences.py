@@ -105,8 +105,8 @@ def test_sign_reader_failure_leaves_vasm_running(monkeypatch):
 
   calls = []
   monkeypatch.setattr(runtime, "Params", lambda: "params")
-  monkeypatch.setattr(producer, "saved_car_wanted", lambda params: calls.append(params) or "gate")
-  monkeypatch.setattr(producer, "run", lambda stop, should_run: calls.append((stop, should_run)) or 1 / 0)
+  monkeypatch.setattr(producer, "saved_car_wanted", lambda params: calls.append(params) or "gate", raising=False)
+  monkeypatch.setattr(producer, "run", lambda stop, should_run: calls.append((stop, should_run)) or 1 / 0, raising=False)
   stop = threading.Event()
   runtime._vision_slc(stop)  # logs, does not raise or stop V-ASM
   assert calls == ["params", (stop, "gate")] and not stop.is_set()

@@ -106,7 +106,7 @@ def test_flag_off_leaves_outputs_zero_and_nothing_subscribed():
 
 def test_eligible_requires_stock_acc_bosch_radar():
   flags = icbm_caller.HondaFlags
-  base = dict(brand="honda", flags=int(flags.BOSCH), pcmCruise=True, openpilotLongitudinalControl=False)
+  base = {"brand": "honda", "flags": int(flags.BOSCH), "pcmCruise": True, "openpilotLongitudinalControl": False}
   assert eligible(SimpleNamespace(**base))
   assert not eligible(SimpleNamespace(**{**base, "openpilotLongitudinalControl": True}))
   assert not eligible(SimpleNamespace(**{**base, "flags": int(flags.BOSCH | flags.BOSCH_RADARLESS)}))
@@ -154,8 +154,8 @@ def _shape_target(monkeypatch, a_target, launch_active):
   cs = SimpleNamespace(vEgo=22.0, gasPressed=False, brakePressed=False, standstill=False, buttonEvents=[], cruiseState=SimpleNamespace(speedCluster=22.0))
   cc = SimpleNamespace(enabled=True)
   planner_term = max(0.0, 22.0 * 1.01 + 3.0 * a_target)
-  dbg = dict(launch_target_ms=27.0, lead_one=None, closing=False, lead_distance_m=0.0, lead_rel_speed_ms=0.0,
-             planner_term_ms=planner_term, a_target=a_target)
+  dbg = {"launch_target_ms": 27.0, "lead_one": None, "closing": False, "lead_distance_m": 0.0, "lead_rel_speed_ms": 0.0,
+             "planner_term_ms": planner_term, "a_target": a_target}
   return ic._shape(ic._State(SimpleNamespace(brand="honda")), cs, cc, min(10.0, planner_term), False, dbg, 22.0, True, 27.0), planner_term
 
 
@@ -185,7 +185,7 @@ class RealSM(FakeSM):
   """Real capnp readers (log.Event), so a field this branch's schema lacks raises like on the car."""
   def __init__(self, lead=True):
     super().__init__(None)
-    from cereal import log
+    from openpilot.cereal import log
     ev = log.Event.new_message()
     plan = ev.init("longitudinalPlan")
     plan.speeds = [20.0] * 33
@@ -257,11 +257,11 @@ def test_planner_cruise_cap_in_shape_branches(monkeypatch):
   from openpilot.starpilot.car.honda import icbm_caller as ic
   for launch_active in (True, False):  # launch branch, floor branch
     monkeypatch.setattr(ic, "update_launch_state", lambda *a, launch_active=launch_active, **k: (launch_active, False))
-    monkeypatch.setattr(ic, "update_gas_release_floor", lambda *a, **k: 0.0 if launch_active else 25.0)
+    monkeypatch.setattr(ic, "update_gas_release_floor", lambda *a, launch_active=launch_active, **k: 0.0 if launch_active else 25.0)
     monkeypatch.setattr(ic, "want_gas_snap", lambda *a, **k: False)
     cs = SimpleNamespace(vEgo=22.0, gasPressed=False, brakePressed=False, standstill=False, buttonEvents=[], cruiseState=SimpleNamespace(speedCluster=22.0))
-    dbg = dict(launch_target_ms=15.0, lead_one=None, closing=False, lead_distance_m=0.0, lead_rel_speed_ms=0.0,
-               planner_term_ms=30.0, a_target=1.0, planner_cruise_ms=15.0)  # caller already capped launch/normal
+    dbg = {"launch_target_ms": 15.0, "lead_one": None, "closing": False, "lead_distance_m": 0.0, "lead_rel_speed_ms": 0.0,
+               "planner_term_ms": 30.0, "a_target": 1.0, "planner_cruise_ms": 15.0}  # caller already capped launch/normal
     got = ic._shape(ic._State(SimpleNamespace(brand="honda")), cs, SimpleNamespace(enabled=True), 15.0, False, dbg, 22.0, True, 27.0)
     assert got <= 15.0
     dbg = dict(dbg, launch_target_ms=27.0, planner_cruise_ms=15.0)  # final min() alone must hold

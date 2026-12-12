@@ -34,6 +34,9 @@ def test_off_reads_nothing_of_jetlink():
 @pytest.mark.parametrize('kw,expected', [
   ({'active': True, 'running': 'running'}, JetlinkStatus('Jetson', 'active', 24.6, 'connected')),
   ({'running': 'ready'}, JetlinkStatus('Jetson', 'ready', port='connected', offer=True)),
+  ({'running': None, 'ready': True}, JetlinkStatus('Jetson', 'ready', port='connected')),
+  ({'progress': {'stage': 'build', 'frac': .4, 'code': 'build'}}, JetlinkStatus('Jetson', 'connected', port='connected', building=True)),
+  ({'progress': {'stage': 'joining', 'frac': 0, 'code': 'connecting'}}, JetlinkStatus('Jetson', 'connected', port='connected')),
   ({'running': 'joining'}, JetlinkStatus('Jetson', 'connecting', port='connected')),
   ({'running': 'retrying'}, JetlinkStatus('Jetson', 'connecting', port='connected')),
   ({'running': None, 'ready': False}, JetlinkStatus('Jetson', 'connected', port='connected')),
@@ -42,6 +45,11 @@ def test_off_reads_nothing_of_jetlink():
   ({'present': False, 'port_state': 'empty'}, JetlinkStatus('Jetson', 'disconnected')),
   ({'present': False, 'port_state': None}, JetlinkStatus('Jetson', 'disconnected')),
   ({'mode': 'ios', 'active': True}, JetlinkStatus('iPhone', 'active', 24.6, 'connected')),
+  ({'active': True, 'active_model': 'Cinque v3'}, JetlinkStatus('Jetson', 'active', 24.6, 'connected', model='Cinque v3')),
+  ({'running': 'ready', 'model': 'ResFit', 'active_model': 'Cinque v3'},
+   JetlinkStatus('Jetson', 'ready', port='connected', offer=True, model='Cinque v3')),
+  ({'running': 'ready', 'model': 'ResFit', 'active_model': None},
+   JetlinkStatus('Jetson', 'ready', port='connected', offer=True, model='ResFit')),
   ({'enabled': False}, JetlinkStatus()),
 ])
 def test_states(kw, expected):
@@ -133,10 +141,11 @@ def test_feed_polls_off_thread_expires_and_disables():
 
 
 def test_feed_stale_and_failed_reads_drop_latency_and_port():
-  feed = JetlinkStatusFeed(read=lambda: JetlinkStatus('iPhone', 'active', 24.6, 'connected'))
+  feed = JetlinkStatusFeed(read=lambda: JetlinkStatus('iPhone', 'active', 24.6, 'connected', model='Cinque v3'))
   feed._enabled = True
   feed.poll()
   assert feed.snapshot().port == 'connected'
+  assert feed.snapshot().model == 'Cinque v3'
   feed._read_at = 0
   assert feed.snapshot() == JetlinkStatus('iPhone', 'unavailable')
   feed.read = lambda: 1 / 0

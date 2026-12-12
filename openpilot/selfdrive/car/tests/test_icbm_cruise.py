@@ -109,6 +109,7 @@ def _head_cruise():
   with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
     f.write(src)
   spec = importlib.util.spec_from_file_location("head_cruise", f.name)
+  assert spec is not None and spec.loader is not None
   mod = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(mod)
   return mod
@@ -118,9 +119,9 @@ def _seq(h, slc_enabled):
   out = []
   for stock, enabled in ((80.0, False), (80.0, True), (70.0, True), (70.0, True)):
     h.update_v_cruise(_cs(stock), enabled, True, slc_enabled=slc_enabled)
-    out.append((h.v_cruise_kph, h.v_cruise_cluster_kph, h.slc_pcm))
+    out.append((h.v_cruise_kph, h.v_cruise_cluster_kph))
   out.append(h.initialize_v_cruise(_cs(70.0), False, slc_target_mps=15.0, is_metric=True))
-  out.append((h.v_cruise_kph, h.slc_pcm))
+  out.append(h.v_cruise_kph)
   return out
 
 
@@ -140,14 +141,30 @@ def test_icbm_on_slc_gates_open_and_target_lowers_or_raises_ceiling():
   assert h.slc_pcm
   assert h.initialize_v_cruise(_cs(80.0), False, slc_target_mps=15.0, is_metric=True) is True
   assert abs(h.v_cruise_kph - 54.0) < 1e-6  # SLC sets the software set speed
-  h.apply_slc_target(30.0, True)  # alpha-long behaviour: SLC may also raise it above the driver's speed
+  h.apply_slc_target(30.0, True)  # alpha-long behavior: SLC may also raise it above the driver's speed
   assert abs(h.v_cruise_kph - 108.0) < 1e-6
-  off = _helper()
-  off.update_v_cruise(_cs(80.0), False, True, slc_enabled=True)
-  assert off.slc_pcm  # ICBM is the only thing that opens it on stock ACC
   stock = VCruiseHelper(SimpleNamespace(pcmCruise=True, openpilotLongitudinalControl=False, brand="honda", minEnableSpeed=0.0), icbm=False)
   stock.update_v_cruise(_cs(80.0), False, True, slc_enabled=True)
-  assert not stock.slc_pcm
+  assert not stock.slc_pcm  # ICBM is the only thing that opens it on stock ACC
+
+
+def test_icbm_slc_raises_engage_speed_above_dash():
+  h = _helper()
+  h.update_v_cruise(_cs(80.0), False, True, slc_enabled=True)
+  assert h.initialize_v_cruise(_cs(80.0), False, slc_target_mps=30.0, is_metric=True) is True
+  assert abs(h.v_cruise_kph - 108.0) < 1e-6
+  assert h.icbm_settle_frames == 0  # adopting SLC skips the dash-settle window, so the dash cannot pull it back
+  h.update_v_cruise(_cs(80.0), True, True, slc_enabled=True)
+  assert abs(h.v_cruise_kph - 108.0) < 1e-6
+
+
+def test_icbm_slc_off_or_no_target_keeps_native_set():
+  for slc_enabled, target in ((False, 15.0), (True, None)):
+    h = _helper()
+    h.update_v_cruise(_cs(80.0), False, True, slc_enabled=slc_enabled)
+    assert h.slc_pcm is slc_enabled
+    assert h.initialize_v_cruise(_cs(80.0), False, slc_target_mps=target, is_metric=True) is False
+    assert abs(h.v_cruise_kph - 80.0) < 1e-6  # engage adopts the dash speed
 
 
 MPH = 1 / CV.KPH_TO_MPH
@@ -165,7 +182,7 @@ def _engage(pre_mph, new_mph, lag, events=(), prior_mph=None):
   h.update_v_cruise(_cs(pre_mph * MPH), True, False)
   h.initialize_v_cruise(prev, False, resume=None, is_metric=False)
   settling = []
-  for i in range(lag):
+  for _ in range(lag):
     h.update_v_cruise(_cs(pre_mph * MPH), True, False)
     settling.append(h.icbm_settling)
   h.update_v_cruise(_cs(new_mph * MPH), True, False)

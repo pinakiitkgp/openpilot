@@ -29,7 +29,9 @@ def large_layout():
     layout._prev_onroad = True
     settings = Mock()
     settings._panels = {panel: NS(instance=Mock()) for panel in PanelType}
-    layout._layouts = {runtime_app.MainState.HOME: Mock(), runtime_app.MainState.SETTINGS: settings,
+    settings._panels[PanelType.DEVICE].instance._scroller._items = [Mock()]  # the constructor reorders the Device rows
+    layout._home_layout = Mock(current_state=runtime_app.HomeLayoutState.HOME)
+    layout._layouts = {runtime_app.MainState.HOME: layout._home_layout, runtime_app.MainState.SETTINGS: settings,
                        runtime_app.MainState.ONROAD: Mock()}
     layout._sidebar.set_callbacks(on_settings=layout._on_settings_clicked, on_flag=layout._on_bookmark_clicked)
     layout._sidebar._render = Mock()
@@ -68,17 +70,29 @@ def tap(n, x, y, *, dx=0, dy=0):
 @pytest.mark.parametrize('thermal_status,color', [(ThermalStatus.ok, Colors.GOOD),
                                                 (ThermalStatus.overheated, Colors.DANGER),
                                                 (ThermalStatus.critical, Colors.DANGER)])
-@pytest.mark.parametrize('temperature,celsius,fahrenheit', [(0, '0°C', '32°F'), (65.6, '66°C', '150°F'), (107, '107°C', '225°F')])
-def test_sidebar_temperature_follows_metric_setting(thermal_status, color, temperature, celsius, fahrenheit):
+@pytest.mark.parametrize('temperature,celsius', [(0, '0°C'), (65.6, '66°C'), (107, '107°C')])
+def test_sidebar_temperature_is_celsius_whatever_the_metric_setting(thermal_status, color, temperature, celsius):
   with patch('openpilot.selfdrive.ui.layouts.sidebar.gui_app'):
     sidebar = Sidebar()
   assert sidebar._temp_status.value == '--'
   device_state = NS(maxTempC=temperature, thermalStatus=thermal_status)
-  for metric, value in ((True, celsius), (False, fahrenheit), (True, celsius)):
+  for metric, value in ((True, celsius), (False, celsius), (True, celsius)):
     with patch('openpilot.selfdrive.ui.layouts.sidebar.ui_state', NS(is_metric=metric)):
       sidebar._update_temperature_status(device_state)
     assert (sidebar._temp_status.label, sidebar._temp_status.value) == ('TEMP', value)
     assert sidebar._temp_status.color == color
+
+
+@pytest.mark.parametrize("metric", [False, True])
+def test_home_snapshot_projects_temperature_override_without_changing_onroad_units(metric):
+  from openpilot.starpilot.ui.tests.test_runtime_snapshot import NOW, ShellMode, RuntimeSnapshotAdapter, ui_fake
+
+  ui = ui_fake()
+  ui.is_metric = metric
+  ui.temperature_metric = not metric
+  state = RuntimeSnapshotAdapter(ui).build(ShellMode.HOME, now_ns=NOW)
+  assert state.home.temperature_metric is (not metric)
+  assert state.onroad.metric is metric
 
 
 def test_background_tap_opens_settings_sidebar_and_can_close_repeatedly(large_layout):

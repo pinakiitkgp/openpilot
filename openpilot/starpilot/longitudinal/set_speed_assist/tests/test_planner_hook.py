@@ -194,7 +194,7 @@ class HookTests:
         out = run.step(tick, lead=(58., 1.3), a_desired=.15)
       assist = run.planner.set_speed_assist
       self.assertLess(assist.lead_scale, 1.)
-      self.assertGreater(assist.opening_lift, assist.lift)
+      self.assertGreater(assist.opening_lift, 0.)
       self.assertGreater(out['output'], out['args']['a_model'])
       self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
 
@@ -446,6 +446,32 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
 
 
 class TestRadarLift(unittest.TestCase):
+  def test_fast_recovery_requires_fresh_radar_and_mpc_headway(self):
+    for situation in ('clear', 'stale', 'vision', 'near', 'second_braking'):
+      with self.subTest(situation=situation), patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+        assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+        for tick in range(16):
+          sm, clock.return_value = make_frame(tick, lead=(60., -2.))
+          assist.update(sm, 0., .6, True, False, lead_gate=True, a_cruise=.6, follow_seconds=1.45)
+        self.assertEqual(assist.lead_scale, 0.)
+        self.assertEqual(assist.lift, 0.)
+
+        for tick in range(16, 26):
+          distance = 39. if situation == 'near' else 60.
+          sm, clock.return_value = make_frame(tick, lead=(distance, 0.))
+          radar = sm['radarState']
+          if situation == 'stale':
+            sm.logMonoTime['radarState'] -= 300_000_000
+          elif situation == 'vision':
+            radar.leadOne.radar = False
+          elif situation == 'second_braking':
+            radar.leadTwo.present = radar.leadTwo.radar = True
+            radar.leadTwo.dRel, radar.leadTwo.aLeadK = 50., -1.
+          candidate = assist.update(sm, 0., .6, True, False, lead_gate=True, a_cruise=.6, follow_seconds=1.45)
+        expected_gate, expected_request = {'clear': (2/3, .225), 'second_braking': (0., 0.)}.get(situation, (.25, .15))
+        self.assertAlmostEqual(assist.lead_scale, expected_gate)
+        self.assertAlmostEqual(candidate, expected_request)
+
   def test_allowance_tapers_to_the_following_margin_and_planner_limits(self):
     # At 20 m/s, the 1.45 s MPC target for a lead closing at 1 m/s is 42.8 m.
     cases = ((47.8, .6, .6, 0.), (52.8, .6, .6, .15), (57.8, .6, .6, .30),

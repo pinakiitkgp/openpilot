@@ -46,6 +46,17 @@ class TestSwitchOff(unittest.TestCase):
     self.assertEqual(run(ctl, 1, build_sm(V_EGO), a_model=0.2), 0.2)
     self.assertEqual(ctl.inhibit, Inhibit.disabled)
 
+  def test_switch_off_clears_lead_allowance_when_planner_skips_update(self):
+    ctl = new_controller()
+    run(ctl, 1, build_sm(V_EGO), a_model=1.)
+    self.assertEqual(ctl.lift, 0.)
+    ctl.opening_lift = .30
+    ctl.params.values[c.PARAM] = False
+    ctl.frame = ctl.params_frames - 1
+    self.assertFalse(ctl.poll())
+    self.assertEqual(ctl.opening_lift, 0.)
+    self.assertEqual(ctl.inhibit, Inhibit.disabled)
+
   def test_engaged_follows_the_lift_out(self):
     # the planner hook keeps Accel Boost off until the lift is gone
     ctl = settled()

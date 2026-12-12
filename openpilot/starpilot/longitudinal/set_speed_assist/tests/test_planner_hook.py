@@ -5,6 +5,7 @@ Set Speed Assist at the Accel Boost site of both longitudinal planners: StarPilo
 These are scripted unit tests of the planner hook (static / unit test), not road evidence.
 """
 import functools
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -16,8 +17,10 @@ from opendbc.car.honda.values import CAR as HONDA
 from opendbc.car.hyundai.interface import CarInterface as HyundaiInterface
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from openpilot.cereal import log
+from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib import longitudinal_planner as starpilot_planner
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
+from openpilot.starpilot.longitudinal.encouragement import NudgePreferences
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.tests.helpers import T_IDXS, FakeParams
 from openpilot.starpilot.longitudinal.tests.test_encouragement import frame
@@ -42,13 +45,13 @@ CARS = {'ioniq6': (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
 
 
 def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None, v_ego=V_EGO, model_should_stop=False,
-               plan_ahead=2., v_cruise=100., plan_v=None, launch_inputs_ok=True, yaw_rate=0.):
+               plan_ahead=2., v_cruise=100., plan_v=None, launch_inputs_ok=True, yaw_rate=0., radar=True, a_ego=0.):
   sm, now = frame(tick)
   sm.all_checks = lambda services=None: services is None or launch_inputs_ok
   sm['carState'].vEgo = v_ego
   sm['carState'].vCruise = v_cruise
   sm['carState'].standstill = v_ego == 0.
-  sm['carState'].aEgo = 0.
+  sm['carState'].aEgo = a_ego
   sm['carState'].gasPressed = gas
   sm['controlsState'].curvature = 0.
   sm['selfdriveState'].enabled = True
@@ -63,7 +66,7 @@ def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None
   if lead is not None:
     d_rel, v_rel = lead
     sm['radarState'].leadOne.present = True
-    sm['radarState'].leadOne.radar = True
+    sm['radarState'].leadOne.radar = radar
     sm['radarState'].leadOne.dRel = d_rel
     sm['radarState'].leadOne.vRel = v_rel
     sm['radarState'].leadOne.vLead = v_ego + v_rel
@@ -135,10 +138,11 @@ class PlannerRun:
 
   def step(self, tick, **frame_args):
     sm, now = make_frame(tick, **frame_args)
-    if self.kind == 'starpilot':
-      self.planner.update(sm, now_ns=now)
-    else:
-      self.planner.update(sm)
+    with patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns', return_value=now):
+      if self.kind == 'starpilot':
+        self.planner.update(sm, now_ns=now)
+      else:
+        self.planner.update(sm)
     pm = Mock()
     self.planner.publish(sm, pm)
     plan = next(call.args[1] for call in pm.send.call_args_list if call.args[0] == 'longitudinalPlan')
@@ -177,6 +181,56 @@ class HookTests:
         self.assertEqual(result['published'], 0.)
         self.assertAlmostEqual(result['output'], expected['output'])
       self.assertGreater(result['output'], .4)
+
+  @over_cars('crv')
+  def test_departure_and_next_stop_with_vision_or_fused_lead(self, cp):
+    for radar in (False, True):
+      with self.subTest(radar=radar), self.new(cp, True, init_v=0.) as run:
+        args = {'v_ego': 0., 'radar': radar, 'plan_ahead': .5, 'plan_v': np.minimum(.5 * T_IDXS, .5).tolist()}
+        for tick in range(10):
+          held = run.step(tick, lead=(6., 0.), model_should_stop=True, **args)
+          self.assertLessEqual(held['output'], 0.)
+        previous = 0.
+        for tick in range(10, 16):
+          out = run.step(tick, lead=(7., 1.), a_desired=.04 * (tick - 10), **args)
+          self.assertFalse(run.planner.output_should_stop)
+          if tick == 10:
+            self.assertAlmostEqual(out['output'], .10)
+          self.assertGreaterEqual(out['output'] + EPS, previous)
+          self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
+          previous = out['output']
+        stop = run.step(16, lead=(6., 0.), model_should_stop=True, **args)
+        self.assertTrue(run.planner.output_should_stop)
+        self.assertEqual(stop['candidate'], 0.)
+        self.assertLessEqual(stop['output'], 0.)
+
+  @over_cars('crv')
+  def test_clear_road_launch_and_taper_to_40_mph(self, cp):
+    # Scripted modest model request with a 0.5 s actuator lag.
+    target = 40. * CV.MPH_TO_MS
+    speed = accel = 0.
+    outputs = []
+    with self.new(cp, True, init_v=0.) as run:
+      for tick in range(711):
+        request = max(0., min(.25, (tick - 10) * .02, (target - speed) * .2))
+        out = run.step(tick, v_ego=speed, a_ego=accel, v_cruise=40. * CV.MPH_TO_KPH, a_desired=request,
+                       plan_v=(speed + np.minimum(.5 * T_IDXS, 2.)).tolist(), model_should_stop=tick < 10)
+        if tick < 10:
+          self.assertTrue(run.planner.output_should_stop)
+          continue
+        output = float(out['output'])
+        self.assertFalse(run.planner.output_should_stop)
+        self.assertGreaterEqual(output, -EPS)
+        self.assertLessEqual(output, min(out['args']['a_cruise'], out['args']['a_mpc']) + EPS)
+        accel += .1 * (output - accel)
+        speed += .05 * accel
+        self.assertLessEqual(speed, target + 1e-4)
+        outputs.append(output)
+    self.assertAlmostEqual(outputs[0], .10)
+    self.assertLess(max(np.abs(np.diff(outputs))), .09)
+    self.assertGreater(max(outputs), .8)
+    self.assertLess(outputs[-1], .05)
+    self.assertGreater(speed, 39.9 * CV.MPH_TO_MS)
 
   @over_cars('crv')
   def test_gently_closing_lead_uses_active_mpc_follow_time(self, cp):
@@ -457,6 +511,105 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
       lead_stop = run.step(11, v_ego=0., a_desired=0.2, lead=(3., 0.))
       self.assertEqual(lead_stop['candidate'], lead_stop['args']['a_model'])
       self.assertTrue(run.planner.output_should_stop)
+
+
+class TestSavedSettings(unittest.TestCase):
+  def test_reopen_both_saved_enabled(self):
+    with tempfile.TemporaryDirectory() as directory:
+      params = Params(directory)
+      for key in ('SetSpeedAssist', 'ConvergeToSetSpeed'):
+        params.put_bool(key, True, block=True)
+      saved = Params(directory)
+      self.assertTrue(saved.get_bool('ConvergeToSetSpeed'))
+      self.assertTrue(SetSpeedAssistController(saved).poll())
+      self.assertFalse(NudgePreferences(saved).sample(100_000_000_000))
+
+
+class TestLaunchInputs(unittest.TestCase):
+  def setUp(self):
+    self.assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+    self.hook = functools.partial(REAL_HOOK['upstream'], self.assist, None, a_cruise_prev=.6,
+                                  v_target=18., is_e2e=True, reset_state=False, should_stop=False, lead_gate=True)
+    patcher = patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns')
+    self.clock = patcher.start()
+    self.addCleanup(patcher.stop)
+
+  def launch(self, sm, **limits):
+    return self.hook(sm, **{'a_model': 0., 'a_mpc': .6, 'a_cruise': .6, 'follow_seconds': 1.45, **limits})[0]
+
+  def test_blocked_launch_clears_both_short_and_long_plan_assistance(self):
+    for event in ('hold', 'gas', 'brake', 'force_decel', 'inactive', 'can', 'errors', 'invalid', 'old_model', 'old_radar',
+                  'stationary', 'second_stopped', 'weak', 'close', 'offset', 'braking', 'missing_mpc', 'invalid_cruise'):
+      with self.subTest(event=event):
+        sm, self.clock.return_value = make_frame(0, v_ego=0., plan_v=T_IDXS.tolist(), lead=(7., 1.))
+        self.assertGreater(self.launch(sm), 0.)
+        car, radar = sm['carState'], sm['radarState']
+        lead = radar.leadOne
+        limits = {}
+        if event == 'hold':
+          car.cruiseState.standstill = True
+        elif event == 'gas':
+          car.gasPressed = True
+        elif event == 'brake':
+          car.brakePressed = True
+        elif event == 'force_decel':
+          sm['controlsState'].forceDecel = True
+        elif event == 'inactive':
+          sm['carControl'].longActive = False
+        elif event == 'can':
+          car.canValid = False
+        elif event == 'errors':
+          radar.radarErrors.canError = True
+        elif event == 'invalid':
+          sm.all_checks = lambda services: False
+        elif event in ('old_model', 'old_radar'):
+          sm.logMonoTime['modelV2' if event == 'old_model' else 'radarState'] -= 300_000_000
+        elif event == 'stationary':
+          lead.vLead = lead.vRel = 0.
+        elif event == 'second_stopped':
+          radar.leadTwo.present = True
+          radar.leadTwo.dRel = 6.
+        elif event == 'weak':
+          lead.modelProb = .6
+        elif event == 'close':
+          lead.dRel = 4.
+        elif event == 'offset':
+          lead.yRel = 2.
+        elif event == 'braking':
+          lead.aLeadK = -.5
+        elif event == 'missing_mpc':
+          limits['follow_seconds'] = None
+        elif event == 'invalid_cruise':
+          limits['a_cruise'] = float('nan')
+        self.assertEqual(self.launch(sm, **limits), 0.)
+        self.assertEqual(self.assist.lift, 0.)
+
+  def test_model_handover_at_standstill(self):
+    # Route b3, frames 3544-3547. The initial speed jumped as the large model dropped out.
+    sm, self.clock.return_value = make_frame(0, v_ego=0., plan_v=T_IDXS.tolist(), lead=(5., .8))
+    self.assertAlmostEqual(self.launch(sm), .10)
+    for speed in (8.8, 8.49, 8.38, 7.82):
+      sm['modelV2'].velocity.x = [speed] * len(T_IDXS)
+      # Even without the recorded stop flag, an inconsistent prediction adds nothing.
+      self.assertEqual(self.launch(sm), 0.)
+      self.assertEqual(self.launch(sm, a_model=.2), .2)
+    sm['modelV2'].velocity.x = T_IDXS.tolist()
+    self.assertAlmostEqual(self.launch(sm), .10)
+
+  def test_no_departure_on_distant_motion_alone(self):
+    sm, self.clock.return_value = make_frame(0, v_ego=0.)
+    pos = sm['modelV2'].position
+    pos.x = [max(0., t - 3.) * 4. for t in pos.t]
+    for _ in range(20):
+      self.assertEqual(self.launch(sm), 0.)
+
+  def test_residual_lift_yields_to_falling_limits(self):
+    sm, self.clock.return_value = make_frame(0, v_ego=0., plan_v=T_IDXS.tolist())
+    for limit in ('a_mpc', 'a_cruise'):
+      for _ in range(30):
+        self.launch(sm, a_model=.2)
+      self.assertLessEqual(self.launch(sm, **{limit: .12}), .12)
+      self.assertEqual(self.launch(sm, a_model=.7, **{limit: .12}), .7)
 
 
 class TestRadarLift(unittest.TestCase):

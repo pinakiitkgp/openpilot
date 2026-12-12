@@ -51,6 +51,7 @@ from openpilot.selfdrive.controls.lib.accel_boost import PLAN_GATE, lead_slowing
 from openpilot.selfdrive.controls.lib.curve_speed import LOOKAHEAD_TIME as CURVE_LOOKAHEAD_TIME
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.longitudinal import encouragement as recovery
+from openpilot.starpilot.longitudinal.bosch_a_stop_gap import CRAWL_CLOSE_D_M, RELEASE_DV, STANDSTILL_V, pulling_away
 
 LaneChangeState = log.LaneChangeState
 
@@ -84,7 +85,8 @@ def op_long_cruise_jerk(v_ego: float) -> float:
 MIN_SPEED = 5.0  # m/s
 FULL_SPEED = 8.0  # m/s
 FULL_LAUNCH_ACCEL = 0.15  # m/s^2
-# A small first-frame lift for a predicted launch at standstill on an open road.
+# A small first-frame lift for a predicted launch after the planner releases a stop.
+MAX_LAUNCH_SPEED_ERROR = 1.0  # m/s, reject an inconsistent initial speed after a model handover
 PROMPT_LAUNCH_ACCEL = 0.10  # m/s^2
 PROMPT_LAUNCH_TIMES = [0.5, 1.0]  # s
 PROMPT_LAUNCH_SPEED_GAIN = [0.15, 0.35]  # m/s
@@ -144,6 +146,17 @@ def launch_plan_bias(position, v_ego: float, bias_cap: float) -> float:
   return bias_cap * float(np.interp(ahead, [0., PLAN_GATE[1]], [0., 1.]))
 
 
+def position_predicts_launch(position, v_ego: float) -> bool:
+  """Require early displacement as well as a valid long horizon for a position-only launch."""
+  times, distances = np.asarray(position.t), np.asarray(position.x)
+  if (times.shape != T_IDXS.shape or distances.shape != T_IDXS.shape or not np.isfinite(times).all() or
+      not np.isfinite(distances).all() or times[0] != 0. or not np.all(np.diff(times) > 0.)):
+    return False
+  # Integrate a linear rise to each of the short-term speed thresholds.
+  required = np.asarray(PROMPT_LAUNCH_TIMES) * (max(0., v_ego) + .5 * np.asarray(PROMPT_LAUNCH_SPEED_GAIN))
+  return bool(np.all(np.interp(PROMPT_LAUNCH_TIMES, times, distances) - distances[0] >= required))
+
+
 def planned_decel(v_ego: float, plan_v: np.ndarray, lead) -> float:
   """Deceleration indicated by the early speed plan or a closing lead, in m/s²."""
   end_speed = float(np.interp(MODEL_SLOWDOWN_HORIZON, T_IDXS, plan_v))
@@ -156,13 +169,38 @@ def planned_decel(v_ego: float, plan_v: np.ndarray, lead) -> float:
   return decel
 
 
+def fresh_inputs(sm) -> bool:
+  now = monotonic_ns()
+  return (sm.all_checks(list(recovery.SOURCES)) and
+          all(0 < sm.logMonoTime[k] <= now and now - sm.logMonoTime[k] <= recovery.MAX_SOURCE_AGE_NS for k in recovery.SOURCES))
+
+
+def launch_ready(sm, follow_seconds: float | None) -> bool:
+  """Check the live inputs before allowing any low-speed supplement, including accumulated lift."""
+  car, radar = sm['carState'], sm['radarState']
+  if (not fresh_inputs(sm) or not car.canValid or car.canTimeout or car.cruiseState.standstill or
+      not sm['carControl'].longActive or not sm['selfdriveState'].enabled or sm['modelV2'].action.shouldStop or
+      any(radar.radarErrors.to_dict().values())):
+    return False
+  if car.standstill or car.vEgo < STANDSTILL_V:
+    # A vision-only or fused lead must be confidently moving away. A second
+    # conflicting track vetoes the supplement. Honda's final stop hold still applies.
+    for lead in (radar.leadOne, radar.leadTwo):
+      if not lead.present:
+        continue
+      if (follow_seconds is None or not 1.25 <= follow_seconds <= 1.75 or
+          not all(math.isfinite(x) for x in (lead.dRel, lead.yRel, lead.vLead, lead.vRel, lead.aLeadK)) or
+          not .85 <= lead.modelProb <= 1. or abs(lead.yRel) > 1.75 or lead.dRel < CRAWL_CLOSE_D_M or
+          lead.aLeadK < -.2 or lead.vRel < RELEASE_DV or not pulling_away(lead, car.vEgo)):
+        return False
+  return True
+
+
 def radar_lift_limit(sm, v_ego: float, follow_seconds: float, *, opening: bool) -> float:
   """Use the most restrictive of both radar leads. The MPC still limits the final command."""
   car, radar = sm['carState'], sm['radarState']
-  now = monotonic_ns()
   if (not 1.25 <= follow_seconds <= 1.75 or v_ego < FULL_SPEED or not (radar.leadOne.present or radar.leadTwo.present) or
-      not sm.all_checks(list(recovery.SOURCES)) or
-      not all(0 < sm.logMonoTime[k] <= now and now - sm.logMonoTime[k] <= recovery.MAX_SOURCE_AGE_NS for k in recovery.SOURCES) or
+      not fresh_inputs(sm) or
       not car.canValid or car.canTimeout or car.gasPressed or car.brakePressed or car.standstill or
       not sm['carControl'].longActive or not sm['selfdriveState'].enabled or sm['controlsState'].forceDecel or
       sm['modelV2'].action.shouldStop or any(radar.radarErrors.to_dict().values())):
@@ -226,10 +264,7 @@ class SetSpeedAssistController:
                 car.canValid and sm['carControl'].longActive and sm['selfdriveState'].enabled and
                 not any(radar.radarErrors.to_dict().values()) and recovery.steady_road_forecast(model, car.vEgo))
     if eligible:
-      now = monotonic_ns()
-      eligible = (sm.all_checks(list(recovery.SOURCES)) and
-                  all(0 < sm.logMonoTime[key] <= now and now - sm.logMonoTime[key] <= recovery.MAX_SOURCE_AGE_NS
-                      for key in recovery.SOURCES))
+      eligible = fresh_inputs(sm)
     model_ns = sm.logMonoTime['modelV2'] if eligible else 0
     if not self.last_model_ns or not 0 < model_ns - self.last_model_ns <= recovery.MAX_SOURCE_AGE_NS:
       self.clear_seconds = 0.
@@ -247,6 +282,9 @@ class SetSpeedAssistController:
   def _update_params(self) -> None:
     if self.frame % self.params_frames == 0:
       self.enabled = self._read_enabled()
+      if not self.engaged and self.inhibit != Inhibit.disabled:
+        # The planner skips update() once Accel Boost takes over.
+        self._reset(Inhibit.disabled)
 
   def _read_enabled(self) -> bool:
     """The setting, off when unset, unreadable or unknown to a params library built before the key existed."""
@@ -303,6 +341,7 @@ class SetSpeedAssistController:
     yaw_rate = np.asarray(md.orientationRate.z, dtype=float)
     if (len(vel) != ModelConstants.IDX_N or len(yaw_rate) != ModelConstants.IDX_N or
         not (np.isfinite(vel).all() and np.isfinite(yaw_rate).all()) or
+        ((car_state.standstill or v_ego < STANDSTILL_V) and abs(vel[0] - v_ego) > MAX_LAUNCH_SPEED_ERROR) or
         not all(math.isfinite(x) for x in (v_ego, a_model, a_chill, steer_lat_accel))):
       self._reset(Inhibit.invalid)
       return a_model
@@ -322,11 +361,16 @@ class SetSpeedAssistController:
     prompt_lift = 0.
     if launch_bias_cap > 0. and v_ego < FULL_SPEED and 0. <= a_model < FULL_LAUNCH_ACCEL and gap > 0.:
       bias = launch_plan_bias(md.position, v_ego, launch_bias_cap)
-      if (car_state.standstill and 0. <= v_ego < 0.3 and not car_state.cruiseState.standstill and
-          not (radar_state.leadOne.present or radar_state.leadTwo.present) and
-          np.all(np.interp(PROMPT_LAUNCH_TIMES, T_IDXS, vel) - v_ego >= PROMPT_LAUNCH_SPEED_GAIN) and
-          sm.all_checks(['modelV2', 'radarState', 'carState'])):
-        prompt_lift = min(PROMPT_LAUNCH_ACCEL, launch_bias_cap, gap)
+      if car_state.standstill or v_ego < STANDSTILL_V:
+        moving_soon = np.all(np.interp(PROMPT_LAUNCH_TIMES, T_IDXS, vel) - v_ego >= PROMPT_LAUNCH_SPEED_GAIN)
+        if moving_soon and car_state.standstill and 0. <= v_ego < STANDSTILL_V:
+          # This is a minimum request, not a second bias on top of the model.
+          prompt_lift = min(max(0., PROMPT_LAUNCH_ACCEL - a_model), launch_bias_cap, gap)
+        if not moving_soon and bias > 0.:
+          # A distant departure at the end of the plan cannot launch the car.
+          # Behind a lead require the short velocity forecast as well as lead motion.
+          if radar_state.leadOne.present or radar_state.leadTwo.present or not position_predicts_launch(md.position, v_ego):
+            bias = 0.
       launch_gain = max(launch_gain, min(max(bias, prompt_lift), gap) / gap)
     self.gain = (min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) *
                  max(speed_gain, launch_gain))
@@ -377,7 +421,10 @@ class SetSpeedAssistController:
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
     self.lift = rate_limit(target, self.lift, -fall, op_long_cruise_jerk(v_ego) * self.dt)
     if prompt_lift > 0. and self.inhibit == Inhibit.none:
-      self.lift = max(self.lift, prompt_lift * self.plan_fade * self.fade * self.lead_scale)
+      prompt = prompt_lift * self.plan_fade * self.fade * self.lead_scale
+      self.lift = max(self.lift, prompt)
+      # Start the next frame's ramp here so a rising model request cannot cause a dip.
+      self.authority = max(self.authority, prompt / gap)
     # Blend back to normal as closing speed crosses the gate, but always
     # honor a falling limit immediately (braking, cut-in, stale radar).
     step = self.reengage_jerk * self.dt

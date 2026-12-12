@@ -41,16 +41,23 @@ class TestUpstreamPlanner(unittest.TestCase):
       with self.assertRaises(TypeError):
         method = getattr(stock, 'set_' + 'weights')
         method(acceleration_jerk=0.25)
-      with self.assertRaises(TypeError):
-        method = getattr(stock, 'up' + 'date')
-        method(None, follow_seconds=3.)
+      radar = messaging.new_message('radarState').radarState
+      with patch.object(stock, 'run'):
+        for gap in (1.25, 1.45, 1.75):
+          stock.update(radar, personality=log.LongitudinalPersonality.aggressive, follow_seconds=gap)
+          np.testing.assert_equal(stock.params[:, 4], gap)
+        for invalid in (None, float('nan'), .4, 3.1):
+          stock.update(radar, personality=log.LongitudinalPersonality.standard, follow_seconds=invalid)
+          np.testing.assert_equal(stock.params[:, 4], 1.45)
 
   def test_actual_stock_planner_uses_isolated_mpc_and_preserves_cp(self):
-    cp = SimpleNamespace(openpilotLongitudinalControl=True, pcmCruise=False)
+    cp = SimpleNamespace(openpilotLongitudinalControl=True, pcmCruise=False, carFingerprint='HONDA_CRV_5G',
+                         passive=False, dashcamOnly=False, notCar=False)
     before = vars(cp).copy()
     with patch.object(mpc, 'AcadosOcpSolverCython', Solver):
       stock = planner.LongitudinalPlanner(cp)
     self.assertIs(stock.CP, cp)
+    self.assertTrue(stock.crv_follow_distance.enabled)
     self.assertIs(type(stock.mpc), mpc.LongitudinalMpc)
     self.assertEqual(vars(cp), before)
     self.assertFalse(hasattr(stock, 'profile_tuning'))

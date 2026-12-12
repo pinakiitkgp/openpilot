@@ -264,7 +264,8 @@ class TestUpstreamPlanner(unittest.TestCase):
     outputs, _ = run(stock)
     self.assertEqual(len(seen), len(outputs))
     for kwargs in seen:
-      self.assertEqual(set(kwargs), {'acceleration_max', 'lead_paths'})
+      self.assertEqual(set(kwargs), {'acceleration_max', 'lead_paths', 'follow_seconds'})
+      self.assertIsNone(kwargs['follow_seconds'])  # Civic keeps personality-based following.
       self.assertTrue(0.0 <= kwargs['acceleration_max'] <= mpc.ACCEL_MAX)
       self.assertEqual(len(kwargs['lead_paths']), 2)
       self.assertTrue(any(path is not None for path in kwargs['lead_paths']))

@@ -164,6 +164,22 @@ class HookTests:
   def new(self, cp, enabled, *, init_v=V_EGO):
     return PlannerRun(PLANNERS[self.kind], cp, enabled, kind=self.kind, init_v=init_v)
 
+  @over_cars('crv')
+  def test_gently_closing_lead_uses_active_mpc_follow_time(self, cp):
+    outputs = []
+    for follow in (1.25, 1.45, 1.75):
+      with self.new(cp, True) as run, patch.object(run.planner.crv_follow_distance, 'follow_seconds', return_value=follow), patch(
+          'openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+        for tick in range(40):
+          clock.return_value = frame(tick)[1]
+          out = run.step(tick, lead=(58., -1.))
+        self.assertEqual(out['args']['follow_seconds'], follow)
+        self.assertLessEqual(out['candidate'], min(out['args']['a_cruise'], out['args']['a_mpc']) + EPS)
+        outputs.append(out['candidate'])
+    self.assertGreater(outputs[0], outputs[1])
+    self.assertGreater(outputs[1], outputs[2])
+    self.assertAlmostEqual(outputs[2], 0.)
+
   @over_cars(*BOTH_CARS)
   def test_param_off_is_what_the_planner_did_before(self, cp):
     # (a) a scripted sequence with boosts: aggressive personality (initial boost), gas while eligible
@@ -409,6 +425,39 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
       lead_stop = run.step(11, v_ego=0., a_desired=0.2, lead=(3., 0.))
       self.assertEqual(lead_stop['candidate'], lead_stop['args']['a_model'])
       self.assertTrue(run.planner.output_should_stop)
+
+
+class TestClosingLift(unittest.TestCase):
+  def test_allowance_drops_on_conflict_or_deceleration(self):
+    for event in ('braking', 'second', 'stale', 'vision', 'closing', 'coast', 'near', 'stop', 'invalid', 'legacy'):
+      with self.subTest(event=event), patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
+        assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+        for tick in range(31):
+          sm, clock.return_value = make_frame(tick, lead=(70., -1.))
+          radar = sm['radarState']
+          if tick == 30:
+            if event == 'braking':
+              radar.leadOne.aLeadK = -.6
+            elif event == 'second':
+              radar.leadTwo.present = radar.leadTwo.radar = True
+              radar.leadTwo.dRel = 30.
+            elif event == 'stale':
+              sm.logMonoTime['radarState'] -= 300_000_000
+            elif event == 'vision':
+              radar.leadOne.radar = False
+            elif event == 'closing':
+              radar.leadOne.vRel = -2.
+            elif event == 'near':
+              radar.leadOne.dRel = 47.
+            elif event == 'invalid':
+              radar.leadOne.aLeadK = float('nan')
+          model = -.05 if tick == 30 and event == 'coast' else 0.
+          follow = None if tick == 30 and event == 'legacy' else 1.45
+          candidate = assist.update(sm, model, .6, True, False, lead_gate=True, a_cruise=.6, follow_seconds=follow,
+                                    should_stop=tick == 30 and event == 'stop')
+          if tick == 29:
+            self.assertAlmostEqual(candidate, .15)
+        self.assertEqual(candidate, model)
 
 
 class TestStockCurveSpeed(unittest.TestCase):

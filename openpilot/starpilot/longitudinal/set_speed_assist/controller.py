@@ -116,13 +116,10 @@ REENGAGE_JERK = 0.3  # m/s^3
 FADE_JERK = 0.3  # m/s^3
 MIN_GAP = 0.05  # m/s^2, only to bound the step at a closed gap
 
-# Lead gate (owner, 2026-11-20; replay only, not driven): the same rule as Accel Boost's lead gate
-# (selfdrive/controls/lib/accel_boost.py lead_slowing: a lead within 4 s headway closing faster than
-# 0.5 m/s or braking harder than 0.5 m/s^2), so no lift toward a lead the car is catching or that is
-# slowing. Replay of f9 (a9d3ed8ef1): without it the lift was on in 817 such rows, up to +0.6 over the
-# model, while the TTC gate (LEAD_TTC_BP) saw ~50 s. The authority fades out over LEAD_GATE_FADE_OUT_S
-# and back in over LEAD_GATE_FADE_IN_S (the old Accel Boost did the same, before it was replaced by upstream's). The planner passes its
-# boost_lead_gate (Bosch-A Honda), so other cars keep the ported behavior.
+# Preserve the four-second gate for braking and rapid closing. A gently closing
+# radar lead well outside the CR-V MPC target can retain limited assistance.
+CLOSING_LIFT_MAX = .15  # m/s²
+CLOSING_SPEED_MAX = 1.5  # m/s
 LEAD_GATE_FADE_OUT_S = 0.5
 LEAD_GATE_FADE_IN_S = 2.0
 
@@ -154,6 +151,35 @@ def planned_decel(v_ego: float, plan_v: np.ndarray, lead) -> float:
   return decel
 
 
+def closing_lift_limit(sm, v_ego: float, follow_seconds: float) -> float:
+  """Use the most restrictive of both radar leads. The MPC still limits the final command."""
+  car, radar = sm['carState'], sm['radarState']
+  now = monotonic_ns()
+  if (not 1.25 <= follow_seconds <= 1.75 or v_ego < FULL_SPEED or not (radar.leadOne.present or radar.leadTwo.present) or
+      not sm.all_checks(list(recovery.SOURCES)) or
+      not all(0 < sm.logMonoTime[k] <= now and now - sm.logMonoTime[k] <= recovery.MAX_SOURCE_AGE_NS for k in recovery.SOURCES) or
+      not car.canValid or car.canTimeout or car.gasPressed or car.brakePressed or car.standstill or
+      not sm['carControl'].longActive or not sm['selfdriveState'].enabled or sm['controlsState'].forceDecel or
+      sm['modelV2'].action.shouldStop or any(radar.radarErrors.to_dict().values())):
+    return 0.
+
+  scale = 1.
+  for lead in (radar.leadOne, radar.leadTwo):
+    if not lead.present:
+      continue
+    if (not lead.radar or not all(math.isfinite(x) for x in (lead.vRel, lead.dRel, lead.aLeadK)) or
+        lead.aLeadK < -.2 or lead.vRel <= -CLOSING_SPEED_MAX):
+      return 0.
+    closing = max(0., -lead.vRel)
+    # Match both MPCs' stopping-distance difference (2.5 m/s²) and 6 m standstill gap.
+    # Do not discount the target for an opening lead. Leave another half second
+    # beyond the target, then blend in across the next half second.
+    target = 6. + follow_seconds * v_ego + (v_ego ** 2 - (v_ego - closing) ** 2) / 5.
+    margin = (lead.dRel - target) / v_ego
+    scale = min(scale, (margin - .5) / .5, (CLOSING_SPEED_MAX - closing) / .5)
+  return CLOSING_LIFT_MAX * max(0., scale)
+
+
 class SetSpeedAssistController:
   def __init__(self, params=None, dt: float = DT_MDL):
     self.params = params  # made on the first read when not given: a missing params store reads as off
@@ -174,6 +200,7 @@ class SetSpeedAssistController:
     self.authority = 0.
     self.lift = 0.
     self.lead_scale = 1.
+    self.closing_lift = 0.
     self.clear_seconds = 0.
     self.last_model_ns = 0
     self.inhibit = reason
@@ -238,7 +265,7 @@ class SetSpeedAssistController:
 
   def update(self, sm, a_model: float, a_chill: float, is_e2e: bool, reset_state: bool,
              steer_lat_accel: float = 0., lead_gate: bool = False, *, should_stop: bool = False, launch_bias_cap: float = 0.,
-             speed_gap: float = 0., a_cruise: float = 0.) -> float:
+             speed_gap: float = 0., a_cruise: float = 0., follow_seconds: float | None = None) -> float:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle.
@@ -305,11 +332,11 @@ class SetSpeedAssistController:
       self.inhibit = Inhibit.laneChange
     else:
       self.inhibit = Inhibit.none
-    if lead_gate:
-      if lead_slowing(sm, v_ego):
-        self.lead_scale = max(0., self.lead_scale - self.dt / LEAD_GATE_FADE_OUT_S)
-      else:
-        self.lead_scale = min(1., self.lead_scale + self.dt / LEAD_GATE_FADE_IN_S)
+    closing = lead_gate and lead_slowing(sm, v_ego)
+    if closing:
+      self.lead_scale = max(0., self.lead_scale - self.dt / LEAD_GATE_FADE_OUT_S)
+    elif lead_gate:
+      self.lead_scale = min(1., self.lead_scale + self.dt / LEAD_GATE_FADE_IN_S)
     else:
       self.lead_scale = 1.
     authority = self.gain * self.fade * self.lead_scale if self.inhibit == Inhibit.none else 0.
@@ -322,4 +349,14 @@ class SetSpeedAssistController:
     self.lift = rate_limit(target, self.lift, -fall, op_long_cruise_jerk(v_ego) * self.dt)
     if prompt_lift > 0. and self.inhibit == Inhibit.none:
       self.lift = max(self.lift, prompt_lift * self.plan_fade * self.fade * self.lead_scale)
-    return a_model + self.lift
+    # Keep this allowance separate from the normal lift so it cannot carry
+    # into a braking frame or stack on top of the existing assistance.
+    limit = 0.
+    if ((closing or self.closing_lift > 0.) and follow_seconds is not None and self.inhibit == Inhibit.none and self.plan_fade == 1. and
+        math.isfinite(a_cruise) and 0. <= a_model < min(self.floor, a_cruise)):
+      limit = min(closing_lift_limit(sm, v_ego, follow_seconds), gap, a_cruise - a_model) * min(self.fade, fade)
+    # Blend back to normal as closing speed crosses the gate, but always
+    # honor a falling limit immediately (braking, cut-in, stale radar).
+    step = self.reengage_jerk * self.dt
+    self.closing_lift = min(limit, self.closing_lift + step if closing else max(0., self.closing_lift - step))
+    return a_model + max(self.lift, self.closing_lift)

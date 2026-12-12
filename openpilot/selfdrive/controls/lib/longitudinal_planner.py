@@ -519,6 +519,8 @@ class LongitudinalPlanner:
       is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
       should_stop=(output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or
                    self.force_stop_plan.should_stop or self.force_stop_plan.forcing),
+      follow_seconds=(float(self.mpc.params[0, 4]) if self.crv_follow_distance.enabled and self.allow_throttle and not self.fcw and
+                      not self.force_stop_plan.forcing and curve_offset == 0. and self.mpc.solution_status == 0 else None),
       lead_gate=self.boost_lead_gate, curve_offset=0.0)  # Curve Speed is applied after this, not inside a_model
     if not self.set_speed_assist_active:
       # AccelBoost is the same comma personality boost as PersonalityAccelBoost above; give it StarPilot's per-personality

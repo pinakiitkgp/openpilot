@@ -27,3 +27,4 @@ Contact sunnypilot Support for permission requests.
 - The curve fade uses the stock Curve Speed look-ahead and eases off on sharper bends. The lead time-to-contact fade starts at 15 seconds, with the separate Honda close-lead gate still active.
 - On a clear, steady road with sustained weak acceleration and a large speed deficit, the assist can return to its existing floor faster using Add Extra Boost’s recovery thresholds. It adds no second acceleration command.
 - The curve fade uses the larger of measured and predicted lateral acceleration, retaining full assistance through 1.45 m/s² and tapering to zero at 1.8 m/s². An active stock Curve Speed reduction clears the lift.
+- On the fifth-generation CR-V, a gently closing radar lead can retain up to 0.15 m/s² of lift outside the active MPC distance plus half a second of headway. Both lead slots must permit it. This allowance never stacks with the ordinary lift.

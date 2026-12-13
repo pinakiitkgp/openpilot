@@ -327,17 +327,15 @@ STALLED_STATES = ('default', 'addressed')
 HOST_POLL = 0.5
 
 
-def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mode: str | None = None) -> bool:
+def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mode: str | None = None,
+                  recovery: set[str] | None = None) -> bool:
   """Wait for the Jetson to enumerate us, bouncing a bus that stalled.
 
-  The gadget stays bound throughout. An unbind is an unplug as the far end sees
-  it, and while one boots it takes ~50 s a cycle, so an unbind on a timer can
-  land on a box seconds from enumerating.
-
-  The one case that needs an edge is a host that took the bind as a wake, reset
-  the bus and stopped. The UDC then sits in default or addressed with the CC
-  pin still showing a host, and only another connect moves it: that is what
-  `bounce` is for, and it is spent once.
+  Leave a booting host alone unless it stalls in default or addressed.
+  After a USB handshake, modeld also passes a recovery budget. A power
+  interruption can leave the controller at "not attached" without ever
+  reaching default. Re-present once while the host is absent and once if
+  it returns but never starts enumeration. Neither proves a connection.
 
   On the cable there is nothing to wait for: the connect that made the client
   already reached the phone. The UDC is configured too, but by the phone, and
@@ -347,6 +345,8 @@ def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mo
   if link_kind(mode) == 'cable':
     return True
   deadline = time.monotonic() + timeout
+  detached_since = None
+  last_cc = None
   stalled_since = None
   bounced = False
   reported = False
@@ -360,6 +360,25 @@ def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mo
     if report is not None and not reported:
       reported = True
       report()
+    if recovery is not None and state == 'not attached' and not bounced and bounce is not None:
+      cc = cc_orientation()
+      if cc != last_cc or detached_since is None:
+        last_cc, detached_since = cc, now
+      phase = 'host present' if cc else 'host absent'
+      if cc in (0, 1, 2) and phase not in recovery and now - detached_since >= STALLED_ENUMERATION:
+        # Recheck just before unbinding. A host already enumerating gets the
+        # usual path below, and a configured link is never a recovery target.
+        if udc_state() == state and cc_orientation() == cc:
+          recovery.add(phase)
+          bounced = True
+          try:
+            ok = bounce()
+            log.warning("jetlink: USB reconnect after %.0f s not attached (cc %d), rebind %s",
+                        now - detached_since, cc, 'requested' if ok else 'refused')
+          except Exception:
+            log.exception("jetlink: USB reconnect rebind failed")
+    else:
+      detached_since = None
     if state in STALLED_STATES and port_has_host():
       stalled_since = now if stalled_since is None else stalled_since
       if not bounced and bounce is not None and now - stalled_since > STALLED_ENUMERATION:

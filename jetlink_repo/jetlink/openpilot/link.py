@@ -103,6 +103,9 @@ class Link:
     self.loan = None
     self._lock = threading.Lock()
     self._abandoned = False
+    # None on cold start. Reconnect attempts share this budget until another
+    # USB handshake succeeds, even across 45 s timeouts and client changes.
+    self.usb_recovery: set[str] | None = None
 
   def open(self, deadline: float | None = None):
     """The client, opening one if we have not got one yet, or if the one held
@@ -137,6 +140,8 @@ class Link:
     if self.loan is not None and not self.loan.note_server(hello) and self.loan.closed:
       from jetlink.transport.base import LinkError
       raise LinkError("the owner stopped answering on the loan")
+    if self.loan is not None and not self.loan.cable:
+      self.usb_recovery = set()
 
   def close(self) -> None:
     """Let the link go. The lease stays: jetlinkd should hold the gadget for
@@ -197,7 +202,7 @@ def present_early(link: Link, background) -> None:
     link.log.warning("jetlink: presenting the gadget took over %.0f s, the join will", PRESENT_TIMEOUT)
 
 
-def connect_patiently(link: Link):
+def connect_patiently(link: Link, should_stop=None):
   """Open the link, tolerating a busy gadget or a Jetson that is still booting."""
   deadline = time.monotonic() + CONNECT_TIMEOUT
   last = None
@@ -210,8 +215,13 @@ def connect_patiently(link: Link):
       # over a phone's cable wait_for_host returns at once and a TCP client's
       # rebind is a no-op, so its network interface is never bounced
       if gadget.wait_for_host(max(0.0, deadline - time.monotonic()), bounce=client.rebind,
+                              should_stop=should_stop, recovery=link.usb_recovery,
                               report=lambda: link.log.warning("jetlink: gadget up, waiting for the jetson to enumerate")):
         return client
+      if should_stop is not None and should_stop():
+        raise InterruptedError("stopping the Jetlink join")
+      if link.usb_recovery is not None:
+        link.log.warning("jetlink: USB reconnect still waiting (udc %s, cc %s)", gadget.udc_state(), gadget.cc_orientation())
       # the link stays on `link`, still bound, for the next attempt
       raise TimeoutError(f"no jetson attached within {CONNECT_TIMEOUT:.0f}s")
     if time.monotonic() > deadline:
@@ -352,7 +362,7 @@ def open_link(parts, link: Link, should_stop=None):
 
   # the endpoints may still be held by a provisioning run, and the Jetson may still be
   # booting; both resolve on their own
-  client = connect_patiently(link)
+  client = connect_patiently(link, should_stop)
   try:
     sent = parts.models.hello_pick()
     hello = parts.models.heard(client.hello(timeout=10.0, pick=sent), sent)

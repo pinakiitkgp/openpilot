@@ -76,6 +76,14 @@ model and shows **Big Model Lost**; be ready to take control as behavior changes
 Jetlink reconnects by itself and switches back at the next full disengagement. Set
 Jetlink to **Off** while parked to stop using the remote connection.
 
+After a working USB connection drops, the comma keeps trying to reconnect
+while Small runs. If the USB controller stays at `not attached` for 20 seconds,
+the comma can present its USB device again once while the host is absent and
+once if the host returns but fails to start connecting. A new handshake resets
+these limits. Check the route log for `USB reconnect` if Small stays active.
+A persistent `cc 0` means the port sees no host. Check host power and the
+cable while parked. A USB reset cannot restore power to the Jetson.
+
 In **Active Big**, **Jetlink app's choice** hands model selection to the host.
 An already prepared host engine can reconnect without the online model index
 when the comma has its matching saved identity or the host supplies it in the

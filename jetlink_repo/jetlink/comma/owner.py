@@ -172,6 +172,7 @@ class Owner:
     # parked, and when the pick and the built model last changed
     self.settings = settings
     self.transport = None
+    self._failed_rebind = None
     self.stop = False
     self.dormant = False
     # the link mode the root tuning was applied for, None while stock
@@ -241,6 +242,7 @@ class Owner:
     """Always go through this: a FunctionFS owner that exits without closing
     can wedge the driver until a reboot."""
     transport, self.transport = self.transport, None
+    self._failed_rebind = None
     # the phone's network interface goes with the gadget, and its dial with it
     self.cable.close()
     self.net_ready = False
@@ -279,11 +281,16 @@ class Owner:
     FfsTransport._abort_write. Only a borrower on FunctionFS asks: for iOS
     nothing is ever lent the endpoint files.
     """
-    if self.transport is None:
+    transport = self.transport
+    if transport is None:
       return False
     try:
-      return bool(self.transport.rebind())
+      return bool(transport.rebind())
     except Exception:
+      # rebind can fail after the unbind. Only the owner loop may replace
+      # the transport, and only if it is still the one that failed.
+      if transport.bound_udc is None:
+        self._failed_rebind = transport
       gadget.log.exception("jetlink: could not bounce the gadget for the borrower")
       return False
     finally:
@@ -410,6 +417,9 @@ class Owner:
     process that wakes up to do work on modeld's core is a dropped frame.
     """
     self.wake()
+    if self.transport is not None and self.transport is self._failed_rebind:
+      gadget.log.warning("jetlink: reopening the gadget after a failed rebind")
+      self.close_link()
     if self.transport is not None:
       return self.settle()
     # a failed open waits its backoff here too: a busy ep0 is asked once a

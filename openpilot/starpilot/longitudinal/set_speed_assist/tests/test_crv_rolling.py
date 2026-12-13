@@ -18,7 +18,7 @@ def step(assist, tick, *, speed=4., lead=(18., 2.5), edit=None, plan=None, **ove
   sm, now = make_frame(tick, v_ego=speed, lead=lead, plan_v=plan.tolist())
   if edit:
     edit(sm)
-  args = {'a_model': .25, 'a_mpc': 1.5, 'a_cruise_prev': 1.4, 'a_cruise': 1.4, 'v_target': 18., 'is_e2e': True,
+  args = {'a_model': .25, 'a_mpc': 2.0, 'a_cruise_prev': 1.8, 'a_cruise': 1.8, 'v_target': 30., 'is_e2e': True,
               'reset_state': False, 'should_stop': False, 'lead_gate': True, 'follow_seconds': 1.45}
   with patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns', return_value=now):
     return e2e_candidate(assist, AccelBoost(), sm, **(args | overrides))[0]
@@ -28,8 +28,8 @@ def step(assist, tick, *, speed=4., lead=(18., 2.5), edit=None, plan=None, **ove
 def rolling():
   assist = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True))
   outputs = [step(assist, tick) for tick in range(60)]
-  assert max(np.diff(outputs)) <= .015001
-  assert outputs[-1] == pytest.approx(.9)
+  assert max(np.diff(outputs)) <= .050001
+  assert outputs[-1] == pytest.approx(1.5)
   assert assist.rolling_pace == pytest.approx(.25)
   return assist
 
@@ -63,20 +63,20 @@ def test_increase_clears_on_first_disqualified_frame(rolling, options):
     ordinary = step(reference, 60, **options)
   assert step(rolling, 60, **options) == pytest.approx(ordinary)
   assert rolling.rolling_pace == 0.
-  assert step(rolling, 61) <= .650001
+  assert step(rolling, 61) <= 1.250001
 
 
 def test_repeated_or_discontinuous_model_time_cannot_build_pace(rolling):
   for tick in (59, 58, 88):
-    assert step(rolling, tick) == pytest.approx(.65)
-  assert step(rolling, 89) == pytest.approx(.665)
+    assert step(rolling, tick) == pytest.approx(1.25)
+  assert step(rolling, 89) == pytest.approx(1.265)
 
 
 @pytest.mark.parametrize(('changes', 'expected'), [
-  ({'a_mpc': .71}, .71), ({'a_cruise_prev': .68}, .68), ({'a_cruise': .64}, .64),
-  ({'a_model': 1.3}, 1.3), ({'v_target': 8.}, np.sqrt(.52)), ({'v_target': 5.}, .30),
+  ({'a_mpc': 1.31}, 1.31), ({'a_cruise_prev': 1.28}, 1.28), ({'a_cruise': 1.24}, 1.24),
+  ({'a_model': 1.9}, 1.9), ({'v_target': 8.}, np.sqrt(.52)), ({'v_target': 5.}, .30),
   ({'v_target': 4.}, .25), ({'a_model': -.6}, -.6),
-  ({'lead': (14., 2.), 'follow_seconds': 1.25}, .9), ({'lead': (14., 2.), 'follow_seconds': 1.75}, .65),
+  ({'lead': (14., 2.), 'follow_seconds': 1.25}, 1.5), ({'lead': (14., 2.), 'follow_seconds': 1.75}, 1.25),
 ])
 def test_planner_and_distance_limits(rolling, changes, expected):
   assert step(rolling, 60, **changes) == pytest.approx(expected)
@@ -89,9 +89,9 @@ def test_stock_planner_pulling_away_then_stopping():
        PlannerRun(upstream_planner, cp, True, kind='upstream', init_v=4.) as run:
     args = {'v_ego': 4., 'a_desired': .25, 'plan_v': (4. + np.minimum(.5 * T_IDXS, 2.)).tolist()}
     for tick in range(70):
-      out = run.step(tick, lead=(24., 3.), **args)
+      out = run.step(tick, lead=(35., 5.), **args)
       assert out['output'] <= min(out['args']['a_mpc'], out['args']['a_cruise']) + 1e-6
-    assert out['output'] > .65
+    assert out['output'] > 1.25
     stop = run.step(70, v_ego=4., lead=(10., -4.), a_desired=-1., model_should_stop=True)
     assert stop['output'] <= 0.
     assert run.planner.output_should_stop

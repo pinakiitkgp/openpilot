@@ -105,7 +105,7 @@ class TestController(unittest.TestCase):
     ctl = new_controller()
     sm = build_sm(0.)
     a_model = c.FULL_LAUNCH_ACCEL
-    self.assertAlmostEqual(run(ctl, 1, sm, a_model=a_model) - a_model, c.REENGAGE_JERK * DT)
+    self.assertAlmostEqual(run(ctl, 1, sm, a_model=a_model) - a_model, c.LAUNCH_REENGAGE_JERK * DT)
     self.assertAlmostEqual(run(ctl, SETTLE_FRAMES, sm, a_model=a_model), A_CRUISE)
 
   def test_launch_plan_bias_requires_a_valid_position_horizon(self):

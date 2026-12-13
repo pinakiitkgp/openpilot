@@ -195,7 +195,7 @@ class HookTests:
           out = run.step(tick, lead=(7., 1.), a_desired=.04 * (tick - 10), **args)
           self.assertFalse(run.planner.output_should_stop)
           if tick == 10:
-            self.assertAlmostEqual(out['output'], .10)
+            self.assertAlmostEqual(out['output'], min(.25, out['args']['a_mpc'], out['args']['a_cruise']))
           self.assertGreaterEqual(out['output'] + EPS, previous)
           self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
           previous = out['output']
@@ -226,7 +226,7 @@ class HookTests:
         speed += .05 * accel
         self.assertLessEqual(speed, target + 1e-4)
         outputs.append(output)
-    self.assertAlmostEqual(outputs[0], .10)
+    self.assertAlmostEqual(outputs[0], .25)
     self.assertLess(max(np.abs(np.diff(outputs))), .09)
     self.assertGreater(max(outputs), .8)
     self.assertLess(outputs[-1], .05)
@@ -417,7 +417,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
 
   @over_cars('crv')
   def test_comfort_ceiling_limits_assist_and_preserves_the_model_request(self, cp):
-    cases = ((0., 0.45), (5., 0.45 + (5. * CV.MPH_TO_MS) * 0.05),
+    cases = ((0., 1.05), (5., 1.05 + (5. * CV.MPH_TO_MS) * 0.05),
              (43., 2. * CV.MPH_TO_MS * 0.30), (44., CV.MPH_TO_MS * 0.30), (45., 0.))
     for mph, expected in cases:
       with self.subTest(mph=mph), self.new(cp, True, init_v=mph * CV.MPH_TO_MS) as run:
@@ -468,7 +468,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
         self.assertEqual(held['output'], 0.)
       launch = run.step(10, **args)
       self.assertFalse(run.planner.output_should_stop)
-      self.assertAlmostEqual(launch['output'], 0.10)
+      self.assertAlmostEqual(launch['output'], 0.25)
       held_again = run.step(11, **args, model_should_stop=True)
       self.assertEqual(held_again['output'], 0.)
       self.assertTrue(run.planner.output_should_stop)
@@ -572,7 +572,7 @@ class TestLaunchInputs(unittest.TestCase):
         elif event == 'weak':
           lead.modelProb = .6
         elif event == 'close':
-          lead.dRel = 4.
+          lead.dRel = 3.2
         elif event == 'offset':
           lead.yRel = 2.
         elif event == 'braking':
@@ -584,17 +584,60 @@ class TestLaunchInputs(unittest.TestCase):
         self.assertEqual(self.launch(sm, **limits), 0.)
         self.assertEqual(self.assist.lift, 0.)
 
+  def test_adjacent_lead_two_and_departing_radar_lead_allow_launch(self):
+    # Out-of-lane stopped leadTwo does not veto a valid in-lane leadOne departure, whereas an in-path leadTwo does.
+    sm, self.clock.return_value = make_frame(0, v_ego=0., plan_v=T_IDXS.tolist(), lead=(4.0, 0.8))
+    radar = sm['radarState']
+    radar.leadOne.modelProb = .72
+    radar.leadTwo.present = True
+    radar.leadTwo.dRel = 5.0
+    radar.leadTwo.yRel = 2.5
+    self.assertAlmostEqual(self.launch(sm), .25)
+    radar.leadTwo.yRel = .5
+    self.assertEqual(self.launch(sm), 0.)
+
+  def test_green_light_launch_reaches_full_city_pace_within_one_second(self):
+    # First at a green light across all personalities: crisp prompt launch, reaches >= 1.0 m/s^2 in Standard within 1 s,
+    # and still yields zero lift whenever a stop or decel is requested.
+    for personality, min_target in ((log.LongitudinalPersonality.relaxed, .85), (STANDARD, 1.0), (AGGRESSIVE, 1.15)):
+      with self.subTest(personality=personality):
+        assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+        hook = functools.partial(REAL_HOOK['upstream'], assist, None, a_cruise_prev=1.5, a_cruise=1.5,
+                                 v_target=18., is_e2e=True, reset_state=False, should_stop=False, lead_gate=True)
+        out = 0.
+        for tick in range(20):
+          sm, self.clock.return_value = make_frame(tick, v_ego=min(4., tick * .2), personality=personality,
+                                                   a_desired=.05, plan_v=(min(4., tick * .2) + .5 * T_IDXS).tolist())
+          out = hook(sm, a_model=.05, a_mpc=2.0)[0]
+          if tick == 0:
+            self.assertAlmostEqual(out, .25)
+        self.assertGreaterEqual(out, min_target)
+        sm_stop, self.clock.return_value = make_frame(20, v_ego=0., personality=personality, a_desired=-.2, model_should_stop=True)
+        self.assertEqual(hook(sm_stop, a_model=-.2, a_mpc=2.0, should_stop=True)[0], -.2)
+
+  def test_low_speed_lead_scale_recovers_quickly_when_lead_pulls_away(self):
+    assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+    for tick in range(12):
+      sm, self.clock.return_value = make_frame(tick, v_ego=2., lead=(6., -2.))
+      assist.update(sm, 0., 1.2, True, False, lead_gate=True, a_cruise=1.2, follow_seconds=1.45)
+    self.assertEqual(assist.lead_scale, 0.)
+    for tick in range(12, 22):
+      sm, self.clock.return_value = make_frame(tick, v_ego=2., lead=(8., 1.2))
+      sm['radarState'].leadOne.vLead = 3.2
+      assist.update(sm, .12, 1.2, True, False, lead_gate=True, a_cruise=1.2, follow_seconds=1.45)
+    self.assertAlmostEqual(assist.lead_scale, 10 * .05 / .75, places=6)
+
   def test_model_handover_at_standstill(self):
     # Route b3, frames 3544-3547. The initial speed jumped as the large model dropped out.
     sm, self.clock.return_value = make_frame(0, v_ego=0., plan_v=T_IDXS.tolist(), lead=(5., .8))
-    self.assertAlmostEqual(self.launch(sm), .10)
+    self.assertAlmostEqual(self.launch(sm), .25)
     for speed in (8.8, 8.49, 8.38, 7.82):
       sm['modelV2'].velocity.x = [speed] * len(T_IDXS)
       # Even without the recorded stop flag, an inconsistent prediction adds nothing.
       self.assertEqual(self.launch(sm), 0.)
       self.assertEqual(self.launch(sm, a_model=.2), .2)
     sm['modelV2'].velocity.x = T_IDXS.tolist()
-    self.assertAlmostEqual(self.launch(sm), .10)
+    self.assertAlmostEqual(self.launch(sm), .25)
 
   def test_no_departure_on_distant_motion_alone(self):
     sm, self.clock.return_value = make_frame(0, v_ego=0.)

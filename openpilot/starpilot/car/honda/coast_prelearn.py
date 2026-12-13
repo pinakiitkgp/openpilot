@@ -174,7 +174,11 @@ def run(params, log_root, dry_run=False, fingerprint=None, done_path=DONE_PATH, 
     try:
       from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
       from opendbc.car.structs import car
-      with car.CarParams.from_bytes(params.get("CarParamsPersistent")) as cp:
+      from openpilot.starpilot.schema_cache import get_cache
+      cp_bytes = get_cache(params, "CarParamsPersistent")  # card.py stores it in a schema-cache envelope
+      if cp_bytes is None:
+        return bail("no CarParamsPersistent")
+      with car.CarParams.from_bytes(cp_bytes) as cp:
         if not bosch_a_harness(cp):
           return bail("not a Bosch-A harness car")
         car_fp = cp.carFingerprint

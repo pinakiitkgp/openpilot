@@ -13,7 +13,11 @@ class FakeParams:
     self.bools = {"IsOffroad": offroad, "HondaBoschCoast": toggle}
     self.puts = []
     if cp_bytes == "auto":
-      cp_bytes = car.CarParams.new_message(carFingerprint=fp, brand="honda").to_bytes()
+      # the real store format: card.py writes CarParamsPersistent through schema_cache.put_cache
+      from openpilot.starpilot.schema_cache import put_cache
+      sink = type("Sink", (), {"put": lambda self, k, v, block=False: setattr(self, "v", v)})()
+      put_cache(sink, "CarParamsPersistent", car.CarParams.new_message(carFingerprint=fp, brand="honda"))
+      cp_bytes = sink.v
     self.cp_bytes = cp_bytes
 
   def get_bool(self, key):

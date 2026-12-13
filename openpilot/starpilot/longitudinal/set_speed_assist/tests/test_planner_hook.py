@@ -621,11 +621,29 @@ class TestLaunchInputs(unittest.TestCase):
       sm, self.clock.return_value = make_frame(tick, v_ego=2., lead=(6., -2.))
       assist.update(sm, 0., 1.2, True, False, lead_gate=True, a_cruise=1.2, follow_seconds=1.45)
     self.assertEqual(assist.lead_scale, 0.)
-    for tick in range(12, 22):
+    for tick in range(12, 18):
       sm, self.clock.return_value = make_frame(tick, v_ego=2., lead=(8., 1.2))
       sm['radarState'].leadOne.vLead = 3.2
       assist.update(sm, .12, 1.2, True, False, lead_gate=True, a_cruise=1.2, follow_seconds=1.45)
-    self.assertAlmostEqual(assist.lead_scale, 10 * .05 / .75, places=6)
+    self.assertAlmostEqual(assist.lead_scale, 6 * .05 / .5, places=6)
+
+  def test_freeway_fast_recovery_on_cleared_or_radar_opening_lead_only(self):
+    # At freeway speed (25 m/s): cleared lead or fresh radar-verified opening lead recovers in 0.5 s;
+    # vision-only or stale radar stays on the slower 2.0 s recovery.
+    for mode, expected_scale in (('cleared', .6), ('radar_opening', .6), ('vision_opening', .15), ('stale_cleared', .15)):
+      with self.subTest(mode=mode):
+        assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+        for tick in range(12):
+          sm, self.clock.return_value = make_frame(tick, v_ego=25., lead=(40., -2.))
+          assist.update(sm, 0., .8, True, False, lead_gate=True, a_cruise=.8, follow_seconds=1.45)
+        self.assertEqual(assist.lead_scale, 0.)
+        for tick in range(12, 18):
+          lead = None if 'cleared' in mode else (30., 1.2)
+          sm, self.clock.return_value = make_frame(tick, v_ego=25., lead=lead, radar=(mode != 'vision_opening'))
+          if mode == 'stale_cleared':
+            sm.logMonoTime['radarState'] -= 300_000_000
+          assist.update(sm, 0., .8, True, False, lead_gate=True, a_cruise=.8, follow_seconds=1.45)
+        self.assertAlmostEqual(assist.lead_scale, expected_scale, places=6)
 
   def test_model_handover_at_standstill(self):
     # Route b3, frames 3544-3547. The initial speed jumped as the large model dropped out.
@@ -678,7 +696,7 @@ class TestRadarLift(unittest.TestCase):
             radar.leadTwo.present = radar.leadTwo.radar = True
             radar.leadTwo.dRel, radar.leadTwo.aLeadK = 50., -1.
           candidate = assist.update(sm, 0., .6, True, False, lead_gate=True, a_cruise=.6, follow_seconds=1.45)
-        expected_gate, expected_request = {'clear': (2/3, .225), 'second_braking': (0., 0.)}.get(situation, (.25, .15))
+        expected_gate, expected_request = {'clear': (1., .375), 'second_braking': (0., 0.)}.get(situation, (.25, .15))
         self.assertAlmostEqual(assist.lead_scale, expected_gate)
         self.assertAlmostEqual(candidate, expected_request)
 
@@ -821,14 +839,14 @@ class TestRecovery(unittest.TestCase):
           candidate = assist.update(sm, 0., 1., True, False, speed_gap=gap, a_cruise=1.,
                                     should_stop=tick == 17 and event == 'stop')
           if tick == 16:
-            self.assertAlmostEqual(candidate, .285)
+            self.assertAlmostEqual(candidate, .54)
           if tick == 17:
             self.assertEqual(assist.clear_seconds, 0.)
             if event in ('stop', 'slowdown'):
               self.assertEqual(candidate, 0.)
             prior = candidate
           if tick == 18:
-            self.assertLessEqual(candidate - prior, .015 + EPS)
+            self.assertLessEqual(candidate - prior, .030 + EPS)
 
 
 if __name__ == "__main__":

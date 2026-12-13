@@ -69,7 +69,7 @@ def test_increase_clears_on_first_disqualified_frame(rolling, options):
 def test_repeated_or_discontinuous_model_time_cannot_build_pace(rolling):
   for tick in (59, 58, 88):
     assert step(rolling, tick) == pytest.approx(1.25)
-  assert step(rolling, 89) == pytest.approx(1.265)
+  assert step(rolling, 89) == pytest.approx(1.28)
 
 
 @pytest.mark.parametrize(('changes', 'expected'), [

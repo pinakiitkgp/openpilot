@@ -117,8 +117,8 @@ LIFT_FALL = 2.4  # m/s^3
 # jerk budget: clear-road recovery can raise REENGAGE_JERK to 0.6. The fade, a comfort gate (curve
 # speed is SCC's, through the floor), moves at most FADE_JERK / gap either way. Letting go for the
 # model (the gain, a lane change) is still at once. docs/zoompilot/e2e-set-speed.md, "Authority".
-REENGAGE_JERK = 0.3  # m/s^3
-FADE_JERK = 0.3  # m/s^3
+REENGAGE_JERK = 0.6  # m/s^3
+FADE_JERK = 0.5  # m/s^3
 MIN_GAP = 0.05  # m/s^2, only to bound the step at a closed gap
 
 # Preserve the four-second gate for braking and rapid closing. A radar lead
@@ -127,12 +127,12 @@ RADAR_LIFT_MAX = .30  # m/s²
 CLOSING_SPEED_MAX = 1.5  # m/s
 OPENING_SPEED_MIN = .5  # m/s
 OPENING_SPEED_FULL = 1.0  # m/s
-RADAR_RECOVERY_JERK = .45  # m/s³
+RADAR_RECOVERY_JERK = .75  # m/s³
 RADAR_HEADWAY_MARGIN = .25  # s beyond the active MPC target
 RADAR_HEADWAY_RAMP = .50  # s of additional headway to reach full lift
 LEAD_GATE_FADE_OUT_S = 0.5
 LEAD_GATE_FADE_IN_S = 2.0
-RADAR_LEAD_FADE_IN_S = 0.75
+RADAR_LEAD_FADE_IN_S = 0.5
 
 T_IDXS = np.asarray(ModelConstants.T_IDXS)
 CURVE_LOOKAHEAD_MASK = T_IDXS < CURVE_LOOKAHEAD_TIME
@@ -333,7 +333,7 @@ class SetSpeedAssistController:
 
     scale = min(1., (speed_gap - recovery.FAST_RECOVERY_MIN_GAP) /
                 (recovery.FAST_RECOVERY_FULL_GAP - recovery.FAST_RECOVERY_MIN_GAP))
-    fast_jerk = recovery.BOOST_RATE + recovery.FAST_RECOVERY_EXTRA_RATE
+    fast_jerk = max(recovery.BOOST_RATE + recovery.FAST_RECOVERY_EXTRA_RATE, self.reengage_jerk + .3)
     return self.reengage_jerk + scale * (fast_jerk - self.reengage_jerk)
 
   def _update_params(self) -> None:
@@ -463,12 +463,17 @@ class SetSpeedAssistController:
         # as both radar slots permit it. The MPC, cruise, and curve limits still apply.
         opening_limit = min(radar_lift_limit(sm, v_ego, follow_seconds, opening=True), available) * curve_scale
     if (recovering and not fast_lead_recovery and self.inhibit == Inhibit.none and self.plan_fade == 1. and
-        radar_state.leadOne.present and pulling_away(radar_state.leadOne, v_ego) and
-        math.isfinite(radar_state.leadOne.aLeadK) and radar_state.leadOne.aLeadK >= -.2 and
-        (not radar_state.leadTwo.present or abs(radar_state.leadTwo.yRel) > 1.75 or
-         (math.isfinite(radar_state.leadTwo.aLeadK) and radar_state.leadTwo.aLeadK >= -.2 and
-          pulling_away(radar_state.leadTwo, v_ego)))):
-      fast_lead_recovery = True
+        fresh_inputs(sm) and not any(radar_state.radarErrors.to_dict().values())):
+      lead1, lead2 = radar_state.leadOne, radar_state.leadTwo
+      lead_cleared = not lead1.present and not lead2.present
+      lead1_opening = (lead1.present and lead1.radar and
+                       math.isfinite(lead1.vLead) and math.isfinite(lead1.aLeadK) and
+                       lead1.aLeadK >= -.2 and pulling_away(lead1, v_ego))
+      lead2_ok = (not lead2.present or (math.isfinite(lead2.yRel) and abs(lead2.yRel) > 1.75) or
+                  (lead2.radar and math.isfinite(lead2.vLead) and math.isfinite(lead2.aLeadK) and
+                   lead2.aLeadK >= -.2 and pulling_away(lead2, v_ego)))
+      if lead_cleared or (lead1_opening and lead2_ok):
+        fast_lead_recovery = True
 
     if closing:
       self.lead_scale = max(0., self.lead_scale - self.dt / LEAD_GATE_FADE_OUT_S)

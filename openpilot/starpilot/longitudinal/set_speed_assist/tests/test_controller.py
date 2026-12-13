@@ -194,11 +194,13 @@ class TestController(unittest.TestCase):
     for lead, plan_fade in (
       ((60., 0.), 1.),     # steady lead
       ((60., -0.9), 1.),   # barely closing
-      ((30., -3.), 0.),    # closing hard, 10 s to contact
-      ((37.5, -3.), 0.75),  # closing hard, 12.5 s to contact
-      ((60., -3.), 1.),   # 20 s to contact
+      ((15., -3.), 0.),    # closing hard, 5 s to contact
+      ((18., -3.), 0.25),  # closing hard, 6 s to contact
+      ((21., -3.), 0.875), # closing hard, 7 s to contact
+      ((24., -3.), 1.),    # 8 s to contact
+      ((60., -3.), 1.),    # 20 s to contact
       ((150., -3.), 1.),   # 50 s to contact
-      ((20., -2.), 0.5),   # closing gently, 10 s to contact
+      ((8., -1.6), 0.5),   # closing gently, 5 s to contact
       ((60., 2.), 1.),     # pulling away
     ):
       with self.subTest(lead=lead):
@@ -238,7 +240,7 @@ class TestController(unittest.TestCase):
   def test_closing_lead_fade_is_smooth(self):
     ctl = new_controller()
     fades = []
-    for d in np.linspace(60., 20., 101):  # closing at 3 m/s from 20 s to 7 s out
+    for d in np.linspace(30., 12., 101):  # closing at 3 m/s from 10 s to 4 s out
       run(ctl, 1, build_sm(V_EGO, lead=(d, -3.)))
       fades.append(ctl.plan_fade)
     self.assertEqual((fades[0], fades[-1]), (1., 0.))

@@ -7,7 +7,7 @@ PLAN_GATE = [-0.5, 1.0]  # m/s the plan runs ahead of holding the current speed:
 
 # lead_slowing() and LEAD_GATE_* are kept for Set Speed Assist only (set_speed_assist/controller.py); AccelBoost does not use them.
 # Lead gate (owner, 2026-11-12; replay only, not driven): no lift toward a lead that is closing or braking.
-LEAD_GATE_HEADWAY_S = 2.5  # only leads within this time gap at v_ego (avoid cutting lift 80-125 m early)
+LEAD_GATE_HEADWAY_S = 3.0  # only leads within this time gap at v_ego (cut early slowdown while preserving radar_lift_limit)
 LEAD_GATE_CLOSING_V = -0.5  # m/s, vRel below this is closing
 LEAD_GATE_BRAKING_A = -0.5  # m/s^2, aLeadK below this is braking
 

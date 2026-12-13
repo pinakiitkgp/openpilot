@@ -120,6 +120,10 @@ LEAD_TEAL = rl.Color(70, 220, 160, 255)
 LEAD_RED = rl.Color(255, 64, 56, 255)
 STOPPING, SLOWING = 'stopping', 'slowing'  # lead badge cues, set by the CEM gauge
 CUE_COLORS = {STOPPING: LEAD_RED, SLOWING: LEAD_YELLOW}
+CUE_FADE = .25                 # s: a cue fades in, out and cross-fades over this long
+CUE_PULSE = {SLOWING: (1.2, .45), STOPPING: (2., .25)}  # (Hz, glow alpha at the trough as a share of the peak)
+CUE_LAMP_ALPHA = 150           # peak alpha of the red glow over each tail lamp while stopping
+_cue_state = {'levels': {SLOWING: 0., STOPPING: 0.}, 'last': None}
 CAR_BODY = rl.Color(214, 220, 232, 255)
 CAR_SHADE = rl.Color(150, 158, 175, 255)
 CAR_GLASS = rl.Color(28, 32, 44, 255)
@@ -374,10 +378,9 @@ def _blur(a, sigma):
   return a
 
 
-def cue_silhouette(alpha, width):
-  """White RGBA array (uint8, padded all round) holding the car's silhouette outline: a solid stroke hugging the alpha
-  edge plus a soft glow fading outward. Drawn tinted behind the sprite, it traces the car, not a box. Returns
-  (array, pad): `pad` px of margin on every side."""
+def cue_silhouette_parts(alpha, width):
+  """(stroke, glow, pad): the outline's two float layers (0..1, padded all round by `pad` px) so the glow can pulse
+  while the stroke stays solid. The stroke hugs the car's alpha edge; the glow fades outward from it."""
   import numpy as np
   stroke = max(2., width * CUE_STROKE)
   reach = max(6., width * CUE_GLOW)
@@ -394,37 +397,61 @@ def cue_silhouette(alpha, width):
         np.maximum(solid, np.roll(np.roll(mask, dy, 0), dx, 1), out=solid)
   edge = np.clip(_blur(solid, .7) * 1.15, 0., 1.)
   glow = CUE_GLOW_PEAK * np.clip(_blur(solid, reach / 2.4) * 2., 0., 1.)
-  a = np.maximum(edge, glow)
+  return edge, glow, pad
+
+
+def _white(a):
+  import numpy as np
   out = np.empty(a.shape + (4,), np.uint8)
   out[..., :3] = 255
   out[..., 3] = np.clip(a * 255 + .5, 0, 255).astype(np.uint8)
-  return out, pad
+  return out
+
+
+def cue_silhouette(alpha, width):
+  """White RGBA array (uint8, padded all round) holding the car's silhouette outline: a solid stroke hugging the alpha
+  edge plus a soft glow fading outward. Drawn tinted behind the sprite, it traces the car, not a box. Returns
+  (array, pad): `pad` px of margin on every side."""
+  import numpy as np
+  edge, glow, pad = cue_silhouette_parts(alpha, width)
+  return _white(np.maximum(edge, glow)), pad
+
+
+def _upload(arr):
+  import numpy as np
+  image = rl.gen_image_color(arr.shape[1], arr.shape[0], rl.BLANK)
+  try:
+    texture = rl.load_texture_from_image(image)
+  finally:
+    rl.unload_image(image)
+  if texture.id == 0:
+    return None
+  rl.update_texture(texture, np.ascontiguousarray(arr))
+  rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+  return texture
 
 
 def _load_silhouette(path, width):
-  """(texture, pad) for the cue outline of the sprite at `width` px, or None when it cannot be built."""
+  """(glow texture, pad, stroke texture) for the cue outline of the sprite at `width` px, or None when it cannot be built."""
   from PIL import Image
   if not path.is_file():
     return None
   import numpy as np
   im = Image.open(path).convert('RGBA')
   im = im.resize((width, max(1, round(im.height * width / im.width))), Image.BILINEAR)
-  arr, pad = cue_silhouette(np.asarray(im)[..., 3], width * SPRITE_CAR_WIDTH)
-  image = rl.gen_image_color(arr.shape[1], arr.shape[0], rl.BLANK)
-  try:
-    texture = rl.load_texture_from_image(image)
-  finally:
-    rl.unload_image(image)
-  if texture.id != 0:
-    rl.update_texture(texture, np.ascontiguousarray(arr))
-  if texture.id == 0:
+  edge, glow, pad = cue_silhouette_parts(np.asarray(im)[..., 3], width * SPRITE_CAR_WIDTH)
+  glow_tex = _upload(_white(glow))
+  if glow_tex is None:
     return None
-  rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-  return texture, pad
+  stroke_tex = _upload(_white(edge))
+  if stroke_tex is None:
+    rl.unload_texture(glow_tex)
+    return None
+  return glow_tex, pad, stroke_tex
 
 
 def lead_silhouette(fonts, name, width):
-  """Cached silhouette texture and padding for the lead sprite, or None (no outline) if it cannot be built."""
+  """Cached (glow texture, pad, stroke texture) for the lead sprite, or None (no outline) if it cannot be built."""
   try:
     cache = _sprites.setdefault(fonts, {})
     key = ('cue', name, int(width))
@@ -432,8 +459,8 @@ def lead_silhouette(fonts, name, width):
       if len(cache) >= SPRITE_CACHE * 2:
         old = cache.pop(next(iter(cache)))
         if old is not None:
-          tex = old[0] if isinstance(old, tuple) else old
-          rl.unload_texture(tex)
+          for tex in ((old[0], old[2]) if isinstance(old, tuple) else (old,)):
+            rl.unload_texture(tex)
       cache[key] = None  # a failed build is not retried every frame
       if key[2] > 0:
         cache[key] = _load_silhouette(LEAD_SPRITE_DIR / name, key[2])
@@ -709,8 +736,9 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   x0, y0 = round(cx - sprite.width / 2), round(ground - sprite.height * SPRITE_GROUND)
   source = rl.Rectangle(0, 0, sprite.width, sprite.height)
   dest = rl.Rectangle(x0, y0, sprite.width, sprite.height)
-  _cue_outline(fonts, sprite_w, x0, y0, cue)
+  layers = _cue_outline(fonts, sprite_w, x0, y0, cue, now)
   rl.draw_texture_pro(sprite, source, dest, rl.Vector2(0, 0), 0., SPRITE_TINT)
+  _cue_lamps(layers, x0, y0, sprite.width, sprite.height, car_w)
   if lamps:
     lit = lead_sprite(fonts, LEAD_SPRITE_BRAKE, sprite_w)
     if lit is not None:
@@ -719,15 +747,51 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
       _glow(x0 + sprite.width * fx, y0 + sprite.height * fy, car_w * .2, _fade(LEAD_RED, 120 * pulse), _fade(LEAD_RED, 0))
 
 
-def _cue_outline(fonts, sprite_w, x0, y0, cue):
+def cue_pulse(cue, now):
+  """Glow brightness of a cue at `now` (monotonic seconds): a sine easing between its trough and 1."""
+  hz, low = CUE_PULSE[cue]
+  return low + (1. - low) * (.5 + .5 * math.sin(now * hz * 2 * math.pi))
+
+
+def cue_layers(cue, now):
+  """[(cue, fade level 0..1, pulse 0..1)] to draw this frame. Each cue's level eases toward 1 while it is the active
+  cue and toward 0 otherwise, over CUE_FADE, so a cue fades in and out and cross-fades into the other one. Empty (and
+  no work beyond a dict update) while nothing is showing."""
+  st = _cue_state
+  last, st['last'] = st['last'], now
+  dt = 0. if last is None or now < last else now - last
+  levels = st['levels']
+  for name in levels:
+    if dt > 1.:  # not drawn for a while: snap rather than animate stale state
+      levels[name] = 1. if name == cue else 0.
+    else:
+      levels[name] = min(1., levels[name] + dt / CUE_FADE) if name == cue else max(0., levels[name] - dt / CUE_FADE)
+  return [(name, lvl, cue_pulse(name, now)) for name, lvl in levels.items() if lvl > 0.]
+
+
+def _cue_outline(fonts, sprite_w, x0, y0, cue, now=None):
   """Silhouette outline of the lead car itself, drawn behind it: red while the planner is stopping, yellow while it is
-  slowing, none otherwise. It follows the sprite's alpha edge (cached texture), so no per-frame image work."""
-  color = CUE_COLORS.get(cue)
-  if color is None:
-    return
+  slowing, none otherwise. The solid stroke stays put; the glow breathes (slowing ~1.2 Hz, stopping ~2 Hz), and a cue
+  fades in, out and cross-fades over CUE_FADE. Only cached textures are tinted, no per-frame image work.
+  Returns the active layers, [(cue, level, pulse)], for the tail-lamp emphasis."""
+  layers = cue_layers(cue, time.monotonic() if now is None else now)
+  if not layers:
+    return layers
   built = lead_silhouette(fonts, LEAD_SPRITE, sprite_w)
   if built is None:
-    return
-  tex, pad = built
-  rl.draw_texture_pro(tex, rl.Rectangle(0, 0, tex.width, tex.height), rl.Rectangle(x0 - pad, y0 - pad, tex.width, tex.height),
-                      rl.Vector2(0, 0), 0., _fade(color, 235))
+    return []
+  glow, pad, stroke = built
+  src, dest = rl.Rectangle(0, 0, glow.width, glow.height), rl.Rectangle(x0 - pad, y0 - pad, glow.width, glow.height)
+  for name, level, pulse in layers:
+    rl.draw_texture_pro(glow, src, dest, rl.Vector2(0, 0), 0., _fade(CUE_COLORS[name], 235 * level * pulse))
+  for name, level, _ in layers:
+    rl.draw_texture_pro(stroke, src, dest, rl.Vector2(0, 0), 0., _fade(CUE_COLORS[name], 235 * level))
+  return layers
+
+
+def _cue_lamps(layers, x0, y0, sprite_w, sprite_h, car_w):
+  """While stopping, a soft red glow over each tail lamp, pulsing with the outline."""
+  for name, level, pulse in layers:
+    if name == STOPPING:
+      for fx, fy in SPRITE_LAMPS:
+        _glow(x0 + sprite_w * fx, y0 + sprite_h * fy, car_w * .22, _fade(LEAD_RED, CUE_LAMP_ALPHA * level * pulse), _fade(LEAD_RED, 0))

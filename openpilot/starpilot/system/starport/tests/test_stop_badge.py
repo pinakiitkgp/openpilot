@@ -52,30 +52,126 @@ def test_silhouette_is_white_so_the_cue_colour_tints_it():
   assert (arr[..., :3] == 255).all()
 
 
-def _drawn(monkeypatch, cue):
+@pytest.fixture(autouse=True)
+def _fresh_cue_state():
+  theme._cue_state.update(levels={theme.SLOWING: 0., theme.STOPPING: 0.}, last=None)
+
+
+TEX = SimpleNamespace(width=100, height=80)
+
+
+def _drawn(monkeypatch, cue, now=1.0, steps=(), size=(100, 80)):
+  """Draw calls [(texture, dest, color)] of the last of `steps` + [now] frames."""
   calls = []
-  tex = SimpleNamespace(width=100, height=80)
-  monkeypatch.setattr(theme, 'lead_silhouette', lambda fonts, name, w: (tex, 7))
-  monkeypatch.setattr(theme.rl, 'draw_texture_pro', lambda t, src, dest, origin, rot, color: calls.append((dest, color)))
-  theme._cue_outline(Fonts(), 100, 50., 40., cue)
+  glow, stroke = SimpleNamespace(width=size[0], height=size[1], tag='glow'), SimpleNamespace(width=size[0], height=size[1], tag='stroke')
+  monkeypatch.setattr(theme, 'lead_silhouette', lambda fonts, name, w: (glow, 7, stroke))
+  monkeypatch.setattr(theme.rl, 'draw_texture_pro', lambda t, src, dest, origin, rot, color: calls.append((t.tag, dest, color)))
+  for t in (*steps, now):
+    calls.clear()
+    theme._cue_outline(Fonts(), 100, 50., 40., cue, t)
   return calls
+
+
+def _settled(monkeypatch, cue, now):
+  """Frames of `cue` from t=0 to `now` in 50 ms steps (fade finished), returning the last frame's draw calls."""
+  return _drawn(monkeypatch, cue, now, steps=[i * .05 for i in range(int(now / .05))])
 
 
 def test_outline_colour_follows_the_cue(monkeypatch):
   for cue, colour in ((theme.STOPPING, theme.LEAD_RED), (theme.SLOWING, theme.LEAD_YELLOW)):
-    (dest, color), = _drawn(monkeypatch, cue)
-    assert (color.r, color.g, color.b) == (colour.r, colour.g, colour.b)
-    assert (dest.x, dest.y) == (50. - 7, 40. - 7)  # padded texture is centred on the sprite
+    theme._cue_state.update(levels={theme.SLOWING: 0., theme.STOPPING: 0.}, last=None)
+    calls = _settled(monkeypatch, cue, 1.0)
+    assert [c[0] for c in calls] == ['glow', 'stroke']
+    for _, dest, color in calls:
+      assert (color.r, color.g, color.b) == (colour.r, colour.g, colour.b)
+      assert (dest.x, dest.y) == (50. - 7, 40. - 7)  # padded texture is centred on the sprite
 
 
 def test_no_outline_without_a_cue(monkeypatch):
   assert _drawn(monkeypatch, None) == []
+  assert theme.cue_layers(None, 5.) == []
 
 
 def test_no_outline_when_the_silhouette_cannot_be_built(monkeypatch):
   monkeypatch.setattr(theme, 'lead_silhouette', lambda *a: None)
-  theme._cue_outline(Fonts(), 100, 0., 0., theme.STOPPING)  # must not raise or draw
-  assert not hasattr(theme, '_stop_row')
+  monkeypatch.setattr(theme.rl, 'draw_texture_pro', lambda *a: pytest.fail('drew'))
+  for t in (0., .1, .5):
+    assert theme._cue_outline(Fonts(), 100, 0., 0., theme.STOPPING, t) == []
+
+
+@pytest.mark.parametrize('cue', [theme.SLOWING, theme.STOPPING])
+def test_pulse_stays_within_its_bounds_and_hits_both_ends(cue):
+  hz, low = theme.CUE_PULSE[cue]
+  vals = [theme.cue_pulse(cue, i / 997. * 5.) for i in range(997)]
+  assert min(vals) >= low - 1e-9 and max(vals) <= 1. + 1e-9
+  assert min(vals) < low + .01 and max(vals) > .99
+  assert theme.cue_pulse(cue, .25 / hz) == pytest.approx(1.)      # sine crest
+  assert theme.cue_pulse(cue, .75 / hz) == pytest.approx(low)     # sine trough
+
+
+def test_pulse_frequency_and_stopping_is_stronger():
+  assert theme.CUE_PULSE[theme.SLOWING][0] == pytest.approx(1.2)
+  assert theme.CUE_PULSE[theme.STOPPING][0] == pytest.approx(2.)
+  assert theme.CUE_PULSE[theme.SLOWING][1] == pytest.approx(.45)
+  assert theme.CUE_PULSE[theme.STOPPING][1] < theme.CUE_PULSE[theme.SLOWING][1]
+  for cue in theme.CUE_PULSE:  # periodic at exactly 1/hz
+    hz = theme.CUE_PULSE[cue][0]
+    assert theme.cue_pulse(cue, .13) == pytest.approx(theme.cue_pulse(cue, .13 + 1. / hz))
+
+
+def test_glow_pulses_but_stroke_stays_solid(monkeypatch):
+  hz, low = theme.CUE_PULSE[theme.SLOWING]
+  base = 5. / hz  # a whole number of periods in, fade long finished
+  crest = _drawn(monkeypatch, theme.SLOWING, base + .25 / hz, steps=[base - 1. + i * .05 for i in range(21)])
+  theme._cue_state.update(last=None)
+  trough = _drawn(monkeypatch, theme.SLOWING, base + .75 / hz, steps=[base - 1. + i * .05 for i in range(21)])
+  glow = lambda calls: next(c[2].a for c in calls if c[0] == 'glow')
+  stroke = lambda calls: next(c[2].a for c in calls if c[0] == 'stroke')
+  assert glow(crest) == 235 and glow(trough) == int(235 * low)
+  assert stroke(crest) == stroke(trough) == 235
+
+
+def test_cue_fades_in_over_250ms_then_holds(monkeypatch):
+  theme.cue_layers(None, 0.)
+  levels = [theme.cue_layers(theme.SLOWING, t)[0][1] if theme.cue_layers(theme.SLOWING, t) else 0. for t in (0.0, .125, .25, .3)]
+  # (each list item called cue_layers twice at the same t, which is a zero-dt update)
+  assert levels[0] == 0. and levels[1] == pytest.approx(.5) and levels[2] == 1. and levels[3] == 1.
+
+
+def test_cue_fades_out_over_250ms_and_then_does_no_work():
+  for t in (0., .1, .2, .3):
+    theme.cue_layers(theme.STOPPING, t)
+  assert theme.cue_layers(theme.STOPPING, .3)[0][1] == 1.
+  assert theme.cue_layers(None, .425)[0][1] == pytest.approx(.5)
+  assert theme.cue_layers(None, .55) == []
+  assert theme.cue_layers(None, .6) == []
+
+
+def test_colour_change_cross_fades_instead_of_popping():
+  for t in (0., .1, .2, .3, .4):
+    theme.cue_layers(theme.SLOWING, t)
+  mid = dict((n, lvl) for n, lvl, _ in theme.cue_layers(theme.STOPPING, .525))
+  assert mid[theme.SLOWING] == pytest.approx(.5) and mid[theme.STOPPING] == pytest.approx(.5)
+  end = dict((n, lvl) for n, lvl, _ in theme.cue_layers(theme.STOPPING, .8))
+  assert end == {theme.STOPPING: 1.}
+
+
+def test_long_gap_snaps_instead_of_replaying_a_stale_fade():
+  theme.cue_layers(theme.SLOWING, 0.)
+  assert theme.cue_layers(theme.STOPPING, 10.) == [(theme.STOPPING, 1., theme.cue_pulse(theme.STOPPING, 10.))]
+
+
+def test_stopping_adds_pulsing_red_glows_over_both_tail_lamps(monkeypatch):
+  glows = []
+  monkeypatch.setattr(theme, '_glow', lambda x, y, r, inner, outer: glows.append((x, y, inner.a)))
+  hz, low = theme.CUE_PULSE[theme.STOPPING]
+  theme._cue_lamps([(theme.STOPPING, 1., 1.)], 10., 20., 200, 100, 150.)
+  assert [(round(x), round(y)) for x, y, _ in glows] == [(round(10 + 200 * fx), round(20 + 100 * fy)) for fx, fy in theme.SPRITE_LAMPS]
+  assert {a for *_, a in glows} == {theme.CUE_LAMP_ALPHA}
+  glows.clear()
+  theme._cue_lamps([(theme.SLOWING, 1., 1.)], 0., 0., 200, 100, 150.)  # slowing: lamps untouched
+  theme._cue_lamps([], 0., 0., 200, 100, 150.)
+  assert glows == []
 
 
 def _gauge(slowdown, **data):

@@ -118,6 +118,16 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                 shouldStop=bool(stop))
 
 
+def blendful_custom_model(model, jetlink_model=None) -> bool:
+  """Blendful applies to any non-default model. The Jetlink big model has no model_id,
+  but joining.chestnut is True only while it drives; while the small model drives
+  (or without Jetlink) fall back to that model's own model_id."""
+  if jetlink_model is not None and model is jetlink_model and getattr(model, "chestnut", False) is True:
+    return True
+  model_id = getattr(model, "model_id", None)
+  return isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
+
+
 def creep_turn_correction(model, speed: float, previous: float) -> tuple[float, float]:
   current = model.action.desiredCurvature
   if not MIN_LAT_CONTROL_SPEED < speed < 2.5 or not math.isfinite(current) or current == 0.:
@@ -664,8 +674,7 @@ def main(demo=False):
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
     if params_ticks % 60 == 0:
-      model_id = getattr(model, "model_id", None)
-      custom_model = isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
+      custom_model = blendful_custom_model(model, jetlink_model)
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
     params_ticks += 1
     lateral_delay = sm["lateralDelay"].lateralDelay

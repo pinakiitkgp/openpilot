@@ -174,6 +174,8 @@ def planned_decel(v_ego: float, plan_v: np.ndarray, lead) -> float:
 
 
 def fresh_inputs(sm) -> bool:
+  if not hasattr(sm, 'all_checks'):
+    return False
   now = monotonic_ns()
   return (sm.all_checks(list(recovery.SOURCES)) and
           all(0 < sm.logMonoTime[k] <= now and now - sm.logMonoTime[k] <= recovery.MAX_SOURCE_AGE_NS for k in recovery.SOURCES))

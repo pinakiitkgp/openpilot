@@ -88,10 +88,10 @@ FULL_SPEED = 8.0  # m/s
 FULL_LAUNCH_ACCEL = 0.10  # m/s^2
 # A crisp first-frame lift for a predicted launch after the planner releases a stop.
 MAX_LAUNCH_SPEED_ERROR = 1.0  # m/s, reject an inconsistent initial speed after a model handover
-PROMPT_LAUNCH_ACCEL = 0.45  # m/s^2
+PROMPT_LAUNCH_ACCEL = 0.35  # m/s^2
 PROMPT_LAUNCH_TIMES = [0.5, 1.0]  # s
 PROMPT_LAUNCH_SPEED_GAIN = [0.08, 0.20]  # m/s
-LAUNCH_REENGAGE_JERK = 1.4  # m/s^3 below 6 m/s (~13 mph), tapering to reengage_jerk by 10 m/s (~22 mph)
+LAUNCH_REENGAGE_JERK = 1.25  # m/s^3 below 6 m/s (~13 mph), tapering to reengage_jerk by 10 m/s (~22 mph)
 LAUNCH_JERK_SPEED_BP = [6.0, 10.0]  # m/s
 LAUNCH_LEAD_D_MIN = 3.5  # m, allow launch assist once stop-gap releases even in tight urban queues
 LAUNCH_RADAR_MODEL_PROB_MIN = 0.65  # radar-verified departing lead can launch before vision confidence reaches 0.85

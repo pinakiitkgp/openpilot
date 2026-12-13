@@ -195,7 +195,7 @@ class HookTests:
           out = run.step(tick, lead=(7., 1.), a_desired=.04 * (tick - 10), **args)
           self.assertFalse(run.planner.output_should_stop)
           if tick == 10:
-            self.assertAlmostEqual(out['output'], min(.45, out['args']['a_mpc'], out['args']['a_cruise']))
+            self.assertAlmostEqual(out['output'], min(.35, out['args']['a_mpc'], out['args']['a_cruise']))
           self.assertGreaterEqual(out['output'] + EPS, previous)
           self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
           previous = out['output']
@@ -226,7 +226,7 @@ class HookTests:
         speed += .05 * accel
         self.assertLessEqual(speed, target + 1e-4)
         outputs.append(output)
-    self.assertAlmostEqual(outputs[0], .45)
+    self.assertAlmostEqual(outputs[0], .35)
     self.assertLess(max(np.abs(np.diff(outputs))), .09)
     self.assertGreater(max(outputs), .8)
     self.assertLess(outputs[-1], .05)
@@ -468,7 +468,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
         self.assertEqual(held['output'], 0.)
       launch = run.step(10, **args)
       self.assertFalse(run.planner.output_should_stop)
-      self.assertAlmostEqual(launch['output'], 0.45)
+      self.assertAlmostEqual(launch['output'], 0.35)
       held_again = run.step(11, **args, model_should_stop=True)
       self.assertEqual(held_again['output'], 0.)
       self.assertTrue(run.planner.output_should_stop)
@@ -592,7 +592,7 @@ class TestLaunchInputs(unittest.TestCase):
     radar.leadTwo.present = True
     radar.leadTwo.dRel = 5.0
     radar.leadTwo.yRel = 2.5
-    self.assertAlmostEqual(self.launch(sm), .45)
+    self.assertAlmostEqual(self.launch(sm), .35)
     radar.leadTwo.yRel = .5
     self.assertEqual(self.launch(sm), 0.)
 
@@ -610,7 +610,7 @@ class TestLaunchInputs(unittest.TestCase):
                                                    a_desired=.05, plan_v=(min(4., tick * .2) + .5 * T_IDXS).tolist())
           out = hook(sm, a_model=.05, a_mpc=2.0)[0]
           if tick == 0:
-            self.assertAlmostEqual(out, .45)
+            self.assertAlmostEqual(out, .35)
         self.assertGreaterEqual(out, min_target)
         sm_stop, self.clock.return_value = make_frame(20, v_ego=0., personality=personality, a_desired=-.2, model_should_stop=True)
         self.assertEqual(hook(sm_stop, a_model=-.2, a_mpc=2.0, should_stop=True)[0], -.2)
@@ -648,14 +648,14 @@ class TestLaunchInputs(unittest.TestCase):
   def test_model_handover_at_standstill(self):
     # Route b3, frames 3544-3547. The initial speed jumped as the large model dropped out.
     sm, self.clock.return_value = make_frame(0, v_ego=0., plan_v=T_IDXS.tolist(), lead=(5., .8))
-    self.assertAlmostEqual(self.launch(sm), .45)
+    self.assertAlmostEqual(self.launch(sm), .35)
     for speed in (8.8, 8.49, 8.38, 7.82):
       sm['modelV2'].velocity.x = [speed] * len(T_IDXS)
       # Even without the recorded stop flag, an inconsistent prediction adds nothing.
       self.assertEqual(self.launch(sm), 0.)
       self.assertEqual(self.launch(sm, a_model=.2), .2)
     sm['modelV2'].velocity.x = T_IDXS.tolist()
-    self.assertAlmostEqual(self.launch(sm), .45)
+    self.assertAlmostEqual(self.launch(sm), .35)
 
   def test_no_departure_on_distant_motion_alone(self):
     sm, self.clock.return_value = make_frame(0, v_ego=0.)

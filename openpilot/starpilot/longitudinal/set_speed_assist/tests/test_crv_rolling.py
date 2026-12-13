@@ -28,7 +28,7 @@ def step(assist, tick, *, speed=4., lead=(18., 2.5), edit=None, plan=None, **ove
 def rolling():
   assist = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True))
   outputs = [step(assist, tick) for tick in range(60)]
-  assert max(np.diff(outputs)) <= .070001
+  assert max(np.diff(outputs)) <= .062501
   assert outputs[-1] == pytest.approx(1.70)
   assert assist.rolling_pace == pytest.approx(.25)
   return assist

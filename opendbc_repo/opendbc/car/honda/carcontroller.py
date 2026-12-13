@@ -390,7 +390,7 @@ class CarController(CarControllerBase):
         if self.CP.flags & HondaFlags.BOSCH:
           gas_force = braking = None
           if self.bosch_longitudinal is not None:
-            self.accel, self.gas, gas_force, braking = self.bosch_longitudinal.update(CC, CS, accel)
+            self.accel, self.gas, gas_force, braking = self.bosch_longitudinal.update(CC, CS, accel, now_nanos)
           else:
             self.accel = float(np.clip(accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
             self.gas = float(np.interp(accel, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))

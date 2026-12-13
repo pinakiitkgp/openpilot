@@ -2,6 +2,7 @@ import json
 import math
 import os
 
+from openpilot.common.utils import atomic_write
 from openpilot.starpilot.car.honda.bcan_turn_signals import _flag
 
 # Records which learner version the saved Honda gas/wind factors belong to (ns used /data/honda_learner_meta.json;
@@ -17,10 +18,28 @@ def _meta_matches(path, version):
     return False
 
 
+CRV_FACTORS_PATH = "/data/star7_crv5g_delayed_v1.json"
+
+
+def _read_crv_factors(path):
+  # Restore all three together. A missing or incomplete file falls back to the
+  # original calibration, never the separate PR #228 trial.
+  try:
+    with open(path) as f:
+      data = json.load(f)
+    values = data["gas"], data["wind"], data["alpha"]
+    if all(type(v) in (float, int) and math.isfinite(v) for v in values):
+      return values
+  except (OSError, ValueError, KeyError, TypeError, OverflowError):
+    pass
+  return None
+
+
 class BoschLearningParams:
-  def __init__(self, params, owner, meta_path=LEARNER_META_PATH):
+  def __init__(self, params, owner, meta_path=LEARNER_META_PATH, *, crv_path=CRV_FACTORS_PATH):
     self.params = params
     self.owner = owner
+    self.crv_path = crv_path if getattr(owner, "crv_learner", None) is not None else None
     factors = []
     for key in ("HondaGasFactorParams", "HondaWindFactorParams"):
       try:
@@ -43,17 +62,33 @@ class BoschLearningParams:
         os.replace(tmp, meta_path)
       except OSError:
         pass
+    # Always anchor the bounds to the original calibration, including on restart.
     owner.set_factors(*factors)
-    self.saved = (owner.bosch_gas_factor, owner.bosch_wind_factor)
+    if self.crv_path is not None:
+      saved = _read_crv_factors(self.crv_path)
+      if saved is not None:
+        owner.restore_crv_factors(*saved)
+    self.saved = self._snapshot()
+
+  def _snapshot(self):
+    pair = self.owner.bosch_gas_factor, self.owner.bosch_wind_factor
+    return (*pair, self.owner.gas_alpha) if self.crv_path is not None else pair
 
   def persist(self, frame):
     if frame > 0 and frame % 6000 == 0:
       # Learning only moves while openpilot drives the pedals; skip rewriting unchanged values.
-      factors = (self.owner.bosch_gas_factor, self.owner.bosch_wind_factor)
+      factors = self._snapshot()
       if factors == self.saved:
         return
-      self.params.put("HondaGasFactorParams", factors[0])
-      self.params.put("HondaWindFactorParams", factors[1])
+      if self.crv_path is not None:
+        try:
+          with atomic_write(self.crv_path, encoding="utf-8", overwrite=True) as f:
+            json.dump({"gas": factors[0], "wind": factors[1], "alpha": factors[2]}, f, allow_nan=False)
+        except (OSError, ValueError):
+          return  # retry at the next save interval
+      else:
+        self.params.put("HondaGasFactorParams", factors[0])
+        self.params.put("HondaWindFactorParams", factors[1])
       self.saved = factors
 
 

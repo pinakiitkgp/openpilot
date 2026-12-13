@@ -14,7 +14,8 @@ import math
 
 from openpilot.selfdrive.controls.lib.accel_boost import get_accel_boost
 from openpilot.starpilot.longitudinal.set_speed_assist.approach import approach_accel
-from openpilot.starpilot.longitudinal.set_speed_assist.controller import FULL_SPEED, SetSpeedAssistController, launch_ready
+from openpilot.starpilot.longitudinal.set_speed_assist.controller import (FULL_LAUNCH_ACCEL, FULL_SPEED, SetSpeedAssistController,
+                                                                           launch_ready, rolling_allowance)
 
 
 def raw_personality(personality) -> int:
@@ -51,8 +52,10 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   # angle offset and roll
   steer_lat_accel = sm['controlsState'].curvature * v_ego ** 2
   # Respect a falling cruise limit immediately and ease into a rising one.
-  approach_limit = approach_accel(v_ego, v_target, raw_personality(sm['selfdriveState'].personality))
-  a_chill = min(float(a_mpc), float(a_cruise_prev), float(a_cruise), approach_limit)
+  personality = raw_personality(sm['selfdriveState'].personality)
+  approach_limit = approach_accel(v_ego, v_target, personality)
+  planner_limit = min(float(a_mpc), float(a_cruise_prev), float(a_cruise))
+  a_chill = min(planner_limit, approach_limit)
   stopping = should_stop or sm['controlsState'].forceDecel or car.brakePressed or car.gasPressed
   if not all(math.isfinite(value) for value in (a_mpc, a_cruise_prev, a_cruise, v_target, approach_limit, curve_offset)):
     reset_state = True
@@ -66,4 +69,15 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   if is_e2e and not (reset_state or stopping):
     # Bound residual lift even while switching off. Preserve a stronger model request.
     candidate = min(candidate, max(a_model, a_chill))
-  return candidate, True
+  # Only raise a binding approach ceiling after the ordinary lift is fully
+  # established. Never carry this increase in the controller's fading lift.
+  room = 0.
+  if (is_e2e and not (reset_state or stopping) and assist.enabled and assist.authority == 1. and
+      lead_gate and follow_seconds is not None and curve_offset == 0. and v_ego < FULL_SPEED and
+      FULL_LAUNCH_ACCEL < a_model < approach_limit < planner_limit and candidate >= approach_limit - 1e-6):
+    allowance = rolling_allowance(sm, follow_seconds, steer_lat_accel)
+    if allowance > 0.:
+      ceiling = approach_accel(v_ego, v_target, personality, pace_increase=allowance)
+      # Taper as the model returns to coasting or reaches the ordinary pace.
+      room = min(ceiling - approach_limit, planner_limit - approach_limit, 2.5 * (a_model - FULL_LAUNCH_ACCEL), approach_limit - a_model)
+  return candidate + assist.rolling_increase(sm, room), True

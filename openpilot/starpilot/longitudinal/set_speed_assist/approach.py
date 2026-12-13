@@ -38,9 +38,9 @@ def approach_ceiling(v_ego: float, personality: int) -> float:
   return float(np.interp(v_ego, APPROACH_BP, APPROACH_V) + APPROACH_PERSONALITY_OFFSET[personality])
 
 
-def approach_accel(v_ego: float, v_target: float, personality: int) -> float:
+def approach_accel(v_ego: float, v_target: float, personality: int, *, pace_increase: float = 0.) -> float:
   """Acceleration ceiling while closing on the target. Retain the overspeed response."""
   gap = v_target - v_ego
   if gap <= 0.:
     return gap
-  return min(math.sqrt(2. * APPROACH_JERK * gap), NEAR_TARGET_GAIN * gap, approach_ceiling(v_ego, personality))
+  return min(math.sqrt(2. * APPROACH_JERK * gap), NEAR_TARGET_GAIN * gap, approach_ceiling(v_ego, personality) + pace_increase)

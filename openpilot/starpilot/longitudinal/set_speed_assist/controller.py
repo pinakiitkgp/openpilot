@@ -224,6 +224,42 @@ def radar_lift_limit(sm, v_ego: float, follow_seconds: float, *, opening: bool) 
   return RADAR_LIFT_MAX * max(0., scale)
 
 
+def rolling_allowance(sm, follow_seconds: float, steer_lat_accel: float) -> float:
+  """Extra approach pace for an already moving CR-V. The hook checks launch_ready first."""
+  car, radar, model = sm['carState'], sm['radarState'], sm['modelV2']
+  speed = car.vEgo
+  if (car.standstill or not .7 < speed < FULL_SPEED or not 1.25 <= follow_seconds <= 1.75 or
+      not radar.leadOne.present or model.meta.laneChangeState != LaneChangeState.off or
+      abs(steer_lat_accel) >= recovery.MAX_STEADY_LATERAL_ACCEL):
+    return 0.
+
+  # Require both radar and vision. Leave the full standstill gap and time gap
+  # even for a faster lead. A second track may reduce or veto the increase.
+  scale = 1.
+  for lead in (radar.leadOne, radar.leadTwo):
+    if not lead.present:
+      continue
+    if (not lead.radar or not .85 <= lead.modelProb <= 1. or
+        not all(math.isfinite(x) for x in (lead.dRel, lead.yRel, lead.vLead, lead.vLeadK, lead.vRel, lead.aLeadK)) or
+        abs(lead.yRel) > 1.75 or lead.aLeadK < 0.):
+      return 0.
+    margin = lead.dRel - (6. + speed * follow_seconds)
+    opening = min(lead.vRel, lead.vLead - speed, lead.vLeadK - speed)
+    scale = min(scale, (margin - 1.) / 2., (opening - .75) / 1.25)
+  if scale <= 0.:
+    return 0.
+
+  # A rising first second alone can precede a second stop in a queue.
+  vel = np.asarray(model.velocity.x)
+  if vel.shape != T_IDXS.shape or abs(vel[0] - speed) > .5 or not recovery.steady_road_forecast(model, speed):
+    return 0.
+  early = np.append(vel[MODEL_SLOWDOWN_MASK], np.interp(MODEL_SLOWDOWN_HORIZON, T_IDXS, vel))
+  if (np.any(np.interp([1., 2.], T_IDXS, vel) - max(speed, vel[0]) < [.3, .6]) or
+      np.max(np.maximum.accumulate(early) - early) > .2):
+    return 0.
+  return float(np.interp(speed, [.7, 2.5, 5., FULL_SPEED], [0., .25, .25, 0.])) * scale
+
+
 class SetSpeedAssistController:
   def __init__(self, params=None, dt: float = DT_MDL):
     self.params = params  # made on the first read when not given: a missing params store reads as off
@@ -246,10 +282,23 @@ class SetSpeedAssistController:
     self.lead_scale = 1.
     self.closing_lift = 0.
     self.opening_lift = 0.
+    self.rolling_pace = 0.
+    self.rolling_model_ns = 0
     self.clear_seconds = 0.
     self.last_model_ns = 0
     self.inhibit = reason
     self._fresh = True  # the fade starts from the road as it is, with nothing to smooth yet
+
+  def rolling_increase(self, sm, room: float) -> float:
+    """Build on successive fresh model frames. A falling ceiling binds immediately."""
+    now = sm.logMonoTime['modelV2'] if room > 0. else 0
+    elapsed = now - self.rolling_model_ns
+    if self.rolling_model_ns and 0 < elapsed <= recovery.MAX_SOURCE_AGE_NS:
+      self.rolling_pace = min(room, self.rolling_pace + self.reengage_jerk * min(elapsed * 1e-9, self.dt))
+    else:
+      self.rolling_pace = 0.
+    self.rolling_model_ns = now
+    return self.rolling_pace
 
   def _recovery_jerk(self, sm, speed_gap: float, lat_ahead: float, a_model: float, a_cruise: float) -> float:
     """Only accelerate the return to the existing floor after sustained clear-road hesitation."""

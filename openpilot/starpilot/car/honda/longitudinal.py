@@ -2,6 +2,7 @@ import json
 import math
 import os
 
+from opendbc.car.honda.crv_gas_learner import DEFAULT_ALPHA, DEFAULT_GAS, DEFAULT_WIND
 from openpilot.common.utils import atomic_write
 from openpilot.starpilot.car.honda.bcan_turn_signals import _flag
 
@@ -18,7 +19,9 @@ def _meta_matches(path, version):
     return False
 
 
-CRV_FACTORS_PATH = "/data/star7_crv5g_delayed_v1.json"
+# Version 2: anchored min_gas lookup + orthogonal lag-aligned (gas, wind, alpha) learning.
+# Deliberately separate from v1 so factors learned under the old unanchored lookup + unlagged wind loop are dropped once.
+CRV_FACTORS_PATH = "/data/star7_crv5g_delayed_v2.json"
 
 
 def _read_crv_factors(path):
@@ -66,8 +69,8 @@ class BoschLearningParams:
     owner.set_factors(*factors)
     if self.crv_path is not None:
       saved = _read_crv_factors(self.crv_path)
-      if saved is not None:
-        owner.restore_crv_factors(*saved)
+      if saved is None or not owner.restore_crv_factors(*saved):
+        owner.restore_crv_factors(DEFAULT_GAS, DEFAULT_WIND, DEFAULT_ALPHA)
     self.saved = self._snapshot()
 
   def _snapshot(self):

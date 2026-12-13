@@ -225,15 +225,17 @@ class BoschLongitudinal:
     self.bosch_gas_factor = float(gas) if math.isfinite(gas) and 0.01 <= gas <= 3.0 else 1.0
     self.bosch_wind_factor = float(wind) if math.isfinite(wind) and 0.1 <= wind <= 5.0 else 1.0
     if self.CP.carFingerprint == CAR.HONDA_CRV_5G and bosch_a_harness(self.CP):
-      self.crv_learner = CrvGasLearner(self.bosch_gas_factor, self.gas_alpha)
+      self.crv_learner = CrvGasLearner(self.bosch_gas_factor, self.gas_alpha, self.bosch_wind_factor)
     self._remember_factors()
 
-  def restore_crv_factors(self, gas, wind, alpha):
-    # Keep the original bounds across restarts. Never re-anchor on an adapted value.
-    if self.crv_learner is not None and self.crv_learner.valid(gas, alpha) and 0.1 <= wind <= 5.0:
-      self.bosch_gas_factor, self.bosch_wind_factor, self.gas_alpha = gas, wind, alpha
+  def restore_crv_factors(self, gas, wind, alpha) -> bool:
+    # Validate against CrvGasLearner's safe physical bounds across restarts.
+    if self.crv_learner is not None and self.crv_learner.valid(gas, wind, alpha):
+      self.bosch_gas_factor, self.bosch_wind_factor, self.gas_alpha = float(gas), float(wind), float(alpha)
       self.crv_learner.history.clear()
       self._remember_factors()
+      return True
+    return False
 
   def _remember_factors(self):
     self.bosch_wind_factor_before_brake = self.bosch_wind_factor
@@ -306,10 +308,12 @@ class BoschLongitudinal:
     gas_pedal_force = self.accel + hill_brake
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
       gas_pedal_force += wind_brake_mps2 * self.bosch_wind_factor
-      if actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.launch_window_open:
+      # When CrvGasLearner is active, it owns lag-aligned gas, wind, and alpha learning (never run the unlagged
+      # sign-only legacy wind estimator, which drifts downward during city coasting).
+      if (self.crv_learner is None and actuators.longControlState == LongCtrlState.pid and
+          (not CS.out.gasPressed) and not self.launch_window_open):
         gas_error = self.accel - CS.out.aEgo
-        # Preserve wind learning exactly: it also feeds the brake request.
-        if self.crv_learner is None and gas_error != 0.0 and gas_pedal_force > min_gas:
+        if gas_error != 0.0 and gas_pedal_force > min_gas:
           if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
             gas_learn_speed = 150.0
           elif self.CP.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR):
@@ -330,8 +334,7 @@ class BoschLongitudinal:
         else:
           self.bosch_wind_factor_before_brake = self.bosch_wind_factor
         if gas_pedal_force >= self.params.BOSCH_ACCEL_MAX:
-          if self.crv_learner is None:
-            self.bosch_gas_factor = min(self.bosch_gas_factor, self.bosch_gas_factor_before_gasmax)
+          self.bosch_gas_factor = min(self.bosch_gas_factor, self.bosch_gas_factor_before_gasmax)
           self.bosch_wind_factor = min(self.bosch_wind_factor, self.bosch_wind_factor_before_gasmax)
         else:
           self.bosch_gas_factor_before_gasmax = self.bosch_gas_factor
@@ -343,7 +346,12 @@ class BoschLongitudinal:
           CS.out.vEgo < CRV_LAUNCH_GAS_V_MAX and self.bosch_gas_factor < CRV_LAUNCH_GAS_FACTOR_MIN):
       launch_factor = float(np.interp(CS.out.vEgo, [0.0, CRV_LAUNCH_GAS_V_MAX],
                                       [CRV_LAUNCH_GAS_FACTOR_MIN, self.bosch_gas_factor]))
-    gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
+    if self.crv_learner is not None:
+      # Anchor CR-V 5G throttle scaling at min_gas (-0.2) so gas reaches 0 smoothly at the coast boundary
+      # instead of stepping from ~70 units to off when gas_factor < 1.0.
+      gas_lookup_input = (gas_pedal_force + self.gas_alpha - min_gas) * launch_factor + min_gas
+    else:
+      gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
     lookup_gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     rate_limited = min(lookup_gas, max(60.0, self.bosch_last_gas + 60.0))
     self.gas = rate_limited
@@ -358,9 +366,10 @@ class BoschLongitudinal:
                   not self.bosch_braking and min_gas < gas_pedal_force < self.params.BOSCH_ACCEL_MAX and
                   self.accel < self.params.BOSCH_ACCEL_MAX and self.gas == lookup_gas and
                   0.0 < self.gas < self.params.BOSCH_GAS_LOOKUP_V[-1])
-      sample = Sample(now_nanos or 0, self.accel, gas_pedal_force, self.pitch, car.vEgo)
-      self.bosch_gas_factor, self.gas_alpha = self.crv_learner.update(
-        sample, car.aEgo, eligible=eligible, gas=self.bosch_gas_factor, alpha=self.gas_alpha, min_force=min_gas)
+      sample = Sample(now_nanos or 0, self.accel, gas_pedal_force, self.pitch, car.vEgo, wind_brake_mps2)
+      self.bosch_gas_factor, self.bosch_wind_factor, self.gas_alpha = self.crv_learner.update(
+        sample, car.aEgo, eligible=eligible, gas=self.bosch_gas_factor, wind=self.bosch_wind_factor,
+        alpha=self.gas_alpha, min_force=min_gas)
     else:
       self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
       self.gas_alpha_store.maybe_save(self.gas_alpha)

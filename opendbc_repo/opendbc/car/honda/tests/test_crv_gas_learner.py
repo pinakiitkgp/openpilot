@@ -2,9 +2,11 @@ import json
 
 import pytest
 
-from opendbc.car.honda.bosch_gas_alpha import PATH_ENV
+from opendbc.car.honda.bosch_gas_alpha import ALPHA_MAX, ALPHA_MIN, PATH_ENV
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal
-from opendbc.car.honda.crv_gas_learner import CrvGasLearner, LAG_TICKS, MAX_GAS_STEP, Sample, TICK_NS
+from opendbc.car.honda.crv_gas_learner import (CrvGasLearner, DEFAULT_ALPHA, DEFAULT_GAS, DEFAULT_WIND,
+                                               GAS_MAX, GAS_MIN, LAG_TICKS, MAX_ALPHA_STEP, MAX_GAS_STEP,
+                                               MAX_WIND_STEP, Sample, TICK_NS, WIND_MAX, WIND_MIN)
 from opendbc.car.honda.tests.test_bosch_gas_learner import FakeParams
 from opendbc.car.honda.tests.test_bosch_longitudinal import inputs, owner
 from opendbc.car.honda.values import CAR
@@ -24,54 +26,95 @@ def test_only_radar_harness_crv(controller):
   assert BoschLongitudinal(controller.CP, controller.params).crv_learner is None
 
 
-def step(learner, tick, accel=0.5, measured=0.5, *, pitch=0., gas=1., alpha=0., speed=10., eligible=True):
-  sample = Sample(tick * TICK_NS, accel, accel, pitch, speed)
-  return learner.update(sample, measured, eligible=eligible, gas=gas, alpha=alpha, min_force=-0.2)
+def step(learner, tick, accel=0.5, measured=0.5, *, pitch=0., gas=1., wind=1., alpha=0., speed=10., wind_brake=0.05,
+         eligible=True, force=None):
+  sample = Sample(tick * TICK_NS, accel, accel if force is None else force, pitch, speed, wind_brake)
+  return learner.update(sample, measured, eligible=eligible, gas=gas, wind=wind, alpha=alpha, min_force=-0.2)
 
 
 def test_matches_past_request_and_never_fills_history_with_first_command():
-  learner = CrvGasLearner(1., 0.)
+  learner = CrvGasLearner()
   for i in range(LAG_TICKS):
-    assert step(learner, i, measured=0.) == (1., 0.)
+    assert step(learner, i, measured=0.) == (1., 1., 0.)
   # Current command is higher, but the vehicle has delivered exactly what was requested 460 ms ago.
-  assert step(learner, LAG_TICKS, accel=.6) == (1., 0.)
-  assert step(learner, LAG_TICKS + 1, measured=.4) == pytest.approx((1.001, 0.))
-  assert step(learner, LAG_TICKS + 2, measured=.6) == pytest.approx((.999, 0.))
+  assert step(learner, LAG_TICKS, accel=.6) == (1., 1., 0.)
+  # Anchored lever at force=0.5, alpha=0.0, min_force=-0.2 is 0.7 -> 0.1 * 0.7 / 50 = 0.0014.
+  assert step(learner, LAG_TICKS + 1, measured=.4) == pytest.approx((1.0014, 1., 0.))
+  assert step(learner, LAG_TICKS + 2, measured=.6) == pytest.approx((.9986, 1., 0.))
 
 
 @pytest.mark.parametrize("kwargs", [dict(eligible=False), dict(speed=2.99), dict(measured=float("nan")), dict(pitch=float("nan")),
                                     dict(accel=1.), dict(pitch=.02)])
 def test_discard_window_with_intermediate_disturbance(kwargs):
-  learner = CrvGasLearner(1., 0.)
+  learner = CrvGasLearner()
   for i in range(LAG_TICKS):
     step(learner, i)
   step(learner, LAG_TICKS, **kwargs)
   for i in range(LAG_TICKS + 1, 2 * LAG_TICKS + 1):
-    assert step(learner, i, measured=0.) == (1., 0.)
+    assert step(learner, i, measured=0.) == (1., 1., 0.)
   assert step(learner, 2 * LAG_TICKS + 1, measured=0.)[0] > 1.
 
 
 def test_drop_old_feedback_on_clock_jump():
-  learner = CrvGasLearner(1., 0.)
+  learner = CrvGasLearner()
   for i in range(LAG_TICKS):
     step(learner, i)
-  assert step(learner, LAG_TICKS + 5, measured=0.) == (1., 0.)
+  assert step(learner, LAG_TICKS + 5, measured=0.) == (1., 1., 0.)
   assert len(learner.history) == 1
-  assert step(learner, 0, measured=0.) == (1., 0.)
+  assert step(learner, 0, measured=0.) == (1., 1., 0.)
   assert len(learner.history) == 1
 
 
-@pytest.mark.parametrize("accel,measured,end", [(1., 0., (1.15, 0.)), (1., 2., (.85, 0.)),
-                                               (-.15, -.5, (1., .03)), (-.15, .2, (1., -.03)),
-                                               (.05, -.5, (1., 0.)), (.8, .78, (1., 0.))])
-def test_separate_coast_and_propulsion_with_bounded_adaptation(accel, measured, end):
-  learner = CrvGasLearner(1., 0.)
-  gas, alpha = 1., 0.
-  for i in range(300):
-    prev = gas
-    gas, alpha = step(learner, i, accel, measured, gas=gas, alpha=alpha)
-    assert abs(gas - prev) <= MAX_GAS_STEP + 1e-12
-  assert (gas, alpha) == pytest.approx(end)
+@pytest.mark.parametrize("accel,measured,speed,wb,force,end", [
+  (1., 0., 10., 0.04, None, (GAS_MAX, 1., 0.)),
+  (1., 2., 10., 0.04, None, (GAS_MIN, 1., 0.)),
+  (-.15, -.5, 15., 0.07, 0.0, (1., 1., ALPHA_MAX)),
+  (-.15, .2, 15., 0.07, 0.0, (1., 1., ALPHA_MIN)),
+  (.0, -.5, 30., 0.25, 0.25, (1., WIND_MAX, 0.)),
+  (.0, .5, 30., 0.25, 0.25, (1., WIND_MIN, 0.)),
+  (.15, -.5, 10., 0.04, None, (1., 1., 0.)),   # deadzone between alpha (<=0.10) and gas (>0.20)
+  (.8, .78, 10., 0.04, None, (1., 1., 0.)),    # inside error deadband
+])
+def test_separate_coast_wind_and_propulsion_with_bounded_adaptation(accel, measured, speed, wb, force, end):
+  learner = CrvGasLearner()
+  gas, wind, alpha = 1., 1., 0.
+  for i in range(600):
+    prev_g, prev_w, prev_a = gas, wind, alpha
+    gas, wind, alpha = step(learner, i, accel, measured, gas=gas, wind=wind, alpha=alpha,
+                            speed=speed, wind_brake=wb, force=force)
+    assert abs(gas - prev_g) <= MAX_GAS_STEP + 1e-12
+    assert abs(wind - prev_w) <= MAX_WIND_STEP + 1e-12
+    assert abs(alpha - prev_a) <= MAX_ALPHA_STEP + 1e-12
+  assert (gas, wind, alpha) == pytest.approx(end)
+
+
+def test_city_coast_teaches_alpha_without_drifting_wind_factor(controller):
+  # Reproduces route 000000c0 city coasting: aCmd=-0.18 with +0.9 deg mount pitch bias and v=18 m/s (~40 mph).
+  controller.set_factors(0.77, 1.0)
+  cc, cs = inputs(speed=18.0, measured=0.0)
+  cs.out.standstill = False
+  cs.out.canValid = True
+  cs.out.canTimeout = False
+  controller.observe_orientation([0.0, 0.015, 0.0])  # +0.86 deg pitch bias
+  for i in range(400):
+    controller.update(cc, cs, -0.18, i * TICK_NS)
+  assert controller.bosch_wind_factor == pytest.approx(1.0)
+  assert controller.bosch_gas_factor == pytest.approx(0.77)
+  assert controller.gas_alpha < -0.10
+
+
+def test_anchored_lookup_reaches_zero_smoothly_at_min_gas_for_any_gas_factor(controller):
+  controller.set_factors(0.51, 1.0)
+  cc, cs = inputs(speed=0.0)
+  cs.out.standstill = True
+  cs.out.canValid = True
+  cs.out.canTimeout = False
+  controller.observe_orientation([0.0, 0.0, 0.0])
+  _, gas, force, braking = controller.update(cc, cs, -0.19, 0)
+  assert force == pytest.approx(-0.19)
+  assert not braking
+  # Anchored at -0.2: (-0.19 + 0.20) * 0.51 * 1600 / 2.2 = 3.71 (legacy unanchored gave ~74 gas units).
+  assert gas == pytest.approx(0.01 * 0.51 * 1600 / 2.2, abs=0.5)
 
 
 def drive(controller, count, *, start=0, accel=.5, speed=10., **kwargs):
@@ -103,36 +146,39 @@ def test_no_learning_during_launch_or_ramp_then_resume(controller):
   assert controller.bosch_gas_factor > 1.
 
 
-def test_crv_calibration_round_trip_does_not_move_original_bounds(controller, tmp_path):
+def test_crv_calibration_round_trip_uses_v2_defaults_and_preserves_legacy_params(controller, tmp_path):
   from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
-  path = str(tmp_path / "crv.json")
-  legacy = FakeParams(.8, 1.2)
+  path = str(tmp_path / "crv_v2.json")
+  legacy = FakeParams(.53, 1.2)
   original = legacy.values.copy()
   store = BoschLearningParams(legacy, controller, crv_path=path)
-  drive(controller, 300)
-  assert controller.bosch_gas_factor == pytest.approx(.92)
-  controller.gas_alpha = -.02
+  # Fresh v2 start ignores stale legacy unanchored params and starts at clean defaults.
+  assert store.saved == (DEFAULT_GAS, DEFAULT_WIND, DEFAULT_ALPHA)
+  drive(controller, 400)
+  assert controller.bosch_gas_factor == pytest.approx(GAS_MAX)
+  controller.gas_alpha = -.12
   store.persist(6000)
   assert legacy.values == original and not (tmp_path / "legacy_alpha.json").exists()
   other = owner(CAR.HONDA_CRV_5G)
   reloaded = BoschLearningParams(legacy, other, crv_path=path)
   assert reloaded.saved == store.saved
   drive(other, 300)
-  assert other.bosch_gas_factor == pytest.approx(.92)
-  assert other.gas_alpha == -.02
-  other.gas_alpha = -.01
+  assert other.bosch_gas_factor == pytest.approx(GAS_MAX)
+  assert other.gas_alpha == -.12
+  other.gas_alpha = -.08
   reloaded.persist(12000)
-  assert json.loads((tmp_path / "crv.json").read_text())["alpha"] == -.01
+  assert json.loads((tmp_path / "crv_v2.json").read_text())["alpha"] == -.08
 
 
-@pytest.mark.parametrize("corrupt", ["{", "[]", '{"gas":1.5,"wind":1.2,"alpha":0}', '{"gas":1,"wind":NaN,"alpha":0}'])
-def test_invalid_snapshot_falls_back_to_original(controller, tmp_path, corrupt):
+@pytest.mark.parametrize("corrupt", ["{", "[]", '{"gas":1.5,"wind":1.0,"alpha":0}',
+                                     '{"gas":0.8,"wind":0.39,"alpha":0}', '{"gas":1,"wind":NaN,"alpha":0}'])
+def test_invalid_snapshot_falls_back_to_v2_defaults(controller, tmp_path, corrupt):
   from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
-  path = tmp_path / "crv.json"
+  path = tmp_path / "crv_v2.json"
   path.write_text(corrupt)
   controller.gas_alpha = .02
-  saved = BoschLearningParams(FakeParams(1., .89), controller, crv_path=str(path))
-  assert saved.saved == (1., .89, .02)
+  saved = BoschLearningParams(FakeParams(.53, .89), controller, crv_path=str(path))
+  assert saved.saved == (DEFAULT_GAS, DEFAULT_WIND, DEFAULT_ALPHA)
 
 
 @pytest.mark.parametrize("invalid", ["canValid", "canTimeout", "standstill", "orientation"])
@@ -242,16 +288,16 @@ def test_reducing_request_returns_to_ordinary_ramp_even_before_a_stop(controller
 def test_crv_standstill_breakaway_lifts_low_learned_gas_factor_and_tapers_to_learned(controller):
   controller.set_factors(0.53, 1.0)
   cc, cs = release(controller)
-  # After the 0.25 s launch ramp finishes at standstill, gas uses the 0.85 breakaway floor, not 0.53.
+  # After the 0.24 s launch ramp finishes at standstill, anchored gas uses the 0.85 breakaway floor, not 0.53.
   for i in range(20):
     _, gas_stop, _, _ = controller.update(cc, cs, 0.5, (100 + i) * TICK_NS)
-  expected_stop = (0.5 * 0.85 + 0.2) * 1600 / 2.2
+  expected_stop = ((0.5 + 0.2) * 0.85) * 1600 / 2.2
   assert gas_stop == pytest.approx(expected_stop, abs=1.0)
-  # Once rolling at >= 1.5 m/s, gas uses the exact learned 0.53 factor.
+  # Once rolling at >= 1.5 m/s, anchored gas uses the exact learned 0.53 factor.
   cs.out.vEgo = 2.0
   cs.out.standstill = False
   for i in range(20, 35):
     _, gas_roll, force_roll, _ = controller.update(cc, cs, 0.5, (100 + i) * TICK_NS)
-  expected_roll = (force_roll * 0.53 + 0.2) * 1600 / 2.2
+  expected_roll = ((force_roll + 0.2) * 0.53) * 1600 / 2.2
   assert gas_roll == pytest.approx(expected_roll, abs=1.0)
   assert controller.bosch_gas_factor == pytest.approx(0.53)

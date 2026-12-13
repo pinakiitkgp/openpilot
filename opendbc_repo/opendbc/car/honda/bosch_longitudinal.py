@@ -41,6 +41,8 @@ BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
+# Preserve the original release for short stop/go reversals. On B3 a stop returned after 0.20 s.
+CRV_LAUNCH_SETTLE_S = 0.20
 # Launch tune (Accord + Bosch-A, big-turbo swap; off by default, see set_launch_tune): the learner sees zero
 # acceleration through the ~1 s launch dead time and winds the gas factor up 0.29-1.29 inside 3 s of a launch.
 # A window opens at a controlled stop and ends FREEZE_S after first motion; inside it the learner is frozen and
@@ -180,6 +182,8 @@ class BoschLongitudinal:
     # on the CR-V 5G they are static only. update() runs every other control frame.
     bosch_a = bosch_a_harness(cp)
     self.crv_learner: CrvGasLearner | None = None
+    self.crv_launch_ns: int | None = None
+    self.crv_launch_accel = 0.0
     self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
@@ -334,11 +338,12 @@ class BoschLongitudinal:
       launch_factor = BOSCH_A_LAUNCH_FACTOR
     gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
     lookup_gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
-    self.gas = min(lookup_gas, max(60.0, self.bosch_last_gas + 60.0))
+    rate_limited = min(lookup_gas, max(60.0, self.bosch_last_gas + 60.0))
+    self.gas = rate_limited
     stopping = self.stopping_flag(actuators.longControlState)
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
-    self.bosch_last_gas = self.gas
     if self.crv_learner is not None:
+      self.gas = self._crv_launch_gas(CC, CS.out, now_nanos, lookup_gas, rate_limited)
       # Match hondacan's actual gas gate. A ramped or clipped gas command cannot identify the full lookup.
       car = CS.out
       eligible = (now_nanos is not None and self.pitch_valid and CC.longActive and actuators.longControlState == LongCtrlState.pid and
@@ -352,7 +357,34 @@ class BoschLongitudinal:
     else:
       self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
       self.gas_alpha_store.maybe_save(self.gas_alpha)
+    self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
+
+  def _crv_launch_gas(self, CC, car, now_ns, lookup, rate_limited):
+    """Smooth the handoff from stop release to the ordinary gas rate limit."""
+    edge = self.brake_edge
+    previous_accel = self.crv_launch_accel
+    self.crv_launch_accel = self.accel
+    if (edge is None or edge.ramp_s != BOSCH_A_LAUNCH_GAS_RAMP_S or edge.release_s >= edge.ramp_s or
+        self.bosch_braking or now_ns is None or not CC.longActive or CC.actuators.longControlState != LongCtrlState.pid or
+        not self.pitch_valid or not car.canValid or car.canTimeout or car.gasPressed or car.brakePressed or
+        self.accel <= 0.0 or self.accel < previous_accel or not math.isfinite(lookup)):
+      self.crv_launch_ns = None
+      return self.gas
+
+    # Arm once, on an actual standstill release. An interruption cannot re-arm a partial ramp.
+    if edge.release_s == 0.0:
+      self.crv_launch_ns = now_ns if car.standstill else None
+    if self.crv_launch_ns is None or abs((now_ns - self.crv_launch_ns) * 1e-9 - edge.release_s) > 2 * edge.dt:
+      self.crv_launch_ns = None
+      return self.gas
+    if edge.release_s <= CRV_LAUNCH_SETTLE_S:
+      return self.gas
+
+    # Applying the ramp to an already rate-limited value compounds the delay on each frame.
+    # Gradually target the ramp on the current lookup, still bounded by both original limits.
+    weight = (edge.release_s - CRV_LAUNCH_SETTLE_S) / (edge.ramp_s - CRV_LAUNCH_SETTLE_S)
+    return min(rate_limited, self.gas + weight * (edge.limit_gas(lookup) - self.gas))
 
   def stopping_flag(self, long_control_state) -> bool:
     """MVL 770d31735: stopping needs accel <= 0 as well, so a positive request is never held as a stop."""

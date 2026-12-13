@@ -155,3 +155,85 @@ def test_saturated_lookup_does_not_learn_even_below_accel_max(controller):
   assert controller.gas == 1600.
   assert controller.bosch_gas_factor == 2.
   assert not controller.crv_learner.history
+
+
+def release(controller, *, stopped=True, from_stop=True):
+  drive(controller, 100, speed=0. if stopped else 1., state="stopping" if from_stop else "pid", accel=-1.)
+  cc, cs = inputs(speed=0. if stopped else 1.)
+  cs.out.canValid, cs.out.canTimeout, cs.out.standstill = True, False, stopped
+  return cc, cs
+
+
+def test_sustained_departure_preserves_first_steps_and_both_limits(controller):
+  from opendbc.car.honda.bosch_longitudinal import BOSCH_A_RELEASE_GAS_START, CRV_LAUNCH_SETTLE_S
+  cc, cs = release(controller)
+  previous = 0.
+  legacy = 0.
+  lookup = (1. + .2) * 1600 / 2.2
+  for i in range(40):
+    accel, gas, _, braking = controller.update(cc, cs, 1., (100 + i) * TICK_NS)
+    edge = controller.brake_edge
+    legacy = edge.limit_gas(min(lookup, legacy + 60.))
+    assert not braking and accel == 1.
+    assert previous <= gas <= min(previous + 60., edge.limit_gas(lookup)) + 1e-9
+    if i == 0:
+      assert gas == BOSCH_A_RELEASE_GAS_START
+    if edge.release_s <= CRV_LAUNCH_SETTLE_S:
+      assert gas == pytest.approx(legacy)
+    if i == 20:
+      assert gas > legacy
+    previous = gas
+  assert previous == pytest.approx(lookup)
+  assert controller.crv_launch_ns is None and controller.bosch_gas_factor == 1.
+
+
+@pytest.mark.parametrize("issue", ["stop", "brake", "gas", "invalid_can", "timeout", "pitch", "coast", "drop", "clock"])
+def test_interruption_cancels_departure_and_cannot_resume_mid_ramp(controller, issue):
+  cc, cs = release(controller)
+  for i in range(10):
+    controller.update(cc, cs, .6, (100 + i) * TICK_NS)
+  assert controller.crv_launch_ns is not None
+  cc.actuators.longControlState = "stopping" if issue == "stop" else "pid"
+  cc.longActive = issue != "drop"
+  cs.out.brakePressed = issue == "brake"
+  cs.out.gasPressed = issue == "gas"
+  cs.out.canValid = issue != "invalid_can"
+  cs.out.canTimeout = issue == "timeout"
+  if issue == "pitch":
+    controller.observe_orientation([])
+  target = -1. if issue == "stop" else (0. if issue == "coast" else .6)
+  _, _, _, braking = controller.update(cc, cs, target, (120 if issue == "clock" else 110) * TICK_NS)
+  assert controller.crv_launch_ns is None
+  if issue == "stop":
+    assert braking
+    # A new departure after another stop gets a fresh release ramp.
+    drive(controller, 1, speed=0., start=111, accel=.6)
+    assert controller.gas == 35.
+  else:
+    drive(controller, 6, speed=0., start=111, accel=.6)
+    assert controller.crv_launch_ns is None
+
+
+@pytest.mark.parametrize("stopped,from_stop", [(False, True), (False, False), (True, False)])
+def test_rolling_or_ordinary_brake_release_uses_original_ramp(controller, stopped, from_stop):
+  cc, cs = release(controller, stopped=stopped, from_stop=from_stop)
+  for i in range(30):
+    prev = controller.bosch_last_gas
+    _, gas, force, _ = controller.update(cc, cs, .8, (100 + i) * TICK_NS)
+    lookup = (force + .2) * 1600 / 2.2
+    assert gas == pytest.approx(controller.brake_edge.limit_gas(min(lookup, prev + 60.)))
+    assert controller.crv_launch_ns is None
+
+
+def test_reducing_request_returns_to_ordinary_ramp_even_before_a_stop(controller):
+  cc, cs = release(controller)
+  for i in range(14):
+    controller.update(cc, cs, .8, (100 + i) * TICK_NS)
+  assert controller.crv_launch_ns is not None
+  before = controller.gas
+  _, gas, _, _ = controller.update(cc, cs, .4, 114 * TICK_NS)
+  assert controller.crv_launch_ns is None
+  assert gas == pytest.approx(controller.brake_edge.limit_gas(min(.6 * 1600 / 2.2, before + 60.)))
+  assert gas < before
+  controller.update(cc, cs, .8, 115 * TICK_NS)
+  assert controller.crv_launch_ns is None

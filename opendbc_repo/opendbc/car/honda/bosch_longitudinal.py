@@ -146,7 +146,7 @@ class BoschABrakeEdge:
 
   def limit_gas(self, gas: float) -> float:
     """Gas after a brake release rises from BOSCH_A_RELEASE_GAS_START to the lookup over ramp_s (shorter for a launch)."""
-    if self.braking or self.release_s >= self.ramp_s or gas <= BOSCH_A_RELEASE_GAS_START:
+    if self.braking or self.release_s >= self.ramp_s - 1e-9 or gas <= BOSCH_A_RELEASE_GAS_START:
       return gas
     return BOSCH_A_RELEASE_GAS_START + (gas - BOSCH_A_RELEASE_GAS_START) * self.release_s / self.ramp_s
 

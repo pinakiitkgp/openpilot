@@ -32,6 +32,8 @@ from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_s
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
+from openpilot.selfdrive.locationd.pitch_offset import (PitchOffsetLearner, SAVE_PERIOD as PITCH_OFFSET_SAVE_PERIOD,
+                                                         load_pitch_offset, save_pitch_offset)
 from openpilot.starpilot.car.hyundai.lateral_fault import LateralFaultLatch
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.vehicle_preferences import VehicleStartupPreferences
@@ -106,9 +108,13 @@ def _update_subaru_line_visibility(prev_vis: bool | None, timer: float, prob: fl
   return False, 0.0
 
 
+GPS_SERVICES = ['gpsLocationExternal', 'gpsLocation']
+
+
 class Controls:
   # defaults so a Controls built without __init__ (tests that set their own state) runs the stock path
   vgr_inverse = None
+  pitch_offset_learner: PitchOffsetLearner | None = None
 
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
@@ -158,9 +164,11 @@ class Controls:
     optional = list(
       dict.fromkeys(
         self.longitudinal_inputs.optional_services + ['starpilotCarState', 'deviceState', 'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates']
+        + GPS_SERVICES
       )
     )
     if optional:
+      # GNSS only feeds the pitch offset learner: missing or slow GPS must never alert or block engagement
       ignore = set(optional)
       self.sm = messaging.SubMaster(services + optional, poll='selfdriveState', ignore_alive=ignore, ignore_valid=ignore, ignore_avg_freq=ignore)
     else:
@@ -222,6 +230,10 @@ class Controls:
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
+    # Learns the slow accelerometer pitch bias against the GNSS altitude slope; applied only to CC.orientationNED
+    self.pitch_offset_learner = PitchOffsetLearner(load_pitch_offset(self.params))
+    self.pitch_offset_last_save = time.monotonic()
+    self.pitch_offset_last_saved = self.pitch_offset_learner.offset
 
     from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
     self.LoC = LongControl(self.CP, startup_preferences=self.vehicle_startup_preferences,
@@ -325,6 +337,28 @@ class Controls:
     if self.sm.updated["deviceMotion"]:
       device_motion = Pose.from_device_motion(self.sm['deviceMotion'])
       self.calibrated_pose = self.pose_calibrator.build_calibrated_pose(device_motion)
+    self.update_pitch_offset()
+
+  def update_pitch_offset(self):
+    if self.pitch_offset_learner is None:
+      return
+    # external receiver (10 Hz) when it is alive, otherwise the internal one (1 Hz); never both
+    gps_service = 'gpsLocationExternal' if self.sm.alive['gpsLocationExternal'] else 'gpsLocation'
+    if self.calibrated_pose is not None and self.sm.updated[gps_service]:
+      gps = self.sm[gps_service]
+      self.pitch_offset_learner.update(self.sm.logMonoTime[gps_service] * 1e-9, float(self.calibrated_pose.orientation.xyz[1]),
+                                       float(self.sm['carState'].vEgo), bool(self.sm.valid[gps_service] and gps.hasFix),
+                                       float(gps.altitude), float(gps.verticalAccuracy))
+    self.save_pitch_offset()
+
+  def save_pitch_offset(self, force=False):
+    if self.pitch_offset_learner is None:
+      return
+    now = time.monotonic()
+    offset = self.pitch_offset_learner.offset
+    if offset != self.pitch_offset_last_saved and (force or now - self.pitch_offset_last_save >= PITCH_OFFSET_SAVE_PERIOD):
+      save_pitch_offset(self.params, offset)
+      self.pitch_offset_last_save, self.pitch_offset_last_saved = now, offset
 
   def refresh_lane_change_policy(self, carstate, model_v2, now_ns):
     self.lane_change_policy = self.lane_change_preferences.sample(
@@ -928,7 +962,10 @@ class Controls:
     # Only calibrated (car) frame is relevant for the carcontroller
     CC.currentCurvature = self.curvature
     if self.calibrated_pose is not None:
-      CC.orientationNED = self.calibrated_pose.orientation.xyz.tolist()
+      orientation_ned = self.calibrated_pose.orientation.xyz.tolist()
+      if self.pitch_offset_learner is not None:
+        orientation_ned[1] -= self.pitch_offset_learner.offset  # roll and yaw untouched
+      CC.orientationNED = orientation_ned
       CC.angularVelocity = self.calibrated_pose.angular_velocity.xyz.tolist()
 
     CC.cruiseControl.override = CC.enabled and not CC.longActive and self.CP.openpilotLongitudinalControl
@@ -1111,31 +1148,34 @@ class Controls:
     next_overrun_log_ns = 0
     self.control_cycle_timing = ControlCycleTiming()
     self.publish_cycle_timing = ControlCycleTiming(phases=PUBLISH_PHASES)
-    while True:
-      started, cpu_started = time.monotonic_ns(), time.thread_time_ns()
-      self.update()
-      updated = time.monotonic_ns()
-      CC, lac_log = self.state_control()
-      controlled = time.monotonic_ns()
-      self.publish(CC, lac_log)
-      published = time.monotonic_ns()
-      # Report real blocking/scheduling costs after output; never alter authority.
-      if published - started > 50_000_000 and published >= next_overrun_log_ns:
-        next_overrun_log_ns = published + 5_000_000_000
-        cloudlog.event(
-          'controls_cycle_overrun',
-          update_ms=(updated - started) / 1e6,
-          control_ms=(controlled - updated) / 1e6,
-          publish_ms=(published - controlled) / 1e6,
-          wall_ms=(published - started) / 1e6,
-          cpu_ms=(time.thread_time_ns() - cpu_started) / 1e6,
-          control_phases=self.control_cycle_timing.snapshot(),
-          control_phases_complete=self.control_cycle_timing.complete,
-          publish_phases=self.publish_cycle_timing.snapshot(),
-          publish_phases_complete=self.publish_cycle_timing.complete,
-          error=True,
-        )
-      rk.monitor_time()
+    try:
+      while True:
+        started, cpu_started = time.monotonic_ns(), time.thread_time_ns()
+        self.update()
+        updated = time.monotonic_ns()
+        CC, lac_log = self.state_control()
+        controlled = time.monotonic_ns()
+        self.publish(CC, lac_log)
+        published = time.monotonic_ns()
+        # Report real blocking/scheduling costs after output; never alter authority.
+        if published - started > 50_000_000 and published >= next_overrun_log_ns:
+          next_overrun_log_ns = published + 5_000_000_000
+          cloudlog.event(
+            'controls_cycle_overrun',
+            update_ms=(updated - started) / 1e6,
+            control_ms=(controlled - updated) / 1e6,
+            publish_ms=(published - controlled) / 1e6,
+            wall_ms=(published - started) / 1e6,
+            cpu_ms=(time.thread_time_ns() - cpu_started) / 1e6,
+            control_phases=self.control_cycle_timing.snapshot(),
+            control_phases_complete=self.control_cycle_timing.complete,
+            publish_phases=self.publish_cycle_timing.snapshot(),
+            publish_phases_complete=self.publish_cycle_timing.complete,
+            error=True,
+          )
+        rk.monitor_time()
+    finally:
+      self.save_pitch_offset(force=True)
 
 
 def main():

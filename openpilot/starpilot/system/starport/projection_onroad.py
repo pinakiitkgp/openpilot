@@ -217,7 +217,7 @@ class ProjectionOnroad:
       self._lead_trend = projection_theme.LeadTrend()
       self.apply_theme(self.onroad, self.fonts, self._theme_overlay)
       if (gauge := getattr(self.onroad, 'cem_gauge', None)) is not None:
-        gauge.lead_badge_active = self._lead_badge_shows_stop
+        gauge.lead_badge_active = self._lead_badge_shows
       self._install_now_playing_card()
       if getattr(self.onroad, 'uniden', None):
         self.onroad.uniden.runtime_active = True
@@ -322,8 +322,8 @@ class ProjectionOnroad:
     except Exception:
       return math.nan
 
-  def _lead_badge_shows_stop(self, state) -> bool:
-    """The lead badge is drawn with a lead car under it, so a stop shows on the badge instead of as its own indicator."""
+  def _lead_badge_shows(self, state) -> bool:
+    """The lead badge is drawn with a lead car under it, so a stop or slowdown shows as the car's outline instead of as its own indicator."""
     appearance = getattr(state, 'appearance', None)
     if appearance is None or not appearance.show_lead_indicator:
       return False
@@ -354,8 +354,8 @@ class ProjectionOnroad:
       steering_pressed = False
     lane = lane_style(lateral, bool(state.cruise_active), lateral and steering_pressed)
     gauge = getattr(self.onroad, 'cem_gauge', None)
-    stop = getattr(gauge, 'merged_stop', None) if lead_present else None
-    self._theme.overlay(self.fonts, content, state, lead_present, lead=lead, trend=trend, stop=stop,
+    cue = getattr(gauge, 'merged_cue', None) if lead_present else None
+    self._theme.overlay(self.fonts, content, state, lead_present, lead=lead, trend=trend, cue=cue,
                         personality=getattr(self.native.ui_state, 'personality', None),
                         lane_state=lane, long_label=long_label, max_text=max_text)
 

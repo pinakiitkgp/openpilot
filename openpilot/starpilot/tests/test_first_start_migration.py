@@ -497,6 +497,18 @@ class TestFirstStartMigration(unittest.TestCase):
     self.assertEqual(self.values(), {'IsMetric': b'1', 'ForceStops': b'0'})
     self.assertEqual(migration.load_snapshot(next((self.storage / 'snapshots').iterdir())), original)
 
+  def test_initialized_dropped_slc_settings_with_stale_car_cache_still_boot(self):
+    # An install from before the StarPilot 7.1.0 sync has both the dropped SLC settings and a stale
+    # CarParams cache. Each auto-migration path refuses while the other condition holds, so this
+    # used to fail at boot unless the SLC keys are retired.
+    self.start()
+    original = {'SLCAdvanceSeconds': b'2', 'SLCConfirmationHigher': b'1', 'SLCConfirmationLower': b'1',
+                'SLCFallback': b'0', 'SLCOverride': b'1', 'CarParamsPersistent': b'incompatible persistent',
+                'CarParamsPrevRoute': b'incompatible route', 'IsMetric': b'1', 'ForceStops': b'0'}
+    self.write(original)
+    self.start()
+    self.assertEqual(self.values(), {'IsMetric': b'1', 'ForceStops': b'0'})
+
   def test_initialized_valid_car_caches_are_retained_without_archive(self):
     self.start()
     original = {key: b'envelope:' + key.encode() for key in self.cache.CACHE_KEYS}

@@ -20,7 +20,11 @@ PREFERENCES = frozenset({
 # Keys removed from the registry. Saved copies are archived at startup instead of blocking it.
 from openpilot.starpilot.honda_eps_settings import HONDA_EPS_PRESERVED_KEYS
 
-RETIRED_KEYS = frozenset({'DmTestingMode', 'ExperimentalEngage66Mph', 'ShareUsageStats'})
+RETIRED_KEYS = frozenset({'DmTestingMode', 'ExperimentalEngage66Mph', 'ShareUsageStats',
+                          # Dropped from the registry in the StarPilot 7.1.0 sync. Without these, an old install
+                          # that also has a stale CarParams cache fails to boot (MigrationRequired).
+                          'SLCAdvanceSeconds', 'SLCConfirmationHigher', 'SLCConfirmationLower', 'SLCFallback',
+                          'SLCOverride'})
 RENAMED_BOOL_KEYS = {'AndroidAutoEnabled': 'StarPortEnabled'}
 MAX_VALUE_BYTES = 32 * 1024 * 1024
 MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024

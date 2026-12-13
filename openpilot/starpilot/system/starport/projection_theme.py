@@ -112,7 +112,7 @@ def overlay(fonts, content, state, lead_present, lead=None, trend=None, personal
   if appearance is not None and appearance.show_lead_indicator:
     avoid, anchor = badge_placement(state, content)
     lead_badge(fonts, content, lead_present, lead, trend, personality=personality, avoid=avoid, anchor=anchor,
-               lane_state=lane_state, cue=cue)
+               lane_state=lane_state, cue=cue, lead_speed=lead_speed_of(lead))
   draw_long_chips(fonts, content, state, long_label, max_text)
 
 
@@ -306,6 +306,15 @@ LEAD_SPRITE, LEAD_SPRITE_BRAKE = 'lead_civic.png', 'lead_civic_brake.png'
 SPRITE_CAR_WIDTH = .898        # share of the sprite's width that is the car (the rest is rim light and shadow)
 SPRITE_GROUND = .814           # tyre contact, as a share of the sprite's height
 SPRITE_LAMPS = ((.152, .457), (.844, .457))
+# The dark lower-corner blocks of the rear view (wheel arch and tyre), (x0, y0, x1, y1) as shares of the sprite,
+# measured from the alpha/darkness of lead_civic.png: left x .08-.20, right x .80-.92, y .685-.795.
+SPRITE_TIRES = ((.080, .685, .200, .795), (.800, .685, .920, .795))
+TIRE_PASSES_PER_M = .3         # tread stripe passes per metre the lead travels (~2 m rolling circumference, ~0.6 stripes/rev visual)
+TIRE_MAX_PASSES = 6.           # stripe passes per second at most, so 20-60 fps never strobes or aliases (0.1-0.3 passes/frame)
+TIRE_STRIPES = 4               # stripes visible over a tire's height
+TIRE_DARK, TIRE_LIGHT = rl.Color(0, 0, 0, 80), rl.Color(150, 156, 168, 46)
+TIRE_MAX_DT = .1               # s: longest step the phase integrates; a longer gap (not drawn) just resumes
+_tire_state = {'phase': 0., 'last': None}
 BAR_FILL = rl.Color(236, 240, 246, 230)
 SPRITE_TINT = rl.Color(255, 255, 255, 255)  # rl.WHITE is a tuple in some pyray builds; _fade needs a Color
 
@@ -646,18 +655,24 @@ LANE_LKAS = rl.Color(240, 242, 245, 255)  # lateral on: filled white dashes
 LANE_ACC = rl.Color(190, 195, 204, 255)  # ACC only: hollow white/grey dashes
 
 
-def _lane_line(cx, side, lane, y, stroke, style, steps=8):
-  """One lane line as perspective dashes: filled white (lkas), hollow white (acc), filled grey (override), old fade (off)."""
+def _lane_line(cx, side, lane, y, stroke, style, steps=8, phase=0.):
+  """One lane line as perspective dashes: filled white (lkas), hollow white (acc), filled grey (override), old fade (off).
+  `phase` (0..1 of a dash period) slides the dashes toward the viewer, clipped to the road; 0 is the resting layout."""
   ink = LANE_OVERRIDE if style == 'override' else LANE_LKAS if style == 'lkas' else LANE_ACC if style == 'acc' else BAR_FILL
+  step = (ROAD_FAR - 1) / steps
   for i in range(steps):
-    z0 = 1 + (ROAD_FAR - 1) * i / steps
-    z1 = 1 + (ROAD_FAR - 1) * (i + 1) / steps
+    z0 = 1 + step * i
     if style == 'off':
+      z1 = z0 + step
       rl.draw_line_ex(rl.Vector2(cx + side * lane / z0, y(z0)), rl.Vector2(cx + side * lane / z1, y(z1)),
                       max(1., stroke / z0), _fade(BAR_FILL, 200 - 150 * i / steps))
+  if style == 'off':
+    return
+  for k in range(-1, steps // 2 + 1):  # a dash every other step; the phase moves them down toward z=1 and the next one in at the far end
+    z0, z1 = 1 + step * 2 * (k - phase), 1 + step * (2 * (k - phase) + 1)
+    z0, z1 = max(1., z0), min(ROAD_FAR, z1)
+    if z0 >= z1:
       continue
-    if i % 2:
-      continue  # dashed, like the cluster's lane segments
     width = 2.9 if style == 'lkas' else 1.6 if style == 'override' else 2.4
     h0, h1 = max(1.5, stroke * width / z0) / 2, max(1.5, stroke * width / z1) / 2
     a, b = cx + side * lane / z0, cx + side * lane / z1
@@ -665,8 +680,8 @@ def _lane_line(cx, side, lane, y, stroke, style, steps=8):
     if style != 'acc':
       _fill(quad, lambda _: ink)
     edge = max(1.5, h0 * .5)
-    for k in range(4):  # every dash is closed on all four sides, so the hollow ones read as outlines
-      p, q = quad[k], quad[(k + 1) % 4]
+    for n in range(4):  # every dash is closed on all four sides, so the hollow ones read as outlines
+      p, q = quad[n], quad[(n + 1) % 4]
       rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge * 2.2, LANE_EDGE)
       rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge, ink)
 
@@ -689,10 +704,11 @@ CAR_OUTLINE = _CAR_HALF + [(-fx, fy) for fx, fy in reversed(_CAR_HALF)]
 
 
 def lead_badge(fonts, content, present, lead=None, trend=None, now=None, personality=None, avoid=None, anchor=None,
-               lane_state='off', cue=None):
+               lane_state='off', cue=None, lead_speed=None):
   """Lead car on the following-distance bars, like the Honda cluster: the Civic sits closer at 1 bar and further away
   at 3. A soft halo carries the state: yellow while the lead holds speed, red with its brake lamps lit while it brakes
-  (pulsing when it brakes hard), teal while it pulls away. `cue` outlines the car itself: 'stopping' red, 'slowing' yellow."""
+  (pulsing when it brakes hard), teal while it pulls away. `cue` outlines the car itself: 'stopping' red, 'slowing' yellow.
+  `lead_speed` (m/s, None = still) rolls the car's tyres: tread scrolls with the lead's speed and stops when it does."""
   state = trend or STEADY if present else STEADY
   braking = state == BRAKING
   accent = LEAD_RED if braking or (present and cue == STOPPING) else LEAD_TEAL if state == PULLING_AWAY else LEAD_YELLOW
@@ -702,6 +718,7 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   # brake lamps also stay lit while the lead is stopped, like a real car held on its brakes (Peter, 2026-12-01)
   lamps = braking or lead_stopped(lead) if present else False
 
+  phase = tire_phase(lead_speed if present else None, now)  # one roll phase drives the tyres and the lane dashes
   g = badge_geometry(content, personality, avoid, anchor)
   cx, y, lane = g['cx'], g['y'], g['lane']
   car_w, ground = g['car_width'], g['car_ground']
@@ -713,7 +730,7 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   # lane lines from the near edge into the distance; their look carries the lateral / ACC-only / override state
   stroke = max(1.5, g['unit'] * .085)
   for side in (-1, 1):
-    _lane_line(cx, side, lane, y, stroke, lane_state)
+    _lane_line(cx, side, lane, y, stroke, lane_state, phase=phase)
 
   # one bar per distance step, drawn on the road in perspective
   for near, far in g['bars']:
@@ -743,8 +760,43 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
     lit = lead_sprite(fonts, LEAD_SPRITE_BRAKE, sprite_w)
     if lit is not None:
       rl.draw_texture_pro(lit, source, dest, rl.Vector2(0, 0), 0., _fade(SPRITE_TINT, 255 * pulse))
+  _draw_tires(x0, y0, sprite.width, sprite.height, phase)
+  if lamps:
     for fx, fy in SPRITE_LAMPS:
       _glow(x0 + sprite.width * fx, y0 + sprite.height * fy, car_w * .2, _fade(LEAD_RED, 120 * pulse), _fade(LEAD_RED, 0))
+
+
+def lead_speed_of(lead):
+  """The lead's own speed in m/s for the tyre roll: the XCP radar speed when there is one, else vEgo + vRel. None = unknown."""
+  if lead is None:
+    return None
+  v = lead.v_lead_xcp if math.isfinite(lead.v_lead_xcp) else lead.v_ego + lead.v_rel
+  return max(0., v) if math.isfinite(v) else None
+
+
+def tire_phase(speed, now):
+  """Tread phase in stripe periods, advanced by speed * dt (rate capped at TIRE_MAX_PASSES), so it only ever grows smoothly:
+  a speed change changes the slope, never the value. Frozen at zero speed; speed None resets the clock (no animation)."""
+  st = _tire_state
+  last, st['last'] = st['last'], (now if speed is not None else None)
+  if speed is None or not math.isfinite(speed) or last is None or now < last:
+    return st['phase']
+  rate = min(max(speed, 0.) * TIRE_PASSES_PER_M, TIRE_MAX_PASSES)
+  st['phase'] = (st['phase'] + rate * min(now - last, TIRE_MAX_DT)) % 1.
+  return st['phase']
+
+
+def _draw_tires(x0, y0, w, h, phase):
+  """Low-contrast tread stripes scrolling down each tyre block, clipped to it: one dark and one light band per period."""
+  for fx0, fy0, fx1, fy1 in SPRITE_TIRES:
+    rx, ry, rw, rh = x0 + w * fx0, y0 + h * fy0, w * (fx1 - fx0), h * (fy1 - fy0)
+    period = rh / TIRE_STRIPES
+    rl.begin_scissor_mode(int(rx), int(ry), max(1, round(rw)), max(1, round(rh)))
+    for i in range(-1, TIRE_STRIPES + 1):
+      y = ry + (i + phase) * period
+      rl.draw_rectangle_rec(rl.Rectangle(rx, y, rw, period * .45), TIRE_DARK)
+      rl.draw_rectangle_rec(rl.Rectangle(rx, y + period * .5, rw, period * .2), TIRE_LIGHT)
+    rl.end_scissor_mode()
 
 
 def cue_pulse(cue, now):

@@ -174,6 +174,146 @@ def test_stopping_adds_pulsing_red_glows_over_both_tail_lamps(monkeypatch):
   assert glows == []
 
 
+def _roll(speeds, dt=.033, t0=100.):
+  """Tread phase after each step of `speeds`, as an unwrapped running total (phase itself wraps at 1)."""
+  theme._tire_state.update(phase=0., last=None)
+  theme.tire_phase(0., t0)
+  out, total, prev = [], 0., 0.
+  for i, v in enumerate(speeds):
+    p = theme.tire_phase(v, t0 + (i + 1) * dt)
+    total += (p - prev) % 1.
+    prev = p
+    out.append(total)
+  return out
+
+
+def test_tire_phase_grows_monotonically_while_moving():
+  p = _roll([8.] * 60)
+  assert all(b > a for a, b in zip(p, p[1:], strict=False))
+
+
+def test_tire_phase_is_frozen_when_the_lead_is_stopped_or_unknown():
+  assert _roll([0.] * 20) == [0.] * 20
+  theme._tire_state.update(phase=.3, last=None)
+  theme.tire_phase(5., 1.)
+  assert theme.tire_phase(None, 1.1) == pytest.approx(.3)  # None: no animation, clock reset
+  assert theme.tire_phase(5., 1.2) == pytest.approx(.3)    # first frame after the reset only restarts the clock
+
+
+def test_tire_rate_scales_with_speed_then_caps_below_strobe_rate():
+  slow, mid, fast, huge = (_roll([v] * 30)[-1] / (30 * .033) for v in (2., 10., 30., 80.))
+  assert slow < mid < fast == pytest.approx(theme.TIRE_MAX_PASSES, rel=.02) and huge == pytest.approx(fast, rel=.02)
+  assert slow == pytest.approx(2. * theme.TIRE_PASSES_PER_M, rel=.02)
+  # at 20 fps the capped rate still moves under a third of a stripe period per frame: no aliasing jumps
+  assert theme.TIRE_MAX_PASSES / 20 < .34
+
+
+def test_tire_phase_is_continuous_across_speed_changes():
+  p = _roll([20.] * 10 + [10.] * 10 + [0.] * 10 + [15.] * 10)
+  steps = [b - a for a, b in zip(p, p[1:], strict=False)]
+  assert max(steps) <= theme.TIRE_MAX_PASSES * .033 + 1e-9  # never more than one capped frame's worth: no jumps
+  assert all(s >= 0 for s in steps)
+  assert steps[-1] > 0 and steps[22] == pytest.approx(0.)    # stopped means no movement, then it resumes smoothly
+
+
+def test_tire_phase_ignores_long_gaps_and_clock_going_backwards():
+  theme._tire_state.update(phase=0., last=None)
+  theme.tire_phase(10., 0.)
+  assert theme.tire_phase(10., 50.) <= theme.TIRE_MAX_PASSES * theme.TIRE_MAX_DT  # not drawn for a while: no big jump
+  before = theme.tire_phase(10., 50.)
+  assert theme.tire_phase(10., 40.) == before
+
+
+def test_lead_speed_prefers_xcp_then_ego_plus_rel():
+  assert theme.lead_speed_of(None) is None
+  assert theme.lead_speed_of(theme.LeadView(30., -2., 0., 20.)) == pytest.approx(18.)
+  assert theme.lead_speed_of(theme.LeadView(30., -2., 0., 20., 17.)) == pytest.approx(17.)
+  assert theme.lead_speed_of(theme.LeadView(30., -9., 0., 5.)) == 0.
+
+
+def test_tire_rects_sit_inside_the_sprite_and_mirror():
+  (a0, b0, a1, b1), (c0, d0, c1, d1) = theme.SPRITE_TIRES
+  assert 0 <= a0 < a1 < .5 < c0 < c1 <= 1 and (b0, b1) == (d0, d1)
+  assert a0 + c1 == pytest.approx(1.) and a1 + c0 == pytest.approx(1.)
+
+
+def test_tires_are_drawn_clipped_and_scroll_with_phase(monkeypatch):
+  calls = []
+  monkeypatch.setattr(theme.rl, 'begin_scissor_mode', lambda *a: calls.append(('begin', a)))
+  monkeypatch.setattr(theme.rl, 'end_scissor_mode', lambda: calls.append(('end',)))
+  monkeypatch.setattr(theme.rl, 'draw_rectangle_rec', lambda r, c: calls.append(('rect', r.y)))
+  theme._draw_tires(10., 20., 200, 200, 0.)
+  a = [c for c in calls if c[0] == 'rect']
+  calls.clear()
+  theme._draw_tires(10., 20., 200, 200, .5)
+  b = [c for c in calls if c[0] == 'rect']
+  assert [c[0] for c in calls][0] == 'begin' and [c[0] for c in calls].count('begin') == [c[0] for c in calls].count('end') == 2
+  assert len(a) == len(b) > 0 and all(y2 > y1 for (_, y1), (_, y2) in zip(a, b, strict=True))
+
+
+def _y(z):
+  return 100. + 300. / z  # near edge (z=1) lowest on screen (y=400), the horizon at 100
+
+
+def _dashes(monkeypatch, phase, style='lkas'):
+  """[(near-edge y, far-edge y)] of each lane dash of one line at `phase`, nearest last."""
+  quads = []
+  monkeypatch.setattr(theme, '_fill', lambda pts, color: quads.append(pts))
+  monkeypatch.setattr(theme.rl, 'draw_line_ex', lambda *a: None)
+  theme._lane_line(100., 1, 60., _y, 3., style, phase=phase)
+  return sorted((q[0][1], q[2][1]) for q in quads)
+
+
+def test_lane_dashes_rest_unchanged_at_phase_zero_and_repeat_each_period(monkeypatch):
+  rest = _dashes(monkeypatch, 0.)
+  assert len(rest) == 4 and rest[-1][0] == pytest.approx(400.)  # first dash starts at the near edge
+  assert [round(d[0], 3) for d in _dashes(monkeypatch, 1. - 1e-9)] == [round(d[0], 3) for d in rest]
+
+
+def test_lane_dashes_move_toward_the_viewer_and_speed_up_as_they_near(monkeypatch):
+  edge_near, edge_far = _y(1.), _y(theme.ROAD_FAR)
+  a, b = _dashes(monkeypatch, .30), _dashes(monkeypatch, .33)
+  # only whole dashes (not clipped at the road's ends), matched to their nearest successor in the next frame
+  whole = [d for d in a if d[0] < edge_near - 1e-6 and d[1] > edge_far + 1e-6]
+  moves = []
+  for near, far in whole:
+    nxt = min(b, key=lambda d: abs(d[0] - near))
+    moves.append(nxt[0] - near)
+  assert len(moves) >= 2 and all(m > 0 for m in moves)  # everything slides down the screen, toward the viewer
+  assert moves == sorted(moves)                          # and the nearer the dash, the more screen it covers
+
+
+def test_lane_dashes_stay_on_the_road(monkeypatch):
+  for ph in (0., .25, .5, .75, .99):
+    for near, far in _dashes(monkeypatch, ph):
+      assert _y(theme.ROAD_FAR) - 1e-6 <= far <= near <= 400. + 1e-6
+
+
+def test_off_lane_style_does_not_scroll(monkeypatch):
+  lines = []
+  monkeypatch.setattr(theme.rl, 'draw_line_ex', lambda a, b, w, c: lines.append((a.y, b.y)))
+  theme._lane_line(100., 1, 60., _y, 3., 'off', phase=0.)
+  rest = list(lines); lines.clear()
+  theme._lane_line(100., 1, 60., _y, 3., 'off', phase=.5)
+  assert lines == rest
+
+
+def test_badge_lane_dashes_share_the_tire_phase_and_freeze_when_stopped_or_gone(monkeypatch):
+  from unittest.mock import MagicMock
+  lane = []
+  monkeypatch.setattr(theme, 'rl', MagicMock())
+  monkeypatch.setattr(theme, '_lane_line', lambda *a, phase=0., **k: lane.append(phase))
+  theme._tire_state.update(phase=0., last=None)
+  seen = []
+  for present, speed, t in ((True, 10., 1.), (True, 10., 1.05), (True, 0., 1.1), (False, 10., 1.15)):
+    lane.clear()
+    theme.lead_badge(Fonts(), CONTENT, present, None, theme.STEADY, now=t, personality='standard', lead_speed=speed)
+    assert len(lane) == 2 and lane[0] == lane[1]  # both lines get the same phase
+    seen.append(lane[0])
+  assert seen[0] == 0. and seen[1] == pytest.approx(10. * theme.TIRE_PASSES_PER_M * .05)
+  assert seen[2] == seen[1] == seen[3]  # stopped, then no lead: the dashes hold their place, never jump
+
+
 def _gauge(slowdown, **data):
   state = SimpleNamespace(e2e_slowdown=slowdown)
   return state, SimpleNamespace(**{'text': '', 'indicator_type': IndicatorType.ROAD_CURVE, **data})

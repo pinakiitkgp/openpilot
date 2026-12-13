@@ -11,8 +11,10 @@ from openpilot.starpilot.models.receipt import process_start_ticks, read_pair_re
 from openpilot.starpilot.models.status import LaboratoryLoad, ModelLoad, ModelVariant
 from openpilot.starpilot.ui import clip
 from openpilot.starpilot.ui.models_state import model_display_text
-from openpilot.starpilot.ui.onroad_customization import JETLINK_SIZE, JETLINK_WIDGET
-from openpilot.starpilot.ui.presentation import FontRole
+from openpilot.starpilot.ui.onroad_customization import JETLINK_SIZE, JETLINK_WIDGET, widget_size
+from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadState, slc_action_occludes
+from openpilot.starpilot.ui.presentation import FontRole, Profile
+from openpilot.starpilot.ui.settings_geometry import elide_text
 
 GREEN = rl.Color(70, 200, 110, 255)
 ORANGE = rl.Color(255, 150, 60, 255)
@@ -218,3 +220,54 @@ class JetlinkStatusWidget:
           self.fonts.draw(card.title, FontRole.SEMI_BOLD, 28, start, rect.y + 47, TEXT)
     finally:
       clip.end_scissor_mode()
+
+
+COMPACT_MODEL_HEIGHT = 26
+COMPACT_MODEL_MAX_WIDTH = 156
+
+
+def _compact_model_fits(state: OnroadState, x: int, y: int, width: float) -> bool:
+  right, bottom = x + width, y + COMPACT_MODEL_HEIGHT
+  if slc_action_occludes(Profile.COMPACT, state, (x, y, right, bottom)):
+    return False
+  for key, pos in state.customization['layouts']['compact'].items():
+    if not pos['enabled'] or pos['x'] >= right or pos['y'] >= bottom:
+      continue
+    if ((key == 'rear_fog' and not state.ford_rear_fog_on) or
+        (key == 'nav_card' and state.navigation is None) or
+        (key == 'stopped_timer' and state.stopped_duration_s is None)):
+      continue
+    w, h = widget_size(state.customization, Profile.COMPACT, key)
+    if pos['x'] + w > x and pos['y'] + h > y:
+      return False
+  return True
+
+
+def render_compact_model(fonts, state: OnroadState) -> None:
+  """Keep the active model in the gap between MAX and the speed limit on comma 4."""
+  if (state.running_model is None or state.alert.size != AlertSize.NONE or state.reversing or
+      state.quick_select_open or state.slc_prompt_open):
+    return
+  big, name = state.running_model
+  tier = 'BIG' if big else 'SMALL'
+  role = FontRole.SEMI_BOLD
+  tier_width = fonts.measure(tier, role, 13).width
+  name = abbreviate_model_name(name)
+  name_width = COMPACT_MODEL_MAX_WIDTH - tier_width - 26
+  size = 15
+  while name and size > 12 and fonts.measure(name, role, size).width > name_width:
+    size -= 1
+  name = elide_text(fonts, name, role, size, name_width) if name else ''
+  width = tier_width + 18 + (8 + fonts.measure(name, role, size).width if name else 0)
+  x = round(238 - width / 2)
+  height = COMPACT_MODEL_HEIGHT
+  for y in (12, 48):
+    if _compact_model_fits(state, x, y, width):
+      break
+  else:
+    return
+  rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), 0.7, 8, rl.Color(15, 13, 23, 220))
+  for text, left, font_size, tint in ((tier, x + 9, 13, GREEN if big else ACCENT), (name, x + 17 + tier_width, size, TEXT)):
+    if text:
+      top, bottom = fonts.vertical_ink(text, role, font_size)
+      fonts.draw(text, role, font_size, left, round(y + (height - top - bottom) / 2), tint)

@@ -168,6 +168,7 @@ class UIState:
     self.experimental_mode: bool = self.params.get_bool("ExperimentalMode")
     self.navigation_enabled = self.params.get_bool("NavigationEnabled")
     self.nav_destination_set = self.params.get("NavDestination") is not None
+    self.driving_model_names = ("", "")
     self.jetlink_status_feed = None if self.replay_clock is not None else JetlinkStatusFeed()
     if self.jetlink_status_feed is not None:
       self.jetlink_status_feed.set_enabled(True)
@@ -335,8 +336,12 @@ class UIState:
 
   def _params_refresh_worker(self):
     drop_realtime()
+    from openpilot.starpilot.ui.onroad_jetlink import local_model_names
+    compact = not gui_app.big_ui()
     while True:
       self.update_params()
+      # Read modeld receipts off the render thread, never from the saved model pick.
+      self.driving_model_names = local_model_names() if compact and self.started else ("", "")
       time.sleep(PARAM_UPDATE_TIME)
 
   def _update_state(self) -> None:

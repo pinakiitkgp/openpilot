@@ -75,7 +75,9 @@ def read_status() -> JetlinkStatus:
     return JetlinkStatus()  # a Chestnut is fitted
   device = 'iPhone' if status.mode == 'ios' else 'Computer'
   port = status.port_state if status.port_state in ('connected', 'device') else None
-  raw_model = getattr(status, 'active_model', None) or getattr(status, 'model', None)
+  raw_model = getattr(status, 'active_model', None)
+  if not status.active and not raw_model:
+    raw_model = getattr(status, 'model', None)
   model = raw_model if isinstance(raw_model, str) else ''
   if not status.present:
     return JetlinkStatus(device, 'disconnected', port=port, model=model)

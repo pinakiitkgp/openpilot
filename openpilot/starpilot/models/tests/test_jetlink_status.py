@@ -93,3 +93,8 @@ def test_feed_stale_and_failed_reads_drop_latency_and_port():
   feed.read = lambda: 1 / 0
   feed.poll()
   assert feed.snapshot() == JetlinkStatus(state='unavailable')
+
+
+def test_active_name_never_falls_back_to_the_selected_model():
+  assert read(status(active=True, model='Fairy Tale 2', active_model='Light Speed 2')).model == 'Light Speed 2'
+  assert read(status(active=True, model='Fairy Tale 2', active_model=None)).model == ''

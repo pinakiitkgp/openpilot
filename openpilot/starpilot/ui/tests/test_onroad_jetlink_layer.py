@@ -255,3 +255,39 @@ def test_widget_shows_driving_model_only_when_jetlink_and_chestnut_are_off():
   drawn = [(c.args[0], c.args[2], c.args[5]) for c in fonts.draw.call_args_list]
   assert ('DRIVING MODEL', 20, onroad_jetlink.MUTED) in drawn
   assert ('RDF V4', 28, TEXT) in drawn
+
+
+@pytest.mark.parametrize('model,expected', [
+  ((False, 'Polaris Vega 2'), ['SMALL', 'Polaris Vega 2']),
+  ((True, 'Light Speed 2 (November 04, 2026)'), ['BIG', 'Light Speed 2']),
+  ((True, ''), ['BIG']),
+])
+def test_compact_model_label(model, expected):
+  from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
+  state = OnroadState(True, True, 15., 80., SpeedLimitObservation(), running_model=model)
+  fonts = _fake_fonts()
+  fonts.vertical_ink.return_value = (1, 13)
+  with patch.object(onroad_jetlink.rl, 'draw_rectangle_rounded') as pill:
+    onroad_jetlink.render_compact_model(fonts, state)
+    assert [call.args[0] for call in fonts.draw.call_args_list] == expected
+    bounds = pill.call_args.args[0]
+    assert 146 < bounds.x and bounds.x + bounds.width < 320 and bounds.y == 12
+
+
+def test_compact_model_moves_for_custom_widgets_and_yields_to_alerts():
+  from dataclasses import replace
+  from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, SpeedLimitObservation
+  state = OnroadState(True, True, 15., 80., SpeedLimitObservation(), running_model=(True, 'Light Speed 2'))
+  fonts = _fake_fonts()
+  fonts.vertical_ink.return_value = (1, 13)
+  with patch.object(onroad_jetlink.rl, 'draw_rectangle_rounded') as pill:
+    onroad_jetlink.render_compact_model(fonts, replace(state, alert=OnroadAlert(size=AlertSize.SMALL)))
+    onroad_jetlink.render_compact_model(fonts, replace(state, reversing=True))
+    pill.assert_not_called()
+    fog = state.customization['layouts']['compact']['rear_fog']
+    fog.update(enabled=True, x=220, y=0)
+    onroad_jetlink.render_compact_model(fonts, replace(state, ford_rear_fog_on=True))
+    assert pill.call_args.args[0].y == 48
+    state.customization['layouts']['compact']['speed_limit'].update(enabled=True, x=220, y=48)
+    onroad_jetlink.render_compact_model(fonts, replace(state, ford_rear_fog_on=True))
+    pill.assert_called_once()

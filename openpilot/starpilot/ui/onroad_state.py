@@ -245,6 +245,7 @@ class OnroadState:
   ford_rear_fog_source_ns: int = 0
   slc_offset_schedule: OffsetSchedule | None = None
   speed_display_offset_percent: float = 0.0
+  running_model: tuple[bool, str] | None = None  # fresh modelV2.big and the matching runtime name
 
   @property
   def display_speed_mps(self) -> float | None:

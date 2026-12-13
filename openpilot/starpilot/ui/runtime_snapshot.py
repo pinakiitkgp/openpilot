@@ -179,6 +179,24 @@ def _display_speed(value: Any) -> float | None:
   return max(0.0, speed) if math.isfinite(speed) else None
 
 
+def _running_model(ui: Any, model: Any | None) -> tuple[bool, str] | None:
+  # The status feed polls slower than modelV2. Follow the actual frame across
+  # a handover, showing only the tier until its name has caught up.
+  big = getattr(model, "big", None)
+  if type(big) is not bool:
+    return None
+  if getattr(ui, "replay_clock", None) is not None:
+    return big, ""
+  small_name, big_name = getattr(ui, "driving_model_names", ("", ""))
+  if not big:
+    return False, small_name
+  feed = getattr(ui, "jetlink_status_feed", None)
+  status = feed.snapshot() if feed is not None else None
+  if status is not None and status.state == "active":
+    return True, status.model
+  return True, big_name
+
+
 def _model_confidence(model: Any | None) -> float | None:
   try:
     predictions = model.meta.disengagePredictions
@@ -784,6 +802,7 @@ class RuntimeSnapshotAdapter:
                          stock_confidence_source_stamp_ns=int(sm.logMonoTime["modelV2"]) if display_model is not None else None,
                          stock_confidence_drive_frame=after if started else None,
                          model_confidence=_model_confidence(display_model),
+                         running_model=_running_model(ui, display_model),
                          lead_indicator_source_fresh=display_model is not None and display_radar is not None)
 
     ancillary_key = (bool(ui.started), int(ui.started_frame), confirmed_offroad)

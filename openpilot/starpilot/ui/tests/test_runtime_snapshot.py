@@ -1233,3 +1233,21 @@ def test_home_jetlink_model_name_and_gpu_share_existing_feed(phase, label, prese
   assert home.model_label == label
   assert home.gpu_present is present
   assert home.gpu_active is (phase == 'active')
+
+
+def test_running_model_follows_fresh_frames_through_jetlink_handover_and_fallback():
+  from openpilot.starpilot.models.jetlink_status import JetlinkStatus
+  ui = ui_fake()
+  ui.driving_model_names = ('Polaris Vega 2', '')
+  ui.jetlink_status_feed = Mock()
+  ui.jetlink_status_feed.snapshot.return_value = JetlinkStatus('Computer', 'ready', offer=True, model='Fairy Tale 2')
+  adapter = RuntimeSnapshotAdapter(ui)
+  ui.sm.put('modelV2', NS(big=False))
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.running_model == (False, 'Polaris Vega 2')
+  ui.sm.put('modelV2', NS(big=True))
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.running_model == (True, '')
+  ui.jetlink_status_feed.snapshot.return_value = JetlinkStatus('Computer', 'active', model='Light Speed 2')
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.running_model == (True, 'Light Speed 2')
+  ui.sm.put('modelV2', NS(big=False))
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.running_model == (False, 'Polaris Vega 2')
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW + 201_000_000).onroad.running_model is None

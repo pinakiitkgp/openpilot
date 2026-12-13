@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from openpilot.starpilot.system.starport import projection_theme as theme
@@ -19,45 +20,61 @@ class Fonts:
     pass
 
 
-class RecordingRl:
-  """Stands in for raylib: records every rounded rectangle so its bounds can be checked."""
-  def __init__(self, real):
-    self.real, self.rects = real, []
-
-  def __getattr__(self, name):
-    if name.startswith('draw_'):
-      return lambda *a, **k: None  # no GL window here: drawing is a no-op, shapes are recorded below
-    return getattr(self.real, name)
-
-  def draw_rectangle_rounded(self, rect, *a):
-    self.rects.append((rect.x, rect.y, rect.width, rect.height))
-
-  draw_rectangle_rounded_lines_ex = draw_rectangle_rounded
+def _alpha(h=60, w=80):
+  """A car-ish blob: a body with a roof bump, plus a faint ground shadow row that must not be outlined."""
+  a = np.zeros((h, w), np.uint8)
+  a[20:50, 10:70] = 255  # body
+  a[8:20, 25:55] = 255   # cabin
+  a[50:56, 10:70] = 97   # shadow, alpha ~.38
+  return a
 
 
-def _outline_rects(monkeypatch, cue):
-  rec = RecordingRl(theme.rl)
-  colors = []
-  monkeypatch.setattr(theme, 'rl', rec)
-  monkeypatch.setattr(theme, '_fade', lambda c, a: colors.append((c.r, c.g, c.b)) or c)
-  theme._cue_outline(640., 600., 120., 105., cue)
-  return rec.rects, colors
+def test_silhouette_follows_the_alpha_edge_not_a_box():
+  alpha = _alpha()
+  arr, pad = theme.cue_silhouette(alpha, 80 * theme.SPRITE_CAR_WIDTH)
+  out = arr[..., 3]
+  assert arr.shape[:2] == (alpha.shape[0] + 2 * pad, alpha.shape[1] + 2 * pad)
+  stroke = max(2, int(80 * theme.SPRITE_CAR_WIDTH * theme.CUE_STROKE))
+  # solid ring right outside the body edge and above the cabin roof...
+  assert out[pad + 30, pad + 10 - 2] > 200 and out[pad + 8 - 2, pad + 40] > 200
+  # ...but the cabin's shoulders stay hugged: beside the cabin, above the body, the ring is only stroke-thin
+  assert out[pad + 14, pad + 25 - stroke - 4] < out[pad + 14, pad + 25 - 1]
+  # glow fades with distance and ends inside the padding
+  row = out[pad + 30, :pad + 10]
+  assert all(row[i] <= row[i + 1] for i in range(len(row) - 1)) and row[0] < 10
+  # the faint shadow row is not part of the car: nothing solid hugs it
+  assert out[pad + 56 + 4, pad + 40] < 200
+  assert out[pad + 30, pad + 40] > 200  # behind the body itself, covered by the car sprite
+
+
+def test_silhouette_is_white_so_the_cue_colour_tints_it():
+  arr, _ = theme.cue_silhouette(_alpha(), 72.)
+  assert (arr[..., :3] == 255).all()
+
+
+def _drawn(monkeypatch, cue):
+  calls = []
+  tex = SimpleNamespace(width=100, height=80)
+  monkeypatch.setattr(theme, 'lead_silhouette', lambda fonts, name, w: (tex, 7))
+  monkeypatch.setattr(theme.rl, 'draw_texture_pro', lambda t, src, dest, origin, rot, color: calls.append((dest, color)))
+  theme._cue_outline(Fonts(), 100, 50., 40., cue)
+  return calls
 
 
 def test_outline_colour_follows_the_cue(monkeypatch):
   for cue, colour in ((theme.STOPPING, theme.LEAD_RED), (theme.SLOWING, theme.LEAD_YELLOW)):
-    rects, colors = _outline_rects(monkeypatch, cue)
-    assert rects and set(colors) == {(colour.r, colour.g, colour.b)}
+    (dest, color), = _drawn(monkeypatch, cue)
+    assert (color.r, color.g, color.b) == (colour.r, colour.g, colour.b)
+    assert (dest.x, dest.y) == (50. - 7, 40. - 7)  # padded texture is centred on the sprite
 
 
 def test_no_outline_without_a_cue(monkeypatch):
-  assert _outline_rects(monkeypatch, None)[0] == []
+  assert _drawn(monkeypatch, None) == []
 
 
-def test_outline_hugs_the_car_and_has_no_text_row(monkeypatch):
-  rects, _ = _outline_rects(monkeypatch, theme.STOPPING)
-  for x, y, w, h in rects:
-    assert x < 640. - 60. and x + w > 640. + 60. and w < 120. * 1.4 and h < 105. * 1.4
+def test_no_outline_when_the_silhouette_cannot_be_built(monkeypatch):
+  monkeypatch.setattr(theme, 'lead_silhouette', lambda *a: None)
+  theme._cue_outline(Fonts(), 100, 0., 0., theme.STOPPING)  # must not raise or draw
   assert not hasattr(theme, '_stop_row')
 
 

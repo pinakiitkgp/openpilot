@@ -356,6 +356,92 @@ def lead_sprite(fonts, name, width):
 
 
 
+CUE_ALPHA_MIN = .6             # fainter sprite pixels (ground shadow ~.38, rim light) are not the car body
+CUE_STROKE = .045              # solid outline width, as a share of the car's width
+CUE_GLOW = .17                 # how far the soft glow reaches beyond the car, same units
+CUE_GLOW_PEAK = .55            # glow opacity right at the stroke's edge
+
+
+def _blur(a, sigma):
+  """Separable gaussian blur of a float 2D array (same size, zero outside)."""
+  import numpy as np
+  r = max(1, int(math.ceil(3 * sigma)))
+  k = np.exp(-(np.arange(-r, r + 1) ** 2) / (2. * sigma * sigma))
+  k /= k.sum()
+  for axis in (0, 1):
+    p = np.pad(a, [(r, r) if i == axis else (0, 0) for i in range(2)])
+    a = sum(k[i] * np.take(p, np.arange(i, i + a.shape[axis]), axis=axis) for i in range(2 * r + 1))
+  return a
+
+
+def cue_silhouette(alpha, width):
+  """White RGBA array (uint8, padded all round) holding the car's silhouette outline: a solid stroke hugging the alpha
+  edge plus a soft glow fading outward. Drawn tinted behind the sprite, it traces the car, not a box. Returns
+  (array, pad): `pad` px of margin on every side."""
+  import numpy as np
+  stroke = max(2., width * CUE_STROKE)
+  reach = max(6., width * CUE_GLOW)
+  pad = int(math.ceil(stroke + reach * 1.6)) + 2
+  h, w = alpha.shape
+  mask = np.zeros((h + 2 * pad, w + 2 * pad), np.float32)
+  mask[pad:pad + h, pad:pad + w] = alpha >= CUE_ALPHA_MIN * 255
+  # stroke: the car's mask dilated by a disc (shifted maxima, anti-aliased by a 1 px blur); glow: that, blurred wide
+  r = int(math.ceil(stroke))
+  solid = mask.copy()
+  for dy in range(-r, r + 1):
+    for dx in range(-r, r + 1):
+      if 0 < dx * dx + dy * dy <= stroke * stroke:
+        np.maximum(solid, np.roll(np.roll(mask, dy, 0), dx, 1), out=solid)
+  edge = np.clip(_blur(solid, .7) * 1.15, 0., 1.)
+  glow = CUE_GLOW_PEAK * np.clip(_blur(solid, reach / 2.4) * 2., 0., 1.)
+  a = np.maximum(edge, glow)
+  out = np.empty(a.shape + (4,), np.uint8)
+  out[..., :3] = 255
+  out[..., 3] = np.clip(a * 255 + .5, 0, 255).astype(np.uint8)
+  return out, pad
+
+
+def _load_silhouette(path, width):
+  """(texture, pad) for the cue outline of the sprite at `width` px, or None when it cannot be built."""
+  from PIL import Image
+  if not path.is_file():
+    return None
+  import numpy as np
+  im = Image.open(path).convert('RGBA')
+  im = im.resize((width, max(1, round(im.height * width / im.width))), Image.BILINEAR)
+  arr, pad = cue_silhouette(np.asarray(im)[..., 3], width * SPRITE_CAR_WIDTH)
+  image = rl.gen_image_color(arr.shape[1], arr.shape[0], rl.BLANK)
+  try:
+    texture = rl.load_texture_from_image(image)
+  finally:
+    rl.unload_image(image)
+  if texture.id != 0:
+    rl.update_texture(texture, np.ascontiguousarray(arr))
+  if texture.id == 0:
+    return None
+  rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+  return texture, pad
+
+
+def lead_silhouette(fonts, name, width):
+  """Cached silhouette texture and padding for the lead sprite, or None (no outline) if it cannot be built."""
+  try:
+    cache = _sprites.setdefault(fonts, {})
+    key = ('cue', name, int(width))
+    if key not in cache:
+      if len(cache) >= SPRITE_CACHE * 2:
+        old = cache.pop(next(iter(cache)))
+        if old is not None:
+          tex = old[0] if isinstance(old, tuple) else old
+          rl.unload_texture(tex)
+      cache[key] = None  # a failed build is not retried every frame
+      if key[2] > 0:
+        cache[key] = _load_silhouette(LEAD_SPRITE_DIR / name, key[2])
+    return cache[key]
+  except Exception:
+    return None
+
+
 SPRITE_ASPECT = 247 / 256       # lead_civic.png height over width
 
 
@@ -619,11 +705,11 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   sprite = lead_sprite(fonts, LEAD_SPRITE, sprite_w)
   if sprite is None:
     _vector_car(cx, ground - car_w * .74, car_w, car_w * .74, lamps, pulse)
-    _cue_outline(cx, ground, car_w, car_h, cue)
     return
   x0, y0 = round(cx - sprite.width / 2), round(ground - sprite.height * SPRITE_GROUND)
   source = rl.Rectangle(0, 0, sprite.width, sprite.height)
   dest = rl.Rectangle(x0, y0, sprite.width, sprite.height)
+  _cue_outline(fonts, sprite_w, x0, y0, cue)
   rl.draw_texture_pro(sprite, source, dest, rl.Vector2(0, 0), 0., SPRITE_TINT)
   if lamps:
     lit = lead_sprite(fonts, LEAD_SPRITE_BRAKE, sprite_w)
@@ -631,15 +717,17 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
       rl.draw_texture_pro(lit, source, dest, rl.Vector2(0, 0), 0., _fade(SPRITE_TINT, 255 * pulse))
     for fx, fy in SPRITE_LAMPS:
       _glow(x0 + sprite.width * fx, y0 + sprite.height * fy, car_w * .2, _fade(LEAD_RED, 120 * pulse), _fade(LEAD_RED, 0))
-  _cue_outline(cx, ground, car_w, car_h, cue)
 
 
-def _cue_outline(cx, ground, car_w, car_h, cue):
-  """Outline round the lead car itself: red while the planner is stopping, yellow while it is slowing, none otherwise."""
+def _cue_outline(fonts, sprite_w, x0, y0, cue):
+  """Silhouette outline of the lead car itself, drawn behind it: red while the planner is stopping, yellow while it is
+  slowing, none otherwise. It follows the sprite's alpha edge (cached texture), so no per-frame image work."""
   color = CUE_COLORS.get(cue)
   if color is None:
     return
-  pad = car_w * .1
-  frame = rl.Rectangle(cx - car_w / 2 - pad, ground - car_h - pad, car_w + 2 * pad, car_h + 2 * pad)
-  rl.draw_rectangle_rounded(frame, .18, 8, _fade(color, 36))
-  rl.draw_rectangle_rounded_lines_ex(frame, .18, 8, max(2., car_w * .035), _fade(color, 235))
+  built = lead_silhouette(fonts, LEAD_SPRITE, sprite_w)
+  if built is None:
+    return
+  tex, pad = built
+  rl.draw_texture_pro(tex, rl.Rectangle(0, 0, tex.width, tex.height), rl.Rectangle(x0 - pad, y0 - pad, tex.width, tex.height),
+                      rl.Vector2(0, 0), 0., _fade(color, 235))

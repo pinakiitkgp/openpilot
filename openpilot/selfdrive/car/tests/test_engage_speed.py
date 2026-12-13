@@ -106,13 +106,18 @@ def test_read_engage_at_set_speed_is_off_with_a_params_library_that_lacks_the_ke
   assert not read_engage_at_set_speed(OldParams())
 
 
-def test_set_speed_assist_always_keeps_the_current_speed():
-  # Experimental on the stock planner: no jump to the engage speed, even with Engage at set speed on.
-  assert engage_initial_speed(40, True, True, True, set_speed_assist=True) == 40
-  for at_set_speed in (False, True):
-    assert engage_keeps_speed(True, True, True, at_set_speed)
-    for speed in (13, 30, 75):
-      assert round(_stock_experimental(speed, at_set_speed, assist=True)) == speed
+def test_engage_at_set_speed_applies_with_set_speed_assist_on():
+  # Owner's call (2026-12-13): the toggle wins over Set Speed Assist's keep-current-speed on a fresh engage.
+  assert engage_initial_speed(40, True, True, True, set_speed_assist=True) == E2E_ENGAGE_SPEED_KPH
+  assert not engage_keeps_speed(True, True, True, True)
+  assert round(_stock_experimental(30, True, assist=True)) == 66
+  assert round(_stock_experimental(75, True, assist=True)) == 75
+  assert round(_stock_experimental(30, True, engage_mph=45, assist=True)) == 45
+  # Toggle off: assist still keeps the current speed.
+  assert engage_initial_speed(40, True, True, False, set_speed_assist=True) == 40
+  assert engage_keeps_speed(True, True, True, False)
+  for speed in (13, 30, 75):
+    assert round(_stock_experimental(speed, False, assist=True)) == speed
   # Chill and the StarPilot planner do not change with the setting.
   assert engage_keeps_speed(False, True, set_speed_assist=True)
   assert not engage_keeps_speed(True, False, set_speed_assist=True)

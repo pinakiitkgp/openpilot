@@ -71,8 +71,8 @@ def read_engage_at_set_speed(params) -> bool:
     return False
 
 
-# Set Speed Assist (default off) makes the set speed a target the car pulls toward in Experimental Mode, so with
-# it on an engage does not jump to the engage speed: SET takes the current speed and RES the last set speed, as in Chill.
+# Set Speed Assist (default off) makes the set speed a target the car pulls toward in Experimental Mode. With it on, an
+# engage keeps the current speed (SET) unless Engage at set speed is on, which takes priority (owner, 2026-12-13).
 # The string matches set_speed_assist.controller.PARAM; importing that module here would pull modeld into card.
 SET_SPEED_ASSIST_KEY = "SetSpeedAssist"
 
@@ -104,7 +104,7 @@ def read_engage_speed_mph(params) -> int:
 
 def engage_initial_speed(saved: object, experimental_mode: bool, stock_planner: bool, at_set_speed: bool = False,
                          set_speed_assist: bool = False, engage_mph: int = ENGAGE_SPEED_DEFAULT_MPH) -> object:
-  if at_set_speed and experimental_mode and stock_planner and not set_speed_assist:
+  if at_set_speed and experimental_mode and stock_planner:
     return int(round(engage_mph * CV.MPH_TO_KPH))
   return saved
 
@@ -112,10 +112,10 @@ def engage_initial_speed(saved: object, experimental_mode: bool, stock_planner: 
 # Peter's call (2026-10-22): with the stock planner in Chill, a fresh engage keeps the current speed even
 # below the 25 mph initial speed, so lifting off after SET does not brake back up to 25 mph. Below
 # V_CRUISE_MIN (about 5 mph) the saved initial speed still applies.
-# Experimental follows the same rule unless Engage at set speed is on (Set Speed Assist always keeps the speed).
+# Experimental follows the same rule unless Engage at set speed is on (also with Set Speed Assist on).
 def engage_keeps_speed(experimental_mode: bool, stock_planner: bool, set_speed_assist: bool = False,
                        at_set_speed: bool = False) -> bool:
-  return stock_planner and (not experimental_mode or set_speed_assist or not at_set_speed)
+  return stock_planner and (not experimental_mode or not at_set_speed)
 
 
 def min_set_speed_kph(icbm: bool, is_metric: bool) -> float:

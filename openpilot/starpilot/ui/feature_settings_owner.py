@@ -1380,7 +1380,7 @@ class FeatureSettingsOwner:
       engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
                                            reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
                                                   "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +
-                                                  "With Set Speed Assist on, engaging always keeps the current speed.")
+                                                  "Applies with Set Speed Assist on too.")
       rows.append(engage_at_set_speed)
       if engage_at_set_speed.value == "On":
         rows.append(self._engage_speed_row(self.authority("preferences")))

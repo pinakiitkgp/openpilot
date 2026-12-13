@@ -110,7 +110,7 @@ DESCRIPTIONS = {
                      'The model still makes every slowdown. Turns off Add Extra Boost while on.'),
   'ExperimentalEngageAtSetSpeed': ('With the upstream planner in Experimental mode, engaging sets the engage speed below ' +
                                    '(30-66 mph) or the current speed if faster. Off keeps the current speed, as in Chill. ' +
-                                   'With Set Speed Assist on, engaging always keeps the current speed.'),
+                                   'Applies with Set Speed Assist on too.'),
   'ExperimentalEngageSpeedMph': ('The speed a fresh engage sets with the upstream planner in Experimental mode, 30 to 66 mph, ' +
                                  'or the current speed if faster. Shown when Engage at set speed in Experimental is on.'),
   'FasterLeadTakeoff': ('Improves launches from a stop and responds sooner when a lead starts moving. ' +

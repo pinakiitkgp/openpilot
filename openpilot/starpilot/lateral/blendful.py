@@ -11,8 +11,9 @@ See LICENSE.blendful.md in this directory for the full license.
 # lane lines when they are clear, decays that trust when the model intends to move the plant off lane (cones, turns,
 # intersections), and yields the correction back to the laneless model path otherwise.
 # Mutual exclusion with starpilot Lane Centering is the caller's contract: modeld enables Blendful only while the
-# `Blendful` param is set and `LaneCentering` is not, and the lane centering host refuses to run while Blendful is
-# enabled. Both features never apply at the same time.
+# `Blendful` param is set, `LaneCentering` is not, and the model is custom (so LaneCentering wins when both toggles
+# are on), and publishes that as starpilotBlendfulState.enabled. The lane centering host refuses to run only while
+# that message says Blendful is really running; a missing or stale message lets Lane Centering run.
 import numpy as np
 
 from openpilot.common.filter_simple import FirstOrderFilter

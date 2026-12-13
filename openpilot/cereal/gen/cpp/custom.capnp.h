@@ -16053,6 +16053,8 @@ public:
 
   inline  ::uint64_t getModelMonoTime() const;
 
+  inline bool getEnabled() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -16107,6 +16109,9 @@ public:
 
   inline  ::uint64_t getModelMonoTime();
   inline void setModelMonoTime( ::uint64_t value);
+
+  inline bool getEnabled();
+  inline void setEnabled(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -39432,6 +39437,20 @@ inline  ::uint64_t StarPilotBlendfulState::Builder::getModelMonoTime() {
 inline void StarPilotBlendfulState::Builder::setModelMonoTime( ::uint64_t value) {
   _builder.setDataField< ::uint64_t>(
       ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotBlendfulState::Reader::getEnabled() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotBlendfulState::Builder::getEnabled() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotBlendfulState::Builder::setEnabled(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
 }
 
 }  // namespace

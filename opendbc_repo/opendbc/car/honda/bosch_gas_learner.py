@@ -20,7 +20,8 @@ slot's raw value is loaded (a never-learned ECON-on slot starts from the ECON-of
 to it over ECON_RAMP_S (a snap would step the gas; the 7.5 s filter alone would leave the wrong factor applied for ~15 s), learning
 is frozen for ECON_FREEZE_S and the lag deque is cleared so no sample from the old mode reaches the new slot. If ECON never changes
 set_econ is a no-op and the learner is bit-identical to before (tests/bosch_gas_learner_frozen_pre_econ.py is the old class).
-The ECON-on slot is memory only: it is seeded from the ECON-off value at each start (a new Params key would be needed to save it).
+The ECON-on slot is saved in its own key (HondaGasFactorEconParams, 0.0 = unset); with no valid saved value it is seeded
+from the ECON-off value at each start, as before.
 Evidence: static + unit tests only. Route replay (163/165) found no resolved ECON gain difference at 15-25 m/s
 (k_on/k_off 0.97, CI 0.88-1.07), so the split is protective, not a tuning claim.
 """
@@ -52,6 +53,8 @@ ECON_FREEZE_S = 2.0  # no learning for this long after an ECON change
 ECON_FREEZE_TICKS = int(round(ECON_FREEZE_S / LEARNER_DT))
 ECON_RAMP_S = 1.0  # the applied gas factor moves to the new slot's value over this long
 ECON_RAMP_TICKS = int(round(ECON_RAMP_S / LEARNER_DT))
+
+ECON_SAVED_LO = 0.3  # lowest saved ECON-on value accepted (the lowest gas floor of any calibration); below this = unset
 
 PITCH_DEADBAND = 0.02  # rad
 CIVIC_PITCH_BIAS = 0.013  # rad; this device mount, 18/18 ns routes
@@ -117,12 +120,15 @@ class CivicGasLearner:
     self.learning = False
     self.last_gas_error = 0.0
 
-  def load(self, gasfactor: float, windfactor: float):
-    """Saved values start both the learned and the applied factor, so there is no startup transient."""
+  def load(self, gasfactor: float, windfactor: float, econ_gas: float | None = None):
+    """Saved values start both the learned and the applied factor, so there is no startup transient.
+    econ_gas is the saved ECON-on slot; None, non-finite or outside HARD_LO..HARD_HI means unset (seeded from the off slot)."""
     self.raw_gasfactor = self.gasfactor = safe_clamp(gasfactor, self.calib.gas_hard_lo)
     self.econ_on = False  # a load is a (re)start: the saved value is the ECON-off slot
     self._econ_slot_off = self.raw_gasfactor  # stored raw value of the ECON-off slot while ECON is on
-    self._econ_slot_on = None  # ECON-on slot's stored raw value; None = never learned, seeded from off on first use
+    # ECON-on slot's stored raw value; None = never learned, seeded from off on first use
+    self._econ_slot_on = None if econ_gas is None or not math.isfinite(econ_gas) or not (ECON_SAVED_LO <= econ_gas <= HARD_HI) \
+      else safe_clamp(econ_gas, self.calib.gas_hard_lo)
     self._freeze_ticks = 0
     self._ramp_ticks = 0
     self.raw_windfactor = self.windfactor = safe_clamp(windfactor)
@@ -134,6 +140,11 @@ class CivicGasLearner:
   def off_gasfactor(self) -> float:
     """Raw gas factor of the ECON-off slot (what gets saved), whichever slot is active."""
     return self._econ_slot_off if self.econ_on else self.raw_gasfactor
+
+  @property
+  def econ_gasfactor(self) -> float | None:
+    """Raw gas factor of the ECON-on slot (what gets saved), whichever slot is active; None if it was never learned or loaded."""
+    return self.raw_gasfactor if self.econ_on else self._econ_slot_on
 
   def set_econ(self, econ_on: bool):
     """Switch gas-factor slot on an ECON change; a no-op when the state is unchanged."""

@@ -308,10 +308,12 @@ class BoschLongitudinal:
       self.coast_a_ego = None
       self.coast_guard_s = self.coast_guard_hold_s = self.coast_guard_accel = 0.0
 
-  def set_factors(self, gas, wind):
+  def set_factors(self, gas, wind, gas_econ=None):
+    self.bosch_gas_factor_econ = None  # saved ECON-on gas factor; only the Civic learner has the slot
     if self.civic_learner is not None:
-      self.civic_learner.load(gas, wind)
+      self.civic_learner.load(gas, wind, gas_econ)
       self.bosch_gas_factor = self.civic_learner.raw_gasfactor
+      self.bosch_gas_factor_econ = self.civic_learner.econ_gasfactor
       self.bosch_wind_factor = self.civic_learner.raw_windfactor
       return
     self.bosch_gas_factor = float(gas) if math.isfinite(gas) and 0.01 <= gas <= 3.0 else 1.0
@@ -505,6 +507,7 @@ class BoschLongitudinal:
                    pitch=self.pitch, at_accel_max=at_accel_max)
     # Saved values are the learned factors; the applied ones trail them through the filter.
     self.bosch_gas_factor = learner.off_gasfactor  # saved value = the ECON-off slot, whichever slot is active
+    self.bosch_gas_factor_econ = learner.econ_gasfactor  # saved separately; None until the ECON-on slot is learned or loaded
     self.bosch_wind_factor = learner.raw_windfactor
     gas_lookup_force = gas_pedal_force + self.gas_alpha
     lookup = gas_lookup_accel(gas_lookup_force, hill_brake, self.launch_learner.gain if self.launch_open else learner.gasfactor,

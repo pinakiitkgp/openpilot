@@ -209,3 +209,142 @@ def test_other_cars_do_not_parse_econ_status():
   assert 545 not in parsers[Bus.pt].addresses
   cs.update(parsers)
   assert cs.econ_on is False
+
+
+# ---- ECON-on slot persistence (HondaGasFactorEconParams; 0.0 = unset) ----
+class _EconParams:
+  def __init__(self, gas=1.0, wind=1.0, econ=0.0):
+    self.values = {"HondaGasFactorParams": gas, "HondaWindFactorParams": wind, "HondaGasFactorEconParams": econ}
+
+  def get(self, key, return_default=False):
+    return self.values[key]
+
+  def put(self, key, value, block=False):
+    self.values[key] = value
+
+
+def test_load_econ_slot_valid_value_is_kept_and_used_on_first_switch():
+  lr = gl.CivicGasLearner(1.0, 1.0)
+  lr.load(1.1, 0.9, 1.35)
+  assert lr._econ_slot_on == 1.35 and lr.econ_gasfactor == 1.35 and lr.off_gasfactor == 1.1
+  lr.set_econ(True)
+  assert lr.raw_gasfactor == 1.35 and lr.econ_gasfactor == 1.35 and lr.off_gasfactor == 1.1
+
+
+def test_load_econ_unset_matches_old_behaviour():
+  for econ in (None, 0.0):
+    lr = gl.CivicGasLearner(1.0, 1.0)
+    lr.load(1.2, 0.9, econ)
+    assert lr._econ_slot_on is None and lr.econ_gasfactor is None
+    lr.set_econ(True)
+    assert lr.raw_gasfactor == 1.2  # seeded from the off slot
+  a, b = gl.CivicGasLearner(1.0, 1.0), gl.CivicGasLearner(1.0, 1.0)
+  a.load(1.2, 0.9)
+  b.load(1.2, 0.9, None)
+  assert vars(a).keys() == vars(b).keys() and all(vars(a)[k] == vars(b)[k] for k in vars(a) if k != "_accel_deque")
+
+
+def test_load_econ_out_of_range_or_nan_is_unset():
+  for bad in (float("nan"), float("inf"), -float("inf"), 0.29, 1.61, -1.0, 3.0):
+    lr = gl.CivicGasLearner(1.0, 1.0)
+    lr.load(1.2, 0.9, bad)
+    assert lr._econ_slot_on is None and lr.econ_gasfactor is None, bad
+  lr = gl.CivicGasLearner(1.0, 1.0)
+  lr.load(1.2, 0.9, 0.4)  # valid for storage but under the Civic floor: clamped like any load
+  assert lr._econ_slot_on == gl.CIVIC_CALIB.gas_hard_lo
+
+
+def test_econ_gasfactor_tracks_the_active_slot():
+  lr = gl.CivicGasLearner(1.0, 1.0)
+  lr.load(1.1, 1.0, 1.3)
+  lr.set_econ(True)
+  lr.raw_gasfactor = 1.4
+  assert lr.econ_gasfactor == 1.4 and lr.off_gasfactor == 1.1
+  lr.set_econ(False)
+  assert lr.econ_gasfactor == 1.4 and lr.off_gasfactor == lr.raw_gasfactor == 1.1
+
+
+def test_controller_set_factors_exposes_econ():
+  ctrl = _owner()
+  assert ctrl.bosch_gas_factor_econ is None
+  ctrl.set_factors(1.1, 0.9, 1.3)
+  assert ctrl.bosch_gas_factor == 1.1 and ctrl.bosch_gas_factor_econ == 1.3
+  ctrl.set_factors(1.1, 0.9)
+  assert ctrl.bosch_gas_factor_econ is None
+
+
+def test_persistence_round_trip_econ_slot(tmp_path):
+  from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+  meta = str(tmp_path / "meta.json")
+  ctrl = _owner()
+  params = _EconParams()
+  persist = BoschLearningParams(params, ctrl, meta_path=meta)  # first run writes the meta; econ unset
+  assert ctrl.bosch_gas_factor_econ is None
+  persist.persist(6500)
+  assert params.values["HondaGasFactorEconParams"] == 0.0  # unlearned slot is never written
+  for _ in range(100):
+    _tick(ctrl)
+  ctrl.civic_learner.set_econ(True)
+  ctrl.civic_learner.raw_gasfactor = 1.45
+  _tick(ctrl, econ_on=True)
+  persist.persist(6000 + 400)
+  assert params.values["HondaGasFactorEconParams"] == 0.0  # only slot 500 writes it
+  persist.persist(12500)
+  saved = params.values["HondaGasFactorEconParams"]
+  assert saved == ctrl.civic_learner.econ_gasfactor and 0.3 <= saved <= 1.6
+  puts = []
+  orig = params.put
+  params.put = lambda k, v, block=False: (puts.append(k), orig(k, v))
+  persist.persist(18500)
+  assert "HondaGasFactorEconParams" not in puts  # unchanged: no rewrite
+  # restart: a fresh controller loads both slots
+  ctrl2 = _owner()
+  BoschLearningParams(params, ctrl2, meta_path=meta)
+  assert ctrl2.bosch_gas_factor_econ == saved
+  assert ctrl2.civic_learner._econ_slot_on == saved and ctrl2.bosch_gas_factor == params.values["HondaGasFactorParams"]
+
+
+def test_persistence_bad_stored_econ_is_unset(tmp_path):
+  from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+  meta = str(tmp_path / "meta.json")
+  BoschLearningParams(_EconParams(), _owner(), meta_path=meta)  # record the meta so the reset path is not taken
+  for bad in (float("nan"), 7.0, 0.1, "garbage", 0.0):
+    ctrl = _owner()
+    BoschLearningParams(_EconParams(1.2, 0.9, bad), ctrl, meta_path=meta)
+    assert ctrl.bosch_gas_factor_econ is None and ctrl.bosch_gas_factor == 1.2, bad
+
+
+def test_persistence_missing_econ_key_is_unset_and_does_not_raise(tmp_path):
+  from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+  from opendbc.car.honda.tests.test_bosch_gas_learner import FakeParams  # no econ key at all (stale artifact)
+  meta = str(tmp_path / "meta.json")
+  fake = FakeParams(1.2, 0.9)
+  BoschLearningParams(fake, _owner(), meta_path=meta)
+  ctrl = _owner()
+  persist = BoschLearningParams(fake, ctrl, meta_path=meta)
+  assert ctrl.bosch_gas_factor_econ is None
+  persist.owner.bosch_gas_factor_econ = 1.3
+  persist.persist(6500)  # KeyError-free even if the put is refused
+  assert "HondaGasFactorEconParams" in fake.values  # FakeParams accepts the put; a real unregistered key is swallowed
+
+
+def test_version_reset_clears_the_econ_slot(tmp_path):
+  from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+  meta = str(tmp_path / "meta.json")
+  params = _EconParams(1.4, 0.7, 1.3)
+  ctrl = _owner()
+  BoschLearningParams(params, ctrl, meta_path=meta)  # no meta file: old math, reset
+  assert params.values == {"HondaGasFactorParams": ctrl.learner_start_gas, "HondaWindFactorParams": 1.0, "HondaGasFactorEconParams": 0.0}
+  assert ctrl.bosch_gas_factor_econ is None
+  params.values["HondaGasFactorEconParams"] = 1.3  # learned on the new math
+  ctrl2 = _owner()
+  BoschLearningParams(params, ctrl2, meta_path=meta)
+  assert ctrl2.bosch_gas_factor_econ == 1.3
+
+
+def test_other_cars_do_not_get_an_econ_slot(tmp_path):
+  from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+  cp = CarInterface.get_params(CAR.HONDA_ACCORD, gen_empty_fingerprint(), [], True, False, False)
+  ctrl = BoschLongitudinal(cp, CarControllerParams(cp))
+  BoschLearningParams(_EconParams(1.4, 0.7, 1.3), ctrl, meta_path=str(tmp_path / "meta.json"))
+  assert ctrl.bosch_gas_factor_econ is None

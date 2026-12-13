@@ -30,6 +30,12 @@ class BoschLearningParams:
       except (TypeError, ValueError, OverflowError, RuntimeError):
         value = 1.0
       factors.append(value)
+    try:
+      econ = float(params.get("HondaGasFactorEconParams", return_default=True))
+      if not math.isfinite(econ):
+        econ = None
+    except Exception:  # unregistered key (stale artifact), unreadable or malformed: ECON-on slot unset
+      econ = None
     version = getattr(owner, "learner_version", None)
     if version is not None and not _meta_matches(meta_path, version):
       # Saved factors came from different learner math: start this learner from its start value once and record it.
@@ -37,6 +43,12 @@ class BoschLearningParams:
       factors = [start_gas, 1.0]
       params.put("HondaGasFactorParams", start_gas)
       params.put("HondaWindFactorParams", 1.0)
+      if econ is not None:  # the ECON-on slot belongs to the same learner math: unset it too (0.0 = unset)
+        try:
+          params.put("HondaGasFactorEconParams", 0.0)
+        except Exception:
+          pass
+        econ = None
       try:
         tmp = meta_path + ".tmp"
         with open(tmp, "w") as f:
@@ -44,8 +56,9 @@ class BoschLearningParams:
         os.replace(tmp, meta_path)
       except OSError:
         pass
-    owner.set_factors(*factors)
+    owner.set_factors(*factors, gas_econ=econ)
     self.saved = (owner.bosch_gas_factor, owner.bosch_wind_factor)
+    self.econ_saved = getattr(owner, "bosch_gas_factor_econ", None)
     # Coast learner estimate (HondaCoastC0/C2/Samples). Read-only here; written only from persist() with the toggle on.
     self.coast_learner = getattr(owner, "coast_learner", None)
     self.coast_saved = None
@@ -94,9 +107,23 @@ class BoschLearningParams:
     saved[slot] = state[slot]
     self.coast_saved = tuple(saved)
 
+  def _persist_econ(self, frame):
+    """Slot 500 of the 6000-frame cycle (1 s after the launch slot); skips unchanged values and an unlearned ECON-on slot."""
+    if frame < 6000 or frame % 6000 != 500:
+      return
+    value = getattr(self.owner, "bosch_gas_factor_econ", None)
+    if value is None or value == self.econ_saved:
+      return
+    try:
+      self.params.put("HondaGasFactorEconParams", value)
+    except Exception:  # unregistered key (stale artifact): keep the car running, the slot stays memory-only
+      return
+    self.econ_saved = value
+
   def persist(self, frame):
     self._persist_coast(frame)
     self._persist_launch(frame)
+    self._persist_econ(frame)
     if frame > 0 and frame % 6000 == 0:
       # Learning only moves while openpilot drives the pedals; skip rewriting unchanged values.
       factors = (self.owner.bosch_gas_factor, self.owner.bosch_wind_factor)

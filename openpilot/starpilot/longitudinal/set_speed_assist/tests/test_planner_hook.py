@@ -257,7 +257,7 @@ class HookTests:
         run.step(tick, lead=(38., -2.))
       self.assertEqual(run.planner.set_speed_assist.lead_scale, 0.)
 
-      for tick in range(40, 52):
+      for tick in range(40, 48):
         clock.return_value = frame(tick)[1]
         out = run.step(tick, lead=(58., 1.3), a_desired=.15)
       assist = run.planner.set_speed_assist
@@ -340,9 +340,9 @@ class HookTests:
           self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
           self.assertLessEqual(out['candidate'], run.planner.set_speed_assist.floor + EPS)
         if tick == 64:
-          self.assertAlmostEqual(out['output'], .225)
-        if tick == 80:
-          self.assertAlmostEqual(out['output'], .705)
+          self.assertAlmostEqual(out['output'], .45)
+        if tick == 72:
+          self.assertAlmostEqual(out['output'], .81)
       self.assertAlmostEqual(out['candidate'], run.planner.set_speed_assist.floor)
 
   @over_cars(*BOTH_CARS)

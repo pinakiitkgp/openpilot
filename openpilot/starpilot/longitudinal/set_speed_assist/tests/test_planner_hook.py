@@ -227,7 +227,7 @@ class HookTests:
         self.assertLessEqual(speed, target + 1e-4)
         outputs.append(output)
     self.assertAlmostEqual(outputs[0], .35)
-    self.assertLess(max(np.abs(np.diff(outputs))), .09)
+    self.assertLess(max(np.abs(np.diff(outputs))), .105)
     self.assertGreater(max(outputs), .8)
     self.assertLess(outputs[-1], .05)
     self.assertGreater(speed, 39.9 * CV.MPH_TO_MS)

@@ -21,7 +21,7 @@ PRODUCER_SOURCE_HASHES = (
   # Night Star port: our modeld.py (merged bob-unify-car + Honda-ATM-Angle-Testing 2026-12-03: Clarity angle lookahead, Blendful,
   # lane change abort, prediction time; Chronos light_transform warp after calibration 2026-12-07; StarPilot 7.1.0's
   # VW/Kona/Bolt steering smoothing); same frame clock path
-  ('openpilot', 'selfdrive/modeld/modeld.py', 'de5308396d131f2266eb320c98221f14e3623bf85275047bbd3567f2e8ee8786'),
+  ('openpilot', 'selfdrive/modeld/modeld.py', 'cb0f021a434943a8ee4bdc9503e1891b32a17acfd045be6be5311a40c4faee0a'),
   ('openpilot', 'starpilot/car/gm/model_smoothing.py', '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f'),
   ('openpilot', 'starpilot/car/volkswagen/model_smoothing.py', '50bd49cc18ceef6b044ce71a4ab6e31a4ba6f1ecb9b4a6a521ff9c50f05e438d'),
   ('openpilot', 'starpilot/car/hyundai/model_smoothing.py', '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243'),

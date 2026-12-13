@@ -66,7 +66,12 @@ class CarControllerParams:
 
   def __init__(self, CP):
     self.BOSCH_GAS_LOOKUP_BP = list(type(self).BOSCH_GAS_LOOKUP_BP)
-    gas_max = {CAR.HONDA_CIVIC_BOSCH: 750, CAR.HONDA_ODYSSEY_5G_MMR: 2000,
+    # Civic 1200 (was star7's 750, set upstream in aca9611a9c with no stated reason). The owner's 750 was a guard against
+    # the old learner scaling the hill term by the gas factor (uphill over-rev, 8cb8af1874); the current learner does
+    # not. At 750 the learner sat at 1.57 of its 1.6 clamp and launches reached ~0.9 m/s^2. Replay of the owner's
+    # 2026-12-12 drive (ECON on, learner state read from the car): 1200 gives ~1.4 m/s^2 launches, rpm +~45 at 2 m/s
+    # (extrapolated above 750). Upstream is 1600. Evidence: replay only, not yet driven.
+    gas_max = {CAR.HONDA_CIVIC_BOSCH: 1200, CAR.HONDA_ODYSSEY_5G_MMR: 2000,
                CAR.ACURA_RDX_3G_MMR: 2000, CAR.ACURA_RDX_3G: 2200}.get(CP.carFingerprint, 1600)
     self.BOSCH_GAS_LOOKUP_V = [0, gas_max]
     if CP.carFingerprint == CAR.HONDA_ACCORD_11G:

@@ -172,9 +172,9 @@ def test_gas_lookup_is_unchanged_on_flat_road_and_gains_on_climbs():
   assert gl.gas_lookup_accel(hill, hill, 1.0, -0.2) == pytest.approx(hill + 0.1 * (hill - hill_flat))
 
 
-def test_civic_keeps_star7_gas_table():
+def test_civic_gas_table_is_1200():
   c = owner()
-  assert c.params.BOSCH_GAS_LOOKUP_BP == [-0.2, 2.0] and c.params.BOSCH_GAS_LOOKUP_V == [0, 750]
+  assert c.params.BOSCH_GAS_LOOKUP_BP == [-0.2, 2.0] and c.params.BOSCH_GAS_LOOKUP_V == [0, 1200]
 
 
 class FakeParams:

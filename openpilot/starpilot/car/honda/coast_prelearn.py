@@ -238,9 +238,11 @@ def run(params, log_root, dry_run=False, fingerprint=None, done_path=DONE_PATH, 
     except OSError as ex:
       _log(f"done-list not saved ({ex}); a rerun would count these segments again")
   elif not dry_run:
-    # nothing learned: still remember segments of other cars so they are not re-read every parked session
+    # nothing learned: remember this car's segments (they gave no samples) and other cars' segments, so neither is
+    # re-read every parked session
+    state["done"].update(newly_done)
     state["skipped"].update(newly_skipped)
-    if newly_skipped:
+    if newly_done or newly_skipped:
       try:
         save_done(done_path, state)
       except OSError:

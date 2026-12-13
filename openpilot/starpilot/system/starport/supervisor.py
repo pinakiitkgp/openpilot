@@ -37,6 +37,7 @@ from openpilot.starpilot.system.starport.reachability import _open_projection, _
 from openpilot.starpilot.system.starport.radio_watch import (RADIO_CHANGE_WINDOW as RADIO_CHANGE_WINDOW,
                                                            RADIO_CHECK_INTERVAL as RADIO_CHECK_INTERVAL,
                                                            SharedRadioWatch as SharedRadioWatch, watch_shared_radio)
+from openpilot.starpilot.system.starport.scan_quiet import STREAMING_STATES
 from openpilot.starpilot.system.starport.touch import DEFAULT_TOUCH_SOCKET, TouchEvent
 from openpilot.starpilot.system.starport.view import CAR_FRAME_PATH, ViewSource, renderer_available
 from openpilot.starpilot.system.starport.session import (CAR_CERT_ALERTS, CODEC_H265, TLS_STYLES, AuthenticationRejected, PeerRequestedStop,
@@ -220,12 +221,22 @@ class Supervisor:
                           "retry_in": 0.0, "mode": None, "stats": {}, "head_unit": {}, "identity": "", "running": False,
                           "view": "", "encoder": "", "target_fps": 0, "handshake_step": "", "hangups": 0,
                           "dongle_restart": None}
+    self._stats_at = 0.0  # monotonic time of the last stats update; the stream loop sends one each second
 
   # ------------------------------------------------------------------ status
 
   def _set(self, **values) -> None:
     with self._lock:
       self._status.update(values)
+      if "stats" in values:
+        self._stats_at = time.monotonic()
+
+  def streaming_beat(self) -> float | None:
+    """Monotonic time of the stream loop's latest stats update while a projection is on the car, else None.
+
+    wifi_rejoin keeps wlan0 from scanning while this is fresh (scan_quiet); a hung or ended loop stops the beat."""
+    with self._lock:
+      return self._stats_at if self._status["state"] in STREAMING_STATES else None
 
   def _stage(self, state: str, detail: str = "") -> None:
     self._check_cancel()

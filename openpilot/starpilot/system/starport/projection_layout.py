@@ -37,9 +37,14 @@ CAR_EXIT_SIZE = (96, 96)
 CAR_EXIT_MIN_OPACITY = 25
 NOW_PLAYING_WIDGET = 'now_playing'
 NOW_PLAYING_SIZE = (520, 96)
-NOW_PLAYING_SIZES = {'small': NOW_PLAYING_SIZE, 'big': (640, 264)}
+NOW_PLAYING_SIZES = {'small': NOW_PLAYING_SIZE, 'big': (640, 264)}  # the shared (comma-screen) card
+# The owner's StarPort card: one size, centred at the bottom where the torque bar was. 580 wide leaves the default nav map
+# (right edge of its slot) clear of it at every projection canvas; the editor box and the drawn card are this same rect.
+OWNER_NOW_PLAYING_SIZE = (580, 264)
+OWNER_NOW_PLAYING_SIZES = {'small': OWNER_NOW_PLAYING_SIZE, 'big': OWNER_NOW_PLAYING_SIZE}
 NOW_PLAYING_OPACITY = (0, 100, 85)
 JETLINK_SIZE = (420, 100)
+CEM_GAUGE_COLUMN_Y = 676  # the owner's left column: the mode badge's gauge sits here, below the speed card
 JETLINK_OPACITY = (0, 100, 85)
 CARD_WIDGETS = {NOW_PLAYING_WIDGET: NOW_PLAYING_OPACITY, JETLINK_WIDGET: JETLINK_OPACITY, SIGNAL_WIDGET: SIGNAL_OPACITY}
 # StarPort widgets the comma also draws as real editor sprites; the map stays a sketch.
@@ -92,10 +97,11 @@ def layout_metadata_for_viewport(viewport):
   widgets[SIGNAL_WIDGET]['default']['x'] += width - 1860
   widgets['driver_monitor']['default']['y'] += height - 1080
   widgets['following_distance']['default']['y'] += height - 1080
+  widgets['following_distance']['default']['enabled'] = False  # StarPort: the LEAD badge is the lead indicator; upstream's personality car is off
   x, y, w, h = maximum_footprint(30, 30, width - 60, height - 60, width)
   widgets['torque_bar'].update(width=w, height=h)
   widgets['torque_bar'].pop('confirmationObstacle', None)
-  widgets['torque_bar']['default'].update(x=x, y=y)
+  widgets['torque_bar']['default'].update(x=x, y=y, enabled=False)  # StarPort: the owner took the torque bar out; the comma screen's profile is untouched
   timer_w, _ = timer_size('large')
   widgets[STOPPED_TIMER_WIDGET]['default'].update(x=(width - timer_w) / 2, y=520)
   card_w, card_h = NAV_CARD_SIZE
@@ -129,11 +135,11 @@ def layout_metadata_for_viewport(viewport):
                               'note': 'Save a bookmark in the current drive recording.',
                               'default': {'x': width - 30 - FAVORITE_SIZE[0], 'y': 155, 'enabled': False, 'display': 'words'}}
   widgets[NOW_PLAYING_WIDGET] = {'label': 'Now playing', 'kind': NOW_PLAYING_WIDGET,
-                                 'width': NOW_PLAYING_SIZE[0], 'height': NOW_PLAYING_SIZE[1], 'colors': {},
+                                 'width': OWNER_NOW_PLAYING_SIZE[0], 'height': OWNER_NOW_PLAYING_SIZE[1], 'colors': {},
                                  'note': 'Music from Spotify or your phone. Big adds the seek bar, skip, shuffle and repeat. Opacity sets the card background.',
                                  'opacity': {'min': NOW_PLAYING_OPACITY[0], 'max': NOW_PLAYING_OPACITY[1], 'default': NOW_PLAYING_OPACITY[2]},
-                                 'collapseToggle': True, 'sizes': {name: list(size) for name, size in NOW_PLAYING_SIZES.items()},
-                                 'default': {'x': width - 30 - NOW_PLAYING_SIZE[0], 'y': height - 30 - NOW_PLAYING_SIZE[1],
+                                 'collapseToggle': True, 'sizes': {name: list(size) for name, size in OWNER_NOW_PLAYING_SIZES.items()},
+                                 'default': {'x': round((width - OWNER_NOW_PLAYING_SIZE[0]) / 2), 'y': height - 30 - OWNER_NOW_PLAYING_SIZE[1],
                                              'enabled': True, 'opacity': NOW_PLAYING_OPACITY[2], 'collapse': False, 'size': 'small'}}
   widgets[JETLINK_WIDGET] = {'label': 'Big model', 'kind': JETLINK_WIDGET,
                              'width': JETLINK_SIZE[0], 'height': JETLINK_SIZE[1], 'colors': {},
@@ -160,7 +166,7 @@ def layout_metadata_for_viewport(viewport):
 # the shared comma preference controls that notice on every screen.
 DISPLAY_DEFAULTS = {'blindSpotBorder': False, 'signalBorder': False, 'blindSpotCamera': False,
                     'hidePersonalityAlerts': False, 'wheelPedalFeedback': False,
-                    'leadIndicator': False, 'leadInfo': 'Off', 'speedSources': False,
+                    'leadIndicator': True, 'leadInfo': 'Off', 'speedSources': False,
                     'speedSourcesCard': False, 'speedAlign': 'left', 'showMaxSpeed': True}
 # Lead info shown below the lead line, in LeadInfoMode order.
 LEAD_INFO_CHOICES = ('Off', 'Distance', 'Speed', 'Relative speed')
@@ -215,7 +221,7 @@ def placement_size(key, widget, placement):
   if key == 'cruise_limits':
     return cruise_size(placement)
   if key == NOW_PLAYING_WIDGET:
-    return now_playing_size(placement)
+    return OWNER_NOW_PLAYING_SIZE
   if key == SIGNAL_WIDGET:
     return signal_size(placement)
   if key in DISPLAY_WIDGETS and placement.get('display') == 'icons':

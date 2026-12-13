@@ -11,6 +11,8 @@ from openpilot.starpilot.system.starport.identity import EXPIRY_WARNING_DAYS
 from openpilot.starpilot.system.starport.projection_exit import ProjectionExit
 from openpilot.starpilot.system.starport.projection_geometry import FALLBACK_VIEWPORT
 from openpilot.starpilot.system.starport.projection_map_lease import MapLeaseWriter
+from openpilot.starpilot.ui.long_state import LONG_LABELS, icbm_on, lane_style, long_state
+from openpilot.starpilot.ui.radar_points import radar_points_enabled
 
 CERTIFICATE_NOTICE_NS = 10_000_000_000  # how long the expiry heads-up stays at the start of a drive
 BOOKMARK_NOTICE_NS = 2_000_000_000  # how long "Bookmark Saved" stays after the drive is bookmarked
@@ -23,58 +25,7 @@ BUBBLE_REDUNDANT_ALERTS = frozenset(('preLaneChangeLeft', 'preLaneChangeRight', 
                                      'laneChangeBlocked', 'laneChangeBlockedLoud'))
 
 
-# Lead distance / speed smoothing for the car screen, ported from ui/lead_display_filter.py.
-# Low-pass for the lead distance / speed numbers on the car screen. Pure Python, no raylib.
-# Measured on route 0000011e: radarState.leadOne.radar is True on only 45.5% of present frames, vision dRel jumps
-# 1.19 m per frame (p90) against 0.125 m for radar, and the source flips 3.7 times a minute with a 4.3 m median step.
-# The numbers therefore follow the lead whatever the source, smoothed harder while vision supplies them.
-
-TAU_RADAR = 0.5       # s
-TAU_VISION = 1.0      # s
-DT_MAX = 0.2          # s, a stalled frame must not let the raw value through
-RESET_GAP = 1.0       # s without a lead before the next one starts from its raw value
-SLEW_WINDOW = 0.5     # s after a source flip during which the distance rate is limited
-SLEW_RATE = 15.0      # m/s
-VISION_ALPHA = 0.55   # numbers draw at this opacity (same colour) while vision, not radar, supplies them
-
-
-class LeadDisplayFilter:
-  def __init__(self):
-    self.reset()
-
-  def reset(self):
-    self._d = self._v = None
-    self._last_t = None      # time of the last present frame
-    self._radar = None
-    self._flip_t = None
-
-  @property
-  def display_alpha(self) -> float:
-    """Opacity 0..1 for the numbers: full on radar, VISION_ALPHA when the lead is vision-only."""
-    return 1.0 if self._radar in (None, True) else VISION_ALPHA
-
-  def update(self, present: bool, radar: bool, d_rel: float, v_lead: float, t: float):
-    """One frame. Returns (distance m, speed m/s) to display, or None when there is no lead to show."""
-    if present and not (math.isfinite(d_rel) and math.isfinite(v_lead)):
-      present = False
-    if not present:
-      if self._last_t is not None and t - self._last_t > RESET_GAP:
-        self.reset()
-      return None
-    radar = bool(radar)
-    if self._d is None:
-      self._d, self._v, self._radar, self._last_t, self._flip_t = d_rel, v_lead, radar, t, None
-      return self._d, self._v
-    dt = min(max(t - self._last_t, 0.0), DT_MAX)
-    if radar != self._radar:
-      self._radar, self._flip_t = radar, t
-    alpha = 1.0 - math.exp(-dt / (TAU_RADAR if radar else TAU_VISION))
-    d = self._d + alpha * (d_rel - self._d)
-    if self._flip_t is not None and t - self._flip_t < SLEW_WINDOW:
-      limit = SLEW_RATE * dt
-      d = self._d + max(-limit, min(limit, d - self._d))
-    self._d, self._v, self._last_t = d, self._v + alpha * (v_lead - self._v), t
-    return self._d, self._v
+from openpilot.starpilot.ui.lead_display_filter import LeadDisplayFilter  # noqa: E402,F401  (smooths the lead numbers)
 
 
 def driving_mode_label(state) -> str | None:
@@ -261,6 +212,11 @@ class ProjectionOnroad:
       self._resources.callback(self._close_camera)
       self.onroad = self.create_view(native.onroad, self.fonts, camera_layer=self._camera_layer, viewport=viewport)
       self._resources.callback(self._close_onroad)
+      from openpilot.starpilot.system.starport import projection_theme
+      self._theme = projection_theme
+      self._lead_trend = projection_theme.LeadTrend()
+      self.apply_theme(self.onroad, self.fonts, self._theme_overlay)
+      self._install_now_playing_card()
       if getattr(self.onroad, 'uniden', None):
         self.onroad.uniden.runtime_active = True
         self._resources.callback(self.onroad.uniden.close)
@@ -270,7 +226,7 @@ class ProjectionOnroad:
         self._resources.callback(self.now_playing_feed.close)
       self.now_playing_touch = None
       if self.now_playing_feed is not None and getattr(native, 'now_playing_control', None) is not None:
-        from openpilot.starpilot.ui.onroad_now_playing import NowPlayingTouch
+        from openpilot.starpilot.ui.onroad_now_playing_card import NowPlayingTouch
         self.now_playing_touch = NowPlayingTouch(native.now_playing_control, getattr(self.onroad, 'now_playing', None))
       self.jetlink_feed = None
       if getattr(native, 'jetlink_feed', None) is not None:
@@ -324,6 +280,81 @@ class ProjectionOnroad:
     """Production AA composition, shared with the parked theme preview."""
     return view_factory(fonts, Path(__file__).parents[3] / 'selfdrive/assets',
                         projection_viewport=viewport, **layers)
+
+  @staticmethod
+  def apply_theme(view, fonts, overlay):
+    """The car screen's own look over the shared view: the mode badge in place of the wheel, and the lead / chip overlay."""
+    from openpilot.starpilot.system.starport import projection_theme
+    view.steering_wheel = projection_theme.ModeBadge(view.steering_wheel, Path(__file__).parents[3] / 'selfdrive/assets')
+    view.extra_overlays = overlay
+
+  def _install_now_playing_card(self):
+    """The head unit draws the owner's now-playing card; the comma screen keeps the shared one."""
+    from openpilot.starpilot.ui.onroad_now_playing_card import NowPlayingWidget
+    shared = getattr(self.onroad, 'now_playing', None)
+    if shared is None:
+      return
+    shared.close()
+    self.onroad.now_playing = NowPlayingWidget(self.fonts)
+
+  XCP_MAX_AGE, XCP_MATCH_M = .25, 4.  # s since the last xcpRadar; m between the XCP lead slot and radarState's dRel
+
+  def _xcp_lead_speed(self, d_rel: float) -> float:
+    """The lead's own speed from xcpd's raw radar RAM read, when xcpd is running, fresh, and its lead is the same car
+    radarState follows (op_lead, measured, within XCP_MATCH_M). NaN otherwise, so LeadTrend falls back to vEgo + vRel."""
+    try:
+      if getattr(self, '_xcp_sm', None) is None:
+        import cereal.messaging as messaging
+        self._xcp_sm = messaging.SubMaster(['xcpRadar'])
+      sm = self._xcp_sm
+      sm.update(0)
+      if sm.recv_frame['xcpRadar'] == 0 or time.monotonic() - sm.recv_time['xcpRadar'] > self.XCP_MAX_AGE:
+        return math.nan
+      x = sm['xcpRadar']
+      if x.leadSource != 'op_lead' or not 0 <= x.leadSlot:
+        return math.nan
+      slot = next((t for t in x.targets if t.slot == x.leadSlot), None)
+      if slot is None or not slot.measured or abs(slot.dRelM - d_rel) > self.XCP_MATCH_M:
+        return math.nan
+      return float(x.vEgo + slot.vRelMps)
+    except Exception:
+      return math.nan
+
+  def _theme_overlay(self, content, state):
+    appearance = getattr(state, 'appearance', None)
+    lead_present, lead = False, None
+    if appearance is not None and appearance.show_lead_indicator:
+      sm = self.native.ui_state.sm
+      one = sm['radarState'].leadOne
+      lead_present = bool(one.present)
+      if lead_present:
+        lead = self._theme.LeadView(float(one.dRel), float(one.vRel), float(one.aLeadK), float(sm['carState'].vEgo),
+                                    self._xcp_lead_speed(float(one.dRel)))
+    trend = self._lead_trend.update(lead)
+    ui = self.native.ui_state
+    long_label, max_text = self._long_chips(ui, state)
+    self.long_label = long_label
+    # Lane lines show the steering state only: 'override' is the driver turning the wheel while lateral is on.
+    lateral = bool(state.lateral_active) or state.aol_latched is True
+    try:
+      steering_pressed = bool(ui.sm['carState'].steeringPressed)
+    except (AttributeError, KeyError, TypeError):
+      steering_pressed = False
+    lane = lane_style(lateral, bool(state.cruise_active), lateral and steering_pressed)
+    self._theme.overlay(self.fonts, content, state, lead_present, lead=lead, trend=trend,
+                        personality=getattr(self.native.ui_state, 'personality', None),
+                        lane_state=lane, long_label=long_label, max_text=max_text)
+
+  def _long_chips(self, ui, state):
+    """('Alpha Long' | 'Stock Long + ICBM' | 'Stock Long' | None, ICBM MAX text or None) for the overlay."""
+    engaged = bool(state.engaged or state.stock_cruise_active)
+    on = icbm_on(ui.CP, ui.params) if ui.CP is not None else False
+    kind = long_state(ui.CP, engaged, on) if ui.CP is not None else None
+    cruise = state.cruise_kph
+    max_text = None
+    if kind == 'icbm' and cruise is not None and 0 < cruise < 255:
+      max_text = str(round(cruise)) if state.metric else str(round(cruise * 0.621371))
+    return LONG_LABELS.get(kind), max_text
 
   def _close_camera(self):
     callbacks = self.native.ui_state._offroad_transition_callbacks
@@ -380,10 +411,14 @@ class ProjectionOnroad:
 
   def _camera_layer(self, rect, state):
     from openpilot.starpilot.ui.path_markers import path_markers
+    from openpilot.starpilot.system.starport.projection_theme import road_style
     # The car screen's own lead choices; without them the markers stay off rather than following the comma.
     self.camera.render_camera_model_layer(rect, camera_view=state.appearance.camera_view,
                                           reverse_driver=state.reverse_driver_camera,
-                                          road_style=state.customization['roadColors']['large'], markers=path_markers(state))
+                                          road_style=road_style(state.customization['roadColors']['large']),
+                                          markers=path_markers(state),
+                                          # The comma's "Radar Point Display" choice, followed through projection_customization.
+                                          radar_points=radar_points_enabled(state.customization))
     # The camera can switch narrow/wide while rendering. Pace the stream actually
     # drawn, not the previous selection (whose next frame may arrive later).
     self.camera_stream = self.camera.stream_type
@@ -462,6 +497,7 @@ class ProjectionOnroad:
       self.now_playing_feed.set_enabled(bool(placed.get('enabled')))
       self.onroad.now_playing.track = self.now_playing_feed.snapshot()
       self.onroad.now_playing.artwork = self.now_playing_feed.artwork()
+      self.onroad.now_playing.prepare()
     if self.jetlink_feed is not None:
       placed = (self.customization or {}).get('widgets', {}).get('jetlink_status', {})
       self.jetlink_feed.set_enabled(bool(placed.get('enabled') and self.native.ui_state.started))
@@ -670,7 +706,9 @@ class ProjectionOnroad:
       if self._slc_input is not None:
         self._state = self._slc_input.present(self._state)
       self.onroad.render(self._state)
-      self.fonts.draw('StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
+      self._theme.draw_halo_text(self.fonts, 'StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
+      self._theme.draw_long_label(self.fonts, self.native.font_role.BRAND, self._state, getattr(self, 'long_label', None),
+                                  self.width - 210, self.height - 90)
     else:
       self._state = None
       if self.favorites is not None:
@@ -722,7 +760,7 @@ class ProjectionOnroad:
     placed = state.customization['layouts']['large'].get('now_playing') if state is not None else None
     track = self.onroad.now_playing.showing()
     if state is not None and self.favorites is not None:
-      from openpilot.starpilot.ui.onroad_now_playing import card_layout
+      from openpilot.starpilot.ui.onroad_now_playing_card import card_layout
       shape = card_layout(placed, track, state.viewport_width)
       if shape is not None and self.favorites.hit(x, y, state, overlay=('now_playing', shape[0])) != 'now_playing':
         touch.cancel()

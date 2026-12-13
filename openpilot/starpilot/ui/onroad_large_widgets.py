@@ -188,6 +188,13 @@ class CurrentSpeedHud:
 
 
 
+def wheel_box(content: rl.Rectangle, state: OnroadState) -> rl.Rectangle:
+  """The steering wheel's circle, after the layout's offset and size (the classic, non-horizon placement)."""
+  dx, dy = offset(state.customization, "large", "steering_wheel")
+  size, _ = widget_size(state.customization, "large", "steering_wheel")
+  return rl.Rectangle(content.x + content.width - 146 - 96 + dx, content.y + 45 + dy, size, size)
+
+
 class SteeringWheelWidget:
   """Frozen ExpButton shape; clicks are handled by the separate request input."""
 

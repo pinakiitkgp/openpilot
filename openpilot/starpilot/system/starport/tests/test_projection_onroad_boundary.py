@@ -138,11 +138,11 @@ class TestProjectionOnroad(unittest.TestCase):
     view.handle_touches([SimpleNamespace(kind='down', x=x / 1860, y=y / 1116), SimpleNamespace(kind='up', x=x / 1860, y=y / 1116)])
 
   def test_each_big_now_playing_button_responds_to_touch(self):
-    from openpilot.starpilot.ui.onroad_now_playing import CONTROLS, card_layout
+    from openpilot.starpilot.ui.onroad_now_playing_card import CONTROLS, card_layout
     view, native, _ = self.touch_view('icons')
     placed = view._state.customization['layouts']['large']['now_playing']
     card, buttons = card_layout(placed, view.onroad.now_playing.track, 1860)
-    self.assertEqual((card.width, card.height), (640, 264))
+    self.assertEqual((card.width, card.height), (580, 264))
     self.assertLessEqual(card.x + card.width, 1830)  # the saved small spot slid back so the big card stays on screen
     for name in CONTROLS:
       native.now_playing_control.reset_mock()
@@ -155,7 +155,7 @@ class TestProjectionOnroad(unittest.TestCase):
     native.now_playing_control.assert_not_called()
 
   def test_play_on_starpilot_sends_activate(self):
-    from openpilot.starpilot.ui.onroad_now_playing import card_layout
+    from openpilot.starpilot.ui.onroad_now_playing_card import card_layout
     track = {'source': 'spotify', 'status': 'elsewhere', 'title': '', 'device': 'StarPilot'}
     for size in ('big', 'small'):
       with self.subTest(size=size):
@@ -165,7 +165,7 @@ class TestProjectionOnroad(unittest.TestCase):
         native.now_playing_control.assert_called_once_with('activate', {})
 
   def test_overlapping_bookmark_and_music_follow_saved_layer_order(self):
-    from openpilot.starpilot.ui.onroad_now_playing import card_layout
+    from openpilot.starpilot.ui.onroad_now_playing_card import card_layout
     view, native, _ = self.touch_view('icons')
     layouts = view._state.customization['layouts']['large']
     box = card_layout(layouts['now_playing'], view.onroad.now_playing.track, 1860)[1]['play_pause']

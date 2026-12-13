@@ -270,7 +270,7 @@ class TestProjectionLayout(unittest.TestCase):
 
   def test_lead_info_starts_off_and_takes_only_known_choices(self):
     document = default_layout(SCREEN)
-    self.assertEqual((document['leadIndicator'], document['leadInfo']), (False, 'Off'))
+    self.assertEqual((document['leadIndicator'], document['leadInfo']), (True, 'Off'))  # the LEAD badge is StarPort's only lead indicator
     older = {k: v for k, v in document.items() if k not in ('leadIndicator', 'leadInfo')}
     self.assertEqual(validate_layout(older, SCREEN), document, 'older layouts get the lead defaults')
     for choice in ('Off', 'Distance', 'Speed', 'Relative speed'):
@@ -389,9 +389,12 @@ class TestProjectionLayout(unittest.TestCase):
     before = copy.deepcopy(base)
     document = default_layout(SCREEN)
     converted = projection_customization(document, base)
-    own = (*PROJECTION_WIDGETS, 'jetlink_status', 'pip_left', 'pip_right', 'current_speed', 'cruise_limits')
+    own = (*PROJECTION_WIDGETS, 'jetlink_status', 'pip_left', 'pip_right', 'current_speed', 'cruise_limits', 'torque_bar', 'following_distance')
     self.assertEqual(converted['layouts']['large']['current_speed'], {'x': 640, 'y': 30, 'enabled': True})
     self.assertEqual(converted['layouts']['large']['cruise_limits'], {'x': 88, 'y': 75, 'enabled': True, 'scale': 100, 'opacity': 0})
+    for hidden in ('torque_bar', 'following_distance'):  # StarPort only: the owner took these two off the car screen
+      self.assertIs(converted['layouts']['large'][hidden]['enabled'], False)
+      self.assertIs(base['layouts']['large'][hidden]['enabled'], True, 'the comma screen keeps them')
     native = {key: value for key, value in converted['layouts']['large'].items() if key not in own}
     self.assertEqual(native, {key: value for key, value in base['layouts']['large'].items() if key not in own})
     shift = document['canvas']['width'] - 1860
@@ -552,7 +555,7 @@ class TestNowPlayingWidget(unittest.TestCase):
   def test_size_is_validated_and_older_layouts_stay_small_in_place(self):
     document = default_layout(SCREEN)
     metadata = layout_metadata(SCREEN)
-    self.assertEqual(metadata['widgets']['now_playing']['sizes'], {'small': [520, 96], 'big': [640, 264]})
+    self.assertEqual(metadata['widgets']['now_playing']['sizes'], {'small': [580, 264], 'big': [580, 264]})  # the owner card: one size, the editor box is the drawn rect
     for bad in ('medium', 1, None, True):
       broken = copy.deepcopy(document)
       broken['widgets']['now_playing']['size'] = bad
@@ -563,8 +566,8 @@ class TestNowPlayingWidget(unittest.TestCase):
     del old['widgets']['now_playing']['size']
     old['widgets']['now_playing'].update(x=bounds['x'] + bounds['width'] - 520, y=bounds['y'] + bounds['height'] - 96)
     placed = validate_layout(old, SCREEN)['widgets']['now_playing']
-    self.assertEqual((placed['size'], placed['x'], placed['y']),
-                     ('small', bounds['x'] + bounds['width'] - 520, bounds['y'] + bounds['height'] - 96))
+    self.assertEqual((placed['size'], placed['x'], placed['y']),  # the owner card is larger, so the saved spot slides back in
+                     ('small', bounds['x'] + bounds['width'] - 580, bounds['y'] + bounds['height'] - 264))
 
   def test_saved_spot_slides_back_on_screen_when_the_card_grows(self):
     document = default_layout(SCREEN)
@@ -572,8 +575,8 @@ class TestNowPlayingWidget(unittest.TestCase):
     right, bottom = bounds['x'] + bounds['width'], bounds['y'] + bounds['height']
     document['widgets']['now_playing'].update(x=right - 520, y=bottom - 96, size='big')
     placed = validate_layout(document, SCREEN)['widgets']['now_playing']
-    self.assertEqual((placed['x'], placed['y']), (right - 640, bottom - 264))
-    self.assertEqual(placement_size('now_playing', layout_metadata(SCREEN)['widgets']['now_playing'], placed), (640, 264))
+    self.assertEqual((placed['x'], placed['y']), (right - 580, bottom - 264))
+    self.assertEqual(placement_size('now_playing', layout_metadata(SCREEN)['widgets']['now_playing'], placed), (580, 264))
     document['widgets']['now_playing'].update(x=bounds['x'], y=bounds['y'])
     placed = validate_layout(document, SCREEN)['widgets']['now_playing']
     self.assertEqual((placed['x'], placed['y']), (bounds['x'], bounds['y']))

@@ -8,7 +8,7 @@ What it adds over the shared star7 learner in bosch_longitudinal.py:
   - the gas factor scales the flat-road request only, anchored at the gas-on threshold, and the hill term is added
     on top with a 1.1 gain about the mount's 0.013 rad pitch bias.
 
-Tuned on ns against the Civic gas table [0, 2] -> [0, 1600]. star7 keeps its own Civic table [-0.2, 2] -> [0, 750]
+Tuned on ns against the Civic gas table [0, 2] -> [0, 1600]. star7 keeps its own Civic table [-0.2, 2] -> [0, 1200] (750 until 2026-12-13)
 (Peter's call, 2026-10-22). That pairing has never been driven. Evidence here: static and unit tests only.
 The CR-V 5G also uses it, with its own calibration (CRV_CALIB: owner-archive pitch bias, other fields placeholders; see there).
 Not ported: the starpilotCarState.gasLearner* log fields (they need cereal changes).

@@ -29,11 +29,14 @@ raw model with no coverage rule; the outlier gate in update() uses it.
 Estimator: recursive least squares with exponential forgetting; the forgetting is per accepted
 sample (10 Hz), so a 180 s horizon is 1800 accepted samples of coasting time, not of driving time.
 
-Safety: the table is used until TRUST_SAMPLES accepted samples; the total decel handed to the brake edge is clamped to
+Safety: coast is OFF (coast_decel None, no coast force) until TRUST_SAMPLES accepted samples and a covered bin (owner decision
+2026-12-13; the fixed table is no longer a fallback); the total decel handed to the brake edge is clamped to
 [DECEL_MIN, DECEL_MAX] at every speed whether it came from the table or the model (clamp_decel). The brake-on threshold is
 min(stock ON, coast_force - margin) in BoschABrakeEdge, so it can never rise above stock; the clamp bounds how far it falls.
 """
 import math
+
+from opendbc.car.honda.values import CAR
 
 DEFAULT_C0 = 0.21
 DEFAULT_C2 = 5.6e-05
@@ -44,6 +47,18 @@ T_FIT_MIN = 0.0  # m/s^2, each anchor decel TL, TH is clamped to this range on i
 T_FIT_MAX = 0.70
 DECEL_MIN = 0.10
 DECEL_MAX = 0.35
+# Per-car starting priors (c0, c2) of T(v) = c0 + c2 v^2, replay evidence only, 2026-12-13. They are where an untrusted learner
+# starts; they never count as samples (samples start at 0), and coast stays off until the car's own learner is trusted.
+#   HONDA_CIVIC_BOSCH:       one comma's learned estimate (1269 learned samples).
+#   HONDA_CRV_5G:            replay of 37 rlogs, 255 driver-coast samples.
+#   HONDA_ODYSSEY_5G_MMR:    replay of 28 rlogs, 610 samples. DORMANT: bosch_a_harness() excludes BOSCH_ALT_RADAR cars, so no
+#                            learner is built for it today; the entry only takes effect if that gate is ever opened.
+# Every other car keeps DEFAULT_C0 / DEFAULT_C2.
+COAST_PRIORS = {
+  CAR.HONDA_CIVIC_BOSCH: (0.0870, 1.32e-4),
+  CAR.HONDA_CRV_5G: (0.0034, 3.49e-4),
+  CAR.HONDA_ODYSSEY_5G_MMR: (0.293, 1.52e-4),
+}
 TRUST_SAMPLES = 200
 SAMPLES_CAP = 1_000_000
 
@@ -70,6 +85,11 @@ _P_LOADED = 0.19
 _P_MAX = 2.0  # (above _P_FRESH) forgetting inflates the covariance in directions the data does not excite; cap it
 
 
+def coast_prior(fingerprint) -> tuple:
+  """(c0, c2) the learner of this car starts from."""
+  return COAST_PRIORS.get(fingerprint, (DEFAULT_C0, DEFAULT_C2))
+
+
 def clamp_decel(decel: float) -> float:
   return min(max(decel, DECEL_MIN), DECEL_MAX)
 
@@ -83,14 +103,15 @@ def _clamp_t(t: float) -> float:
 
 
 class CivicCoastLearner:
-  def __init__(self, dt: float = 0.02):
+  def __init__(self, dt: float = 0.02, prior=(DEFAULT_C0, DEFAULT_C2)):
     self.dt = dt
+    self.prior = (float(prior[0]), float(prior[1]))
     self.lam = 1.0 - SAMPLE_PERIOD / HORIZON_S
     self.reset()
 
   def reset(self):
-    self._tl = DEFAULT_C0 + DEFAULT_C2 * V_LO ** 2
-    self._th = DEFAULT_C0 + DEFAULT_C2 * V_HI ** 2
+    self._tl = _clamp_t(self.prior[0] + self.prior[1] * V_LO ** 2)
+    self._th = _clamp_t(self.prior[0] + self.prior[1] * V_HI ** 2)
     self.samples = 0
     self._p = [[_P_FRESH, 0.0], [0.0, _P_FRESH]]
     self._zero_pedal_s = 0.0
@@ -98,7 +119,8 @@ class CivicCoastLearner:
     self._bins = [0] * N_BINS
 
   def load(self, c0, c2, samples):
-    """Stored estimate. Anything non-finite, out of range or not a count falls back to the defaults and zero samples.
+    """Stored estimate. Anything non-finite, out of range or not a count falls back to this car's prior and zero samples.
+    Zero stored samples is the params default (nothing learned yet), so it also keeps the prior rather than the stored pair.
     The coverage bins are not stored: they start empty, so the table is used until this drive has sampled some speeds."""
     try:
       c0, c2, samples = float(c0), float(c2), int(samples)
@@ -115,13 +137,21 @@ class CivicCoastLearner:
       self.reset()
       return
     self.reset()
+    if samples == 0:
+      return
     self._tl, self._th, self.samples = _clamp_t(tl), _clamp_t(th), samples
     if samples >= TRUST_SAMPLES:
       self._p = [[_P_LOADED, 0.0], [0.0, _P_LOADED]]
 
   @property
   def trusted(self) -> bool:
+    """Enough accepted samples. This is what is persisted, so a restored trusted state is still trusted."""
     return self.samples >= TRUST_SAMPLES
+
+  @property
+  def active(self) -> bool:
+    """Coast may be applied: trusted AND at least one speed bin covered in this drive (coverage is not persisted)."""
+    return self.trusted and self.covered_range() is not None
 
   def model_decel(self, v_ego: float) -> float:
     w = _weight(v_ego)
@@ -135,9 +165,10 @@ class CivicCoastLearner:
     return (MIN_V + BIN_W * idx[0], MIN_V + BIN_W * (idx[-1] + 1))
 
   def coast_decel(self, v_ego: float):
-    """Model decel for use: None while no speed bin is covered this drive, else the model with v held to the covered range."""
+    """Model decel for use: None until trusted (TRUST_SAMPLES) and a speed bin is covered this drive (coast stays off), else the
+    model with v held to the covered range."""
     rng = self.covered_range()
-    if rng is None:
+    if rng is None or not self.trusted:
       return None
     return self.model_decel(min(max(v_ego, rng[0]), rng[1]))
 

@@ -171,7 +171,8 @@ def test_civic_gas_after_release_ramps_from_35_instead_of_jumping_to_the_cap():
     gases.append(gas)
   assert gases[0] <= BOSCH_A_RELEASE_GAS_START
   assert all(b >= a - 1e-6 for a, b in zip(gases, gases[1:], strict=False))
-  assert max(b - a for a, b in zip(gases, gases[1:], strict=False)) < 10.0
+  # the per-frame step bound scales with the 1200 gas_max cap (it was 10.0 with the old 750 cap; about 15 counts now)
+  assert max(b - a for a, b in zip(gases, gases[1:], strict=False)) < 20.0
   free = owner(CAR.HONDA_CIVIC_BOSCH)
   for _ in range(100):
     target = free.update(cc, cs, 0.3)[1]

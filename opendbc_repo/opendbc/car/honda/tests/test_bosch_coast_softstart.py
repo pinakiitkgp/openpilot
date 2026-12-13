@@ -23,6 +23,11 @@ def make(identity=CAR.HONDA_CIVIC_BOSCH, coast=True, pitch=0.0):
   cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
   controller = BoschLongitudinal(cp, CarControllerParams(cp))
   controller.set_coast(coast)
+  if controller.coast_learner is not None:  # coast is off until the learner is trusted and covers a bin
+    from opendbc.car.honda import bosch_coast_learner as BCL
+    controller.coast_learner.load(BCL.DEFAULT_C0, BCL.DEFAULT_C2, BCL.TRUST_SAMPLES)
+    controller.coast_learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
+    controller.coast_learner.update = lambda *a, **k: False  # pin the fit: these tests isolate the soft start and the guard
   controller.brake_onset = None      # isolate the coast band from the onset relief
   controller.low_speed_brake = None
   controller.observe_orientation((0.0, pitch, 0.0))

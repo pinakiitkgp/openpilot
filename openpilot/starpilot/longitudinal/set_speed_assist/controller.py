@@ -266,7 +266,7 @@ def rolling_allowance(sm, follow_seconds: float, steer_lat_accel: float) -> floa
   vel = np.asarray(model.velocity.x)
   if vel.shape != T_IDXS.shape or abs(vel[0] - speed) > .5 or not recovery.steady_road_forecast(model, speed):
     return 0.
-  early = np.append(vel[MODEL_SLOWDOWN_MASK], np.interp(MODEL_SLOWDOWN_HORIZON, T_IDXS, vel))
+  early = np.append(vel[T_IDXS < 5.0], np.interp(5.0, T_IDXS, vel))
   if (np.any(np.interp([1., 2.], T_IDXS, vel) - max(speed, vel[0]) < [.3, .6]) or
       np.max(np.maximum.accumulate(early) - early) > .2):
     return 0.

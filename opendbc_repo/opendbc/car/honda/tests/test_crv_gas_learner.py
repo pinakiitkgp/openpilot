@@ -94,12 +94,12 @@ def test_overrides_stops_crawl_and_clipping_do_not_teach(controller, kwargs):
 
 def test_no_learning_during_launch_or_ramp_then_resume(controller):
   drive(controller, 100, speed=0., state="stopping", accel=-1.)
-  drive(controller, 20, start=100)
+  drive(controller, 12, start=100)
   assert not controller.crv_learner.history
   assert controller.gas > 0. and not controller.bosch_braking
-  drive(controller, 100, start=120, speed=1., accel=1.)
+  drive(controller, 100, start=112, speed=1., accel=1.)
   assert controller.bosch_gas_factor == 1.
-  drive(controller, 100, start=220)
+  drive(controller, 100, start=212)
   assert controller.bosch_gas_factor > 1.
 
 

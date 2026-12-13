@@ -40,7 +40,7 @@ BOSCH_A_BRAKE_MIN_HOLD_S = 1.5
 BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
-BOSCH_A_LAUNCH_GAS_RAMP_S = 0.25
+BOSCH_A_LAUNCH_GAS_RAMP_S = 0.24
 # Preserve the original release for short stop/go reversals while breaking away promptly on sustained launches.
 CRV_LAUNCH_SETTLE_S = 0.06
 # Below 1.5 m/s (~3.4 mph), overcome CR-V standstill hold / CVT stall even when rolling gas factor learned low.

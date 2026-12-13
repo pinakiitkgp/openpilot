@@ -51,7 +51,8 @@ from openpilot.selfdrive.controls.lib.accel_boost import PLAN_GATE, lead_slowing
 from openpilot.selfdrive.controls.lib.curve_speed import LOOKAHEAD_TIME as CURVE_LOOKAHEAD_TIME
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.longitudinal import encouragement as recovery
-from openpilot.starpilot.longitudinal.bosch_a_stop_gap import RELEASE_DV, STANDSTILL_V, pulling_away
+from openpilot.starpilot.longitudinal.bosch_a_stop_gap import (RELEASE_DV, RELEASE_GROWTH_LEAD_V, STANDSTILL_V,
+                                                               pulling_away)
 
 LaneChangeState = log.LaneChangeState
 
@@ -87,10 +88,10 @@ FULL_SPEED = 8.0  # m/s
 FULL_LAUNCH_ACCEL = 0.10  # m/s^2
 # A crisp first-frame lift for a predicted launch after the planner releases a stop.
 MAX_LAUNCH_SPEED_ERROR = 1.0  # m/s, reject an inconsistent initial speed after a model handover
-PROMPT_LAUNCH_ACCEL = 0.25  # m/s^2
+PROMPT_LAUNCH_ACCEL = 0.45  # m/s^2
 PROMPT_LAUNCH_TIMES = [0.5, 1.0]  # s
-PROMPT_LAUNCH_SPEED_GAIN = [0.15, 0.35]  # m/s
-LAUNCH_REENGAGE_JERK = 1.0  # m/s^3 below 6 m/s (~13 mph), tapering to reengage_jerk by 10 m/s (~22 mph)
+PROMPT_LAUNCH_SPEED_GAIN = [0.08, 0.20]  # m/s
+LAUNCH_REENGAGE_JERK = 1.4  # m/s^3 below 6 m/s (~13 mph), tapering to reengage_jerk by 10 m/s (~22 mph)
 LAUNCH_JERK_SPEED_BP = [6.0, 10.0]  # m/s
 LAUNCH_LEAD_D_MIN = 3.5  # m, allow launch assist once stop-gap releases even in tight urban queues
 LAUNCH_RADAR_MODEL_PROB_MIN = 0.65  # radar-verified departing lead can launch before vision confidence reaches 0.85
@@ -100,12 +101,12 @@ LAUNCH_RADAR_MODEL_PROB_MIN = 0.65  # radar-verified departing lead can launch b
 GAIN_BP = [-0.3, -0.1]  # m/s^2
 # Retain lift through gentle bends and fade it out on tighter bends within the stock curve look-ahead.
 FADE_LAT_BP = [1.65, 1.8]  # m/s^2
-# Judge when the model starts slowing down from the first 5 s of its speed plan.
-MODEL_SLOWDOWN_HORIZON = 5.0  # s
-# Convert lead closing speed to an equivalent deceleration using a 10 s scale.
-# This comfort fade starts at 15 s to contact and reaches full weight at 10 s.
-LEAD_DECEL_SCALE = 10.0  # s
-LEAD_TTC_BP = [10., 15.]  # s
+# Judge when the model starts slowing down from the first 3 s of its speed plan (avoid dropping lift 100+ m early).
+MODEL_SLOWDOWN_HORIZON = 3.0  # s
+# Convert lead closing speed to an equivalent deceleration using an 8 s scale.
+# This comfort fade starts at 8 s to contact and reaches full weight at 5 s (avoid early coasting at 12-15 s TTC).
+LEAD_DECEL_SCALE = 8.0  # s
+LEAD_TTC_BP = [5., 8.]  # s
 
 # The lift rises at upstream's cruise jerk, as the cruise candidate it stands in for. This is the
 # slowest it eases off, e.g. on a lane change or a bend.
@@ -181,7 +182,7 @@ def fresh_inputs(sm) -> bool:
           all(0 < sm.logMonoTime[k] <= now and now - sm.logMonoTime[k] <= recovery.MAX_SOURCE_AGE_NS for k in recovery.SOURCES))
 
 
-def launch_ready(sm, follow_seconds: float | None) -> bool:
+def launch_ready(sm, follow_seconds: float | None, *, lead_released: bool = False) -> bool:
   """Check the live inputs before allowing any low-speed supplement, including accumulated lift."""
   car, radar = sm['carState'], sm['radarState']
   if (not fresh_inputs(sm) or not car.canValid or car.canTimeout or car.cruiseState.standstill or
@@ -199,9 +200,11 @@ def launch_ready(sm, follow_seconds: float | None) -> bool:
       if not is_primary and abs(lead.yRel) > 1.75:
         continue
       prob_min = LAUNCH_RADAR_MODEL_PROB_MIN if lead.radar else .85
+      departing = (pulling_away(lead, car.vEgo) and lead.vRel >= RELEASE_DV) or (
+        lead.radar and lead_released and lead.vLead >= RELEASE_GROWTH_LEAD_V and lead.vRel >= .15)
       if (follow_seconds is None or not 1.25 <= follow_seconds <= 1.75 or
           not prob_min <= lead.modelProb <= 1. or abs(lead.yRel) > 1.75 or lead.dRel < LAUNCH_LEAD_D_MIN or
-          lead.aLeadK < -.2 or lead.vRel < RELEASE_DV or not pulling_away(lead, car.vEgo)):
+          lead.aLeadK < -.2 or not departing):
         return False
   return True
 
@@ -371,7 +374,8 @@ class SetSpeedAssistController:
 
   def update(self, sm, a_model: float, a_chill: float, is_e2e: bool, reset_state: bool,
              steer_lat_accel: float = 0., lead_gate: bool = False, *, should_stop: bool = False, launch_bias_cap: float = 0.,
-             speed_gap: float = 0., a_cruise: float = 0., follow_seconds: float | None = None) -> float:
+             speed_gap: float = 0., a_cruise: float = 0., follow_seconds: float | None = None,
+             lead_released: bool = False) -> float:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle.
@@ -421,17 +425,27 @@ class SetSpeedAssistController:
     if v_ego < FULL_SPEED and 0. <= a_model < FULL_LAUNCH_ACCEL and gap > 0.:
       bias = launch_plan_bias(md.position, v_ego, launch_bias_cap) if launch_bias_cap > 0. else 0.
       moving_soon = bool(np.all(np.interp(PROMPT_LAUNCH_TIMES, T_IDXS, vel) - v_ego >= PROMPT_LAUNCH_SPEED_GAIN))
-      if not car_state.standstill and a_model >= 0.04 and moving_soon:
-        # Already rolling with a rising short-term velocity forecast: keep full launch gain instead of stalling.
+      lead1, lead2 = radar_state.leadOne, radar_state.leadTwo
+      lead1_depart = (lead1.present and lead1.radar and
+                      math.isfinite(lead1.vLead) and math.isfinite(lead1.aLeadK) and lead1.aLeadK >= -.2 and
+                      (pulling_away(lead1, v_ego) or
+                       (lead_released and lead1.vLead >= RELEASE_GROWTH_LEAD_V and lead1.vLead > v_ego + .15)))
+      lead2_clear = (not lead2.present or (math.isfinite(lead2.yRel) and abs(lead2.yRel) > 1.75) or
+                     (lead2.radar and math.isfinite(lead2.vLead) and math.isfinite(lead2.aLeadK) and
+                      lead2.aLeadK >= -.2 and pulling_away(lead2, v_ego)))
+      radar_lead_go = lead1_depart and lead2_clear
+      if not car_state.standstill and (a_model >= 0.04 or v_ego >= STANDSTILL_V) and (moving_soon or radar_lead_go):
+        # Already rolling with a rising short-term velocity forecast or departing radar lead: keep full launch gain.
         launch_gain = 1.
       elif car_state.standstill or v_ego < STANDSTILL_V:
-        if moving_soon and car_state.standstill and 0. <= v_ego < STANDSTILL_V:
-          # Minimum first-frame launch lift, bounded by the chill/MPC/approach floor (gap).
+        if (moving_soon or radar_lead_go) and 0. <= v_ego < STANDSTILL_V:
+          # Minimum first-frame launch lift through standstill and initial creep, bounded by gap.
           prompt_lift = min(max(0., PROMPT_LAUNCH_ACCEL - a_model), gap)
         if not moving_soon and bias > 0.:
           # A distant departure at the end of the plan cannot launch the car.
-          # Behind a lead require the short velocity forecast as well as lead motion.
-          if radar_state.leadOne.present or radar_state.leadTwo.present or not position_predicts_launch(md.position, v_ego):
+          # Behind a lead require the short velocity forecast or verified radar departure.
+          if ((lead1.present or lead2.present) and not radar_lead_go) or (
+              not (lead1.present or lead2.present) and not position_predicts_launch(md.position, v_ego)):
             bias = 0.
       launch_gain = max(launch_gain, min(max(bias, prompt_lift), gap) / gap)
     self.gain = (min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) *
@@ -489,7 +503,7 @@ class SetSpeedAssistController:
     if fast_lead_recovery:
       jerk = max(jerk, RADAR_RECOVERY_JERK)
     if (self.inhibit == Inhibit.none and self.plan_fade == 1. and v_ego < LAUNCH_JERK_SPEED_BP[1] and
-        launch_gain > 0. and self.lead_scale >= .5):
+        launch_gain > 0. and (self.lead_scale >= .5 or fast_lead_recovery)):
       launch_jerk = float(np.interp(v_ego, LAUNCH_JERK_SPEED_BP, [LAUNCH_REENGAGE_JERK, self.reengage_jerk]))
       jerk = max(jerk, launch_jerk)
     self.authority = min(authority, self.authority + jerk * self.dt / max(gap, MIN_GAP))

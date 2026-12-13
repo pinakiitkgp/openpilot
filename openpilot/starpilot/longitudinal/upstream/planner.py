@@ -189,10 +189,17 @@ class LongitudinalPlanner:
     action_t = self.bosch_a_release.action_t(self.CP.longitudinalActuatorDelay)
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
-    output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
+    depart_floor = self.bosch_a_stop_gap.departing_lead_floor(
+      lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo,
+      v_ego=v_ego, standstill=bool(sm['carState'].standstill),
+      reset_state=bool(reset_state or self.fcw or not self.allow_throttle or output_should_stop_e2e or
+                       sm['controlsState'].forceDecel or sm['carState'].brakePressed or sm['carState'].gasPressed))
+    if depart_floor is not None:
+      output_a_target_mpc = max(output_a_target_mpc, depart_floor)
+    output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
 
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     self.a_cruise = get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
@@ -213,7 +220,8 @@ class LongitudinalPlanner:
       should_stop=output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop,
       follow_seconds=(float(self.mpc.params[0, 4]) if self.crv_follow_distance.enabled and self.allow_throttle and not self.fcw and
                       self.mpc.solution_status == 0 else None),
-      lead_gate=self.boost_lead_gate, curve_offset=curve_offset)
+      lead_gate=self.boost_lead_gate, curve_offset=curve_offset,
+      lead_released=self.bosch_a_stop_gap.lead_released(sm['radarState'].leadOne, sm['radarState'].leadTwo))
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)
 
     # Stock Brake Feel depth cap on the lead MPC candidate only (no need floor here; the build rate is in step()); d2 t1297.6 red-light let-off, 2026-11-15

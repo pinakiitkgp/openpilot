@@ -417,7 +417,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
 
   @over_cars('crv')
   def test_comfort_ceiling_limits_assist_and_preserves_the_model_request(self, cp):
-    cases = ((0., 1.05), (5., 1.05 + (5. * CV.MPH_TO_MS) * 0.05),
+    cases = ((0., 1.30), (5., 1.30 + (5. * CV.MPH_TO_MS) * 0.0375),
              (43., 2. * CV.MPH_TO_MS * 0.30), (44., CV.MPH_TO_MS * 0.30), (45., 0.))
     for mph, expected in cases:
       with self.subTest(mph=mph), self.new(cp, True, init_v=mph * CV.MPH_TO_MS) as run:
@@ -427,7 +427,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
           self.assertLessEqual(out['candidate'], expected + 1e-6)
           self.assertLessEqual(out['output'], expected + 1e-6)
         self.assertAlmostEqual(out['candidate'], expected, places=6)
-        strong = run.step(80, **args, a_desired=1.2)
+        strong = run.step(80, **args, a_desired=1.6)
         self.assertEqual(strong['candidate'], strong['args']['a_model'])
         self.assertLessEqual(strong['output'], min(strong['candidate'], strong['args']['a_mpc'], strong['args']['a_cruise']))
         braking = run.step(81, **args, a_desired=-0.5)
@@ -468,7 +468,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
         self.assertEqual(held['output'], 0.)
       launch = run.step(10, **args)
       self.assertFalse(run.planner.output_should_stop)
-      self.assertAlmostEqual(launch['output'], 0.25)
+      self.assertAlmostEqual(launch['output'], 0.45)
       held_again = run.step(11, **args, model_should_stop=True)
       self.assertEqual(held_again['output'], 0.)
       self.assertTrue(run.planner.output_should_stop)

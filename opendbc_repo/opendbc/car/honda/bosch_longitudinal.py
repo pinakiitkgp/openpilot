@@ -40,9 +40,12 @@ BOSCH_A_BRAKE_MIN_HOLD_S = 1.5
 BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
-BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
-# Preserve the original release for short stop/go reversals. On B3 a stop returned after 0.20 s.
-CRV_LAUNCH_SETTLE_S = 0.20
+BOSCH_A_LAUNCH_GAS_RAMP_S = 0.25
+# Preserve the original release for short stop/go reversals while breaking away promptly on sustained launches.
+CRV_LAUNCH_SETTLE_S = 0.06
+# Below 1.5 m/s (~3.4 mph), overcome CR-V standstill hold / CVT stall even when rolling gas factor learned low.
+CRV_LAUNCH_GAS_FACTOR_MIN = 0.85
+CRV_LAUNCH_GAS_V_MAX = 1.5
 # Launch tune (Accord + Bosch-A, big-turbo swap; off by default, see set_launch_tune): the learner sees zero
 # acceleration through the ~1 s launch dead time and winds the gas factor up 0.29-1.29 inside 3 s of a launch.
 # A window opens at a controlled stop and ends FREEZE_S after first motion; inside it the learner is frozen and
@@ -336,6 +339,10 @@ class BoschLongitudinal:
     launch_factor = self.bosch_gas_factor
     if self.launch_window_open:
       launch_factor = BOSCH_A_LAUNCH_FACTOR
+    elif (self.crv_learner is not None and self.accel > 0.1 and
+          CS.out.vEgo < CRV_LAUNCH_GAS_V_MAX and self.bosch_gas_factor < CRV_LAUNCH_GAS_FACTOR_MIN):
+      launch_factor = float(np.interp(CS.out.vEgo, [0.0, CRV_LAUNCH_GAS_V_MAX],
+                                      [CRV_LAUNCH_GAS_FACTOR_MIN, self.bosch_gas_factor]))
     gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
     lookup_gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     rate_limited = min(lookup_gas, max(60.0, self.bosch_last_gas + 60.0))
@@ -368,7 +375,7 @@ class BoschLongitudinal:
     if (edge is None or edge.ramp_s != BOSCH_A_LAUNCH_GAS_RAMP_S or edge.release_s >= edge.ramp_s or
         self.bosch_braking or now_ns is None or not CC.longActive or CC.actuators.longControlState != LongCtrlState.pid or
         not self.pitch_valid or not car.canValid or car.canTimeout or car.gasPressed or car.brakePressed or
-        self.accel <= 0.0 or self.accel < previous_accel or not math.isfinite(lookup)):
+        self.accel <= 0.0 or self.accel < previous_accel - 0.05 or not math.isfinite(lookup)):
       self.crv_launch_ns = None
       return self.gas
 

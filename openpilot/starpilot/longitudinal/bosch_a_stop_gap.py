@@ -22,6 +22,9 @@ So, on a Bosch-A Honda, with a radar lead:
      floor (CarControllerParams.BOSCH_GAS_LOOKUP_BP[0] = -0.2): above it the car sends gas, below it a brake request.
 Both only ever add braking. dRel, vLead and the radar points are untouched (D-041/D-042). Static and log evidence only.
 """
+import math
+import numpy as np
+
 from openpilot.common.realtime import DT_MDL
 from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
 
@@ -42,6 +45,9 @@ NO_GAS_ACCEL = -0.25     # m/s^2, just under the Bosch gas floor -0.2
 # (vLead 0.29-0.32) opened 0.06 m. Replay only; nothing here is road-validated.
 RELEASE_GROWTH_M = 0.4
 RELEASE_GROWTH_LEAD_V = 0.3
+DEPART_FLOOR_D_MIN = 3.5  # m, never release MPC stop-hold closer than this
+DEPART_FLOOR_D_MAX = 7.0  # m, only needed inside/near MPC STOP_DISTANCE (6.0 m)
+DEPART_FLOOR_V_MAX = 1.5  # m/s, standstill/initial-creep departure only
 
 
 def closest_radar_lead(leads):
@@ -70,6 +76,56 @@ class BoschAStopGap:
   def opened(self, lead, base_d) -> bool:
     return base_d is not None and float(lead.dRel) - base_d >= RELEASE_GROWTH_M and \
       float(lead.vLead) >= RELEASE_GROWTH_LEAD_V
+
+  def lead_released(self, lead_one, lead_two) -> bool:
+    """True when gap-growth release is active (or about to trigger this cycle) on the closest radar lead."""
+    if not self.enabled:
+      return False
+    lead = closest_radar_lead((lead_one, lead_two))
+    if lead is None:
+      return False
+    return self.opened(lead, self.hold_d) or self.opened(lead, self.released_d)
+
+  def departing_lead_floor(self, *, lead_one, lead_two, v_ego: float, standstill: bool,
+                           reset_state: bool = False) -> float | None:
+    """Release the MPC's 6 m STOP_DISTANCE standstill hold once a close radar lead is genuinely pulling away.
+
+    Only applies on Bosch-A radar cars below DEPART_FLOOR_V_MAX while the closest radar lead is in
+    [DEPART_FLOOR_D_MIN, DEPART_FLOOR_D_MAX), not braking (aLeadK >= -0.2), and either pulling_away()
+    or gap-growth opened. BoschAStopGap.step() still enforces stop-hold/crawl-cap afterwards.
+    """
+    if not self.enabled or reset_state or not (standstill or v_ego < DEPART_FLOOR_V_MAX):
+      return None
+    lead = closest_radar_lead((lead_one, lead_two))
+    if lead is None:
+      return None
+    d_rel = float(lead.dRel)
+    v_lead = float(lead.vLead)
+    a_lead = float(getattr(lead, 'aLeadK', 0.0))
+    y_rel = float(getattr(lead, 'yRel', 0.0))
+    if not all(math.isfinite(x) for x in (d_rel, v_lead, a_lead, y_rel, v_ego)):
+      return None
+    if not (DEPART_FLOOR_D_MIN <= d_rel < DEPART_FLOOR_D_MAX) or abs(y_rel) > 1.75 or a_lead < -0.2:
+      return None
+    if not (pulling_away(lead, v_ego) or
+            ((self.opened(lead, self.hold_d) or self.opened(lead, self.released_d)) and v_lead > v_ego + 0.15)):
+      return None
+    # Check the other lead slot so an in-lane stopped/closing car never gets overridden.
+    for other in (lead_one, lead_two):
+      if other is None or other is lead or not bool(getattr(other, 'present', False)):
+        continue
+      o_d = float(getattr(other, 'dRel', float('nan')))
+      o_y = float(getattr(other, 'yRel', float('nan')))
+      o_v = float(getattr(other, 'vLead', float('nan')))
+      o_a = float(getattr(other, 'aLeadK', float('nan')))
+      if not all(math.isfinite(x) for x in (o_d, o_y, o_v, o_a)):
+        return None
+      if abs(o_y) <= 1.75 and o_d < DEPART_FLOOR_D_MAX and (o_a < -0.2 or o_v < v_ego + RELEASE_DV):
+        return None
+    dv = max(0.0, v_lead - v_ego)
+    base = float(np.interp(dv, [0.25, 1.0, 2.0], [0.35, 0.70, 1.15]))
+    dist_scale = float(np.interp(d_rel, [DEPART_FLOOR_D_MIN, 4.5], [0.6, 1.0]))
+    return base * dist_scale
 
   @property
   def holding(self) -> bool:

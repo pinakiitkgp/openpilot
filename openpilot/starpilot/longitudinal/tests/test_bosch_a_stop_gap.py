@@ -11,8 +11,8 @@ NO_RADAR = SimpleNamespace(brand="honda", carFingerprint="HONDA_CIVIC_BOSCH", op
 NONE = SimpleNamespace(present=False, radar=False, dRel=0.0, vLead=0.0)
 
 
-def lead(d, v, radar=True):
-  return SimpleNamespace(present=True, radar=radar, dRel=d, vLead=v)
+def lead(d, v, radar=True, a=0.0, y=0.0):
+  return SimpleNamespace(present=True, radar=radar, dRel=d, vLead=v, aLeadK=a, yRel=y)
 
 
 def step(gap, l1, target, should_stop, v_ego, standstill=False, l2=NONE, reset_state=False):
@@ -121,6 +121,29 @@ class TestGapGrowthRelease(unittest.TestCase):
     # the lead stops again inside the opened gap: the latch clears and the stop is held
     self.assertEqual(step(gap, lead(4.3, 0.0), 0.5, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
     self.assertTrue(gap.holding)
+
+
+class TestDepartingLeadFloor(unittest.TestCase):
+  def test_departing_lead_inside_mpc_stop_distance_releases_with_floor(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(4.5, 0.0), -0.3, True, 0.0, standstill=True)
+    # Stopped lead: stays None
+    self.assertIsNone(gap.departing_lead_floor(lead_one=lead(4.5, 0.0), lead_two=NONE, v_ego=0.0, standstill=True))
+    # Too close (< 3.5 m): stays None even if moving
+    self.assertIsNone(gap.departing_lead_floor(lead_one=lead(3.2, 1.0), lead_two=NONE, v_ego=0.0, standstill=True))
+    # Braking lead (aLeadK < -0.2): stays None
+    self.assertIsNone(gap.departing_lead_floor(lead_one=lead(4.5, 0.8, a=-0.5), lead_two=NONE, v_ego=0.0, standstill=True))
+    # Gap-growth release (+0.4 m at 0.4 m/s): releases cleanly
+    self.assertTrue(gap.lead_released(lead(4.95, 0.4), NONE))
+    floor = gap.departing_lead_floor(lead_one=lead(4.95, 0.4), lead_two=NONE, v_ego=0.0, standstill=True)
+    self.assertIsNotNone(floor)
+    self.assertGreater(floor, 0.3)
+    # Second in-lane stopped lead vetoes release
+    self.assertIsNone(gap.departing_lead_floor(lead_one=lead(4.95, 0.8), lead_two=lead(5.5, 0.0, y=0.5),
+                                               v_ego=0.0, standstill=True))
+    # Out-of-lane second lead does NOT veto release
+    self.assertIsNotNone(gap.departing_lead_floor(lead_one=lead(4.95, 0.8), lead_two=lead(5.5, 0.0, y=2.5),
+                                                  v_ego=0.0, standstill=True))
 
 
 if __name__ == "__main__":

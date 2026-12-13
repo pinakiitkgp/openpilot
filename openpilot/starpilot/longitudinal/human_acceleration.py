@@ -20,8 +20,8 @@ def applies(personality) -> bool:
 
 
 def get_max_accel_low_speeds(max_accel: float, v_cruise: float) -> float:
-  """Scale max accel by the set speed: 1/4 at 0, 1/2 at 12.5 m/s, full from 25 m/s."""
-  return float(np.interp(v_cruise, [0., CITY_SPEED_LIMIT / 2, CITY_SPEED_LIMIT], [max_accel / 4, max_accel / 2, max_accel]))
+  """Scale max accel by the set speed: 65% at 0, 75% at 12.5 m/s, full from 25 m/s (preserve brisk city launches)."""
+  return float(np.interp(v_cruise, [0., CITY_SPEED_LIMIT / 2, CITY_SPEED_LIMIT], [max_accel * 0.65, max_accel * 0.75, max_accel]))
 
 
 def get_max_accel_ramp_off(max_accel: float, v_cruise: float, v_ego: float) -> float:

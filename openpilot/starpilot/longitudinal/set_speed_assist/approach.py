@@ -17,9 +17,9 @@ import numpy as np
 
 from openpilot.cereal import log
 
-# Maximum acceleration by speed. Keep city launches natural while easing off above highway speeds.
+# Maximum acceleration by speed. Brisk initial take-off, then taper gradually toward set speed and highway pace.
 APPROACH_BP = [0., 4., 9., 14., 18., 25.]  # m/s
-APPROACH_V = [1.05, 1.25, 1.25, 1.05, 0.85, 0.65]  # m/s^2
+APPROACH_V = [1.30, 1.45, 1.30, 1.05, 0.85, 0.65]  # m/s^2
 # The square-root pace eases off at a steady jerk. The linear taper reduces it further
 # within about 1.4 m/s of the target so the last few mph come in more gradually.
 APPROACH_JERK = 0.065  # m/s^3

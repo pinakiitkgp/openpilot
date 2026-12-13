@@ -388,11 +388,19 @@ class LongitudinalPlanner:
     action_t =  self.CP.longitudinalActuatorDelay + DT_MDL
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=self.bosch_a_release.action_t(self.CP.longitudinalActuatorDelay))
+    output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
+    output_should_stop_e2e = sm['modelV2'].action.shouldStop
+    depart_floor = self.bosch_a_stop_gap.departing_lead_floor(
+      lead_one=planner_radar_state.leadOne, lead_two=planner_radar_state.leadTwo,
+      v_ego=v_ego, standstill=bool(sm['carState'].standstill),
+      reset_state=bool(reset_state or self.fcw or not self.allow_throttle or output_should_stop_e2e or
+                       self.force_stop_plan.should_stop or self.force_stop_plan.forcing or
+                       sm['controlsState'].forceDecel or sm['carState'].brakePressed or sm['carState'].gasPressed))
+    if depart_floor is not None:
+      output_a_target_mpc = max(output_a_target_mpc, depart_floor)
     output_should_stop_mpc = forecast_should_stop(
       self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
       fallback=should_stop(v_ego, output_a_target_mpc))
-    output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
-    output_should_stop_e2e = sm['modelV2'].action.shouldStop
     if (self.force_stop_plan.resume_override and not self.force_stop_plan.forcing and
         not self.force_stop_plan.should_stop and not reset_state and not self.fcw and self.allow_throttle and
         abs(v_ego) < 2.0 and v_cruise > 0.3 and self.mpc.solution_status == 0 and
@@ -521,7 +529,8 @@ class LongitudinalPlanner:
                    self.force_stop_plan.should_stop or self.force_stop_plan.forcing),
       follow_seconds=(float(self.mpc.params[0, 4]) if self.crv_follow_distance.enabled and self.allow_throttle and not self.fcw and
                       not self.force_stop_plan.forcing and curve_offset == 0. and self.mpc.solution_status == 0 else None),
-      lead_gate=self.boost_lead_gate, curve_offset=0.0)  # Curve Speed is applied after this, not inside a_model
+      lead_gate=self.boost_lead_gate, curve_offset=0.0,  # Curve Speed is applied after this, not inside a_model
+      lead_released=self.bosch_a_stop_gap.lead_released(planner_radar_state.leadOne, planner_radar_state.leadTwo))
     if not self.set_speed_assist_active:
       # AccelBoost is the same comma personality boost as PersonalityAccelBoost above; give it StarPilot's per-personality
       # Extra Boost scale too, or the max() below would hold the boost at 100% whenever the scale is set lower.

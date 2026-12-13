@@ -180,7 +180,7 @@ def test_sustained_departure_preserves_first_steps_and_both_limits(controller):
       assert gas == BOSCH_A_RELEASE_GAS_START
     if edge.release_s <= CRV_LAUNCH_SETTLE_S:
       assert gas == pytest.approx(legacy)
-    if i == 20:
+    if i == 8:
       assert gas > legacy
     previous = gas
   assert previous == pytest.approx(lookup)
@@ -190,7 +190,7 @@ def test_sustained_departure_preserves_first_steps_and_both_limits(controller):
 @pytest.mark.parametrize("issue", ["stop", "brake", "gas", "invalid_can", "timeout", "pitch", "coast", "drop", "clock"])
 def test_interruption_cancels_departure_and_cannot_resume_mid_ramp(controller, issue):
   cc, cs = release(controller)
-  for i in range(10):
+  for i in range(6):
     controller.update(cc, cs, .6, (100 + i) * TICK_NS)
   assert controller.crv_launch_ns is not None
   cc.actuators.longControlState = "stopping" if issue == "stop" else "pid"
@@ -202,15 +202,15 @@ def test_interruption_cancels_departure_and_cannot_resume_mid_ramp(controller, i
   if issue == "pitch":
     controller.observe_orientation([])
   target = -1. if issue == "stop" else (0. if issue == "coast" else .6)
-  _, _, _, braking = controller.update(cc, cs, target, (120 if issue == "clock" else 110) * TICK_NS)
+  _, _, _, braking = controller.update(cc, cs, target, (116 if issue == "clock" else 106) * TICK_NS)
   assert controller.crv_launch_ns is None
   if issue == "stop":
     assert braking
     # A new departure after another stop gets a fresh release ramp.
-    drive(controller, 1, speed=0., start=111, accel=.6)
+    drive(controller, 1, speed=0., start=107, accel=.6)
     assert controller.gas == 35.
   else:
-    drive(controller, 6, speed=0., start=111, accel=.6)
+    drive(controller, 6, speed=0., start=107, accel=.6)
     assert controller.crv_launch_ns is None
 
 
@@ -227,13 +227,31 @@ def test_rolling_or_ordinary_brake_release_uses_original_ramp(controller, stoppe
 
 def test_reducing_request_returns_to_ordinary_ramp_even_before_a_stop(controller):
   cc, cs = release(controller)
-  for i in range(14):
+  for i in range(8):
     controller.update(cc, cs, .8, (100 + i) * TICK_NS)
   assert controller.crv_launch_ns is not None
   before = controller.gas
-  _, gas, _, _ = controller.update(cc, cs, .4, 114 * TICK_NS)
+  _, gas, _, _ = controller.update(cc, cs, .4, 108 * TICK_NS)
   assert controller.crv_launch_ns is None
   assert gas == pytest.approx(controller.brake_edge.limit_gas(min(.6 * 1600 / 2.2, before + 60.)))
   assert gas < before
-  controller.update(cc, cs, .8, 115 * TICK_NS)
+  controller.update(cc, cs, .8, 109 * TICK_NS)
   assert controller.crv_launch_ns is None
+
+
+def test_crv_standstill_breakaway_lifts_low_learned_gas_factor_and_tapers_to_learned(controller):
+  controller.set_factors(0.53, 1.0)
+  cc, cs = release(controller)
+  # After the 0.25 s launch ramp finishes at standstill, gas uses the 0.85 breakaway floor, not 0.53.
+  for i in range(20):
+    _, gas_stop, _, _ = controller.update(cc, cs, 0.5, (100 + i) * TICK_NS)
+  expected_stop = (0.5 * 0.85 + 0.2) * 1600 / 2.2
+  assert gas_stop == pytest.approx(expected_stop, abs=1.0)
+  # Once rolling at >= 1.5 m/s, gas uses the exact learned 0.53 factor.
+  cs.out.vEgo = 2.0
+  cs.out.standstill = False
+  for i in range(20, 35):
+    _, gas_roll, force_roll, _ = controller.update(cc, cs, 0.5, (100 + i) * TICK_NS)
+  expected_roll = (force_roll * 0.53 + 0.2) * 1600 / 2.2
+  assert gas_roll == pytest.approx(expected_roll, abs=1.0)
+  assert controller.bosch_gas_factor == pytest.approx(0.53)

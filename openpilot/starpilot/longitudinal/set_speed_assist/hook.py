@@ -26,7 +26,7 @@ def raw_personality(personality) -> int:
 def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model: float, a_mpc: float,
                   a_cruise_prev: float, a_cruise: float, v_target: float, is_e2e: bool,
                   reset_state: bool, should_stop: bool, lead_gate: bool = False, curve_offset: float = 0.0,
-                  follow_seconds: float | None = None) -> tuple[float, bool]:
+                  follow_seconds: float | None = None, lead_released: bool = False) -> tuple[float, bool]:
   """The e2e candidate acceleration, and whether Set Speed Assist owns it this frame.
 
   a_model: the raw model acceleration Accel Boost would have boosted.
@@ -60,12 +60,13 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   if not all(math.isfinite(value) for value in (a_mpc, a_cruise_prev, a_cruise, v_target, approach_limit, curve_offset)):
     reset_state = True
   if is_e2e and not (reset_state or stopping) and (car.standstill or v_ego < FULL_SPEED):
-    reset_state = not launch_ready(sm, follow_seconds)
+    reset_state = not launch_ready(sm, follow_seconds, lead_released=lead_released)
   bias, _ = get_accel_boost(sm['selfdriveState'].personality)
   # Stock Curve Speed has already reduced a_model. Clear residual lift so it cannot undo that reduction.
   candidate = assist.update(sm, a_model, a_chill, is_e2e, reset_state or curve_offset < 0., steer_lat_accel, bool(lead_gate),
                             should_stop=stopping, launch_bias_cap=bias if curve_offset == 0. else 0.,
-                            follow_seconds=follow_seconds, speed_gap=v_target - v_ego if curve_offset == 0. else 0., a_cruise=a_cruise)
+                            follow_seconds=follow_seconds, speed_gap=v_target - v_ego if curve_offset == 0. else 0.,
+                            a_cruise=a_cruise, lead_released=lead_released)
   if is_e2e and not (reset_state or stopping):
     # Bound residual lift even while switching off. Preserve a stronger model request.
     candidate = min(candidate, max(a_model, a_chill))

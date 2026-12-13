@@ -168,9 +168,13 @@ class AetherGauge:
     self._speed_mps = 0.0
     self._lead_stopped = False
     self._drive_frame = None
+    self.bounds = None  # onroad content rect; the gauge keeps its ink inside it (set by the onroad view)
+    self.lead_badge_active = None  # callable(state) -> bool: the car screen's lead badge is drawn and shows a stop itself
+    self.merged_stop = None  # the STOP_LIGHT data the lead badge should show this frame, else None
 
   def render(self, state: OnroadState) -> None:
     saved = placement(state.customization, 'large', 'cem_gauge')
+    self.merged_stop = None
     if state.drive_frame != self._drive_frame:
       self._road_h_filter.x = ROAD_HEIGHT
       self._chevron_accum = self._lead_chevron_accum = 0.0
@@ -192,7 +196,23 @@ class AetherGauge:
       text = self.fonts.measure(data.text, FontRole.BOLD, size)
       self.fonts.draw(data.text, FontRole.BOLD, size, cx - text.width / 2, rect.y + 107, data.color)
       return
+    # The lead badge (car screen) shows an active stop itself, so the standalone indicator steps aside.
+    self.merged_stop = None
+    if data.indicator_type == IndicatorType.STOP_LIGHT and self.lead_badge_active is not None and self.lead_badge_active(state):
+      self.merged_stop = data
+      return
+    cx = self._clamped_cx(cx, data)
     self._render_unified_road(rect, cx, rect.y + 145 - ROAD_HALF_SIZE, data)
+
+  def _clamped_cx(self, cx, data):
+    """Shift the gauge sideways so its ink (road, light and the text row) stays inside `bounds`, the onroad content rect."""
+    bounds = self.bounds
+    if bounds is None:
+      return cx
+    text_w = self.fonts.measure(data.text, FontRole.BOLD, int(32 * SCALE)).width if data.text and not data.is_numeric else 0
+    half = max(text_w / 2, ROAD_W_BOTTOM + PERSPECTIVE_MAX_OFFSET + 12 * SCALE)
+    low, high = bounds.x + half, bounds.x + bounds.width - half
+    return low if high < low else min(max(cx, low), high)
 
   def _render_unified_road(self, rect, icx, icy, data):
     bottom = icy + ROAD_HALF_SIZE

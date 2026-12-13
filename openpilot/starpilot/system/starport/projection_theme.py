@@ -106,13 +106,13 @@ class ModeBadge:
 
 
 def overlay(fonts, content, state, lead_present, lead=None, trend=None, personality=None, lane_state='off', long_label=None,
-            max_text=None):
+            max_text=None, stop=None):
   """What the owner's build draws over the onroad view: the LEAD badge and the long chips."""
   appearance = getattr(state, 'appearance', None)
   if appearance is not None and appearance.show_lead_indicator:
     avoid, anchor = badge_placement(state, content)
     lead_badge(fonts, content, lead_present, lead, trend, personality=personality, avoid=avoid, anchor=anchor,
-               lane_state=lane_state)
+               lane_state=lane_state, stop=stop)
   draw_long_chips(fonts, content, state, long_label, max_text)
 
 
@@ -574,13 +574,13 @@ CAR_OUTLINE = _CAR_HALF + [(-fx, fy) for fx, fy in reversed(_CAR_HALF)]
 
 
 def lead_badge(fonts, content, present, lead=None, trend=None, now=None, personality=None, avoid=None, anchor=None,
-               lane_state='off'):
+               lane_state='off', stop=None):
   """Lead car on the following-distance bars, like the Honda cluster: the Civic sits closer at 1 bar and further away
   at 3. A soft halo carries the state: yellow while the lead holds speed, red with its brake lamps lit while it brakes
   (pulsing when it brakes hard), teal while it pulls away."""
   state = trend or STEADY if present else STEADY
   braking = state == BRAKING
-  accent = LEAD_RED if braking else LEAD_TEAL if state == PULLING_AWAY else LEAD_YELLOW
+  accent = LEAD_RED if braking or (present and stop is not None) else LEAD_TEAL if state == PULLING_AWAY else LEAD_YELLOW
   now = time.monotonic() if now is None else now
   hard = braking and lead is not None and lead.a_lead <= -2.5
   pulse = .5 + .5 * math.sin(now / .45 * 2 * math.pi) if hard else 1.
@@ -615,8 +615,12 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
     return
   sprite_w = round(car_w / SPRITE_CAR_WIDTH)
   sprite = lead_sprite(fonts, LEAD_SPRITE, sprite_w)
+  if stop is not None:
+    _stop_frame(cx, ground, car_w, car_h)
   if sprite is None:
     _vector_car(cx, ground - car_w * .74, car_w, car_w * .74, lamps, pulse)
+    if stop is not None:
+      _stop_row(fonts, content, cx, ground, car_w, stop)
     return
   x0, y0 = round(cx - sprite.width / 2), round(ground - sprite.height * SPRITE_GROUND)
   source = rl.Rectangle(0, 0, sprite.width, sprite.height)
@@ -628,3 +632,41 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
       rl.draw_texture_pro(lit, source, dest, rl.Vector2(0, 0), 0., _fade(SPRITE_TINT, 255 * pulse))
     for fx, fy in SPRITE_LAMPS:
       _glow(x0 + sprite.width * fx, y0 + sprite.height * fy, car_w * .2, _fade(LEAD_RED, 120 * pulse), _fade(LEAD_RED, 0))
+  if stop is not None:
+    _stop_row(fonts, content, cx, ground, car_w, stop)
+
+
+def _stop_frame(cx, ground, car_w, car_h):
+  """Red outline round the lead car while a stop shows on the badge."""
+  pad = car_w * .12
+  frame = rl.Rectangle(cx - car_w / 2 - pad, ground - car_h - pad, car_w + 2 * pad, car_h + 2 * pad)
+  rl.draw_rectangle_rounded(frame, .18, 8, _fade(LEAD_RED, 40))
+  rl.draw_rectangle_rounded_lines_ex(frame, .18, 8, max(2., car_w * .03), _fade(LEAD_RED, 230))
+
+
+def _stop_row(fonts, content, cx, ground, car_w, stop):
+  """One compact row attached under the lead car: traffic-light glyph + the stop text, centred on the badge and kept inside
+  the onroad content rect (the old standalone indicator ran over the border)."""
+  size = max(18, round(car_w * .26))
+  text = stop.text or 'STOPPING'
+  text_w = fonts.measure(text, FontRole.BOLD, size).width
+  glyph_h = size * 1.25
+  glyph_w = glyph_h * .48
+  gap = size * .3
+  pad = size * .35
+  row_w = pad + glyph_w + gap + text_w + pad
+  row_h = glyph_h + pad
+  x = min(max(cx - row_w / 2, content.x), content.x + content.width - row_w)
+  y = ground + car_w * .1 + pad
+  y = min(y, content.y + content.height - row_h)
+  row = rl.Rectangle(x, y, row_w, row_h)
+  rl.draw_rectangle_rounded(row, .5, 8, rl.Color(10, 12, 18, 215))
+  rl.draw_rectangle_rounded_lines_ex(row, .5, 8, 2., _fade(LEAD_RED, 230))
+  gx, gy = x + pad + glyph_w / 2, y + row_h / 2
+  housing = rl.Rectangle(gx - glyph_w / 2, gy - glyph_h / 2, glyph_w, glyph_h)
+  rl.draw_rectangle_rounded(housing, .3, 4, rl.Color(34, 34, 38, 255))
+  r = glyph_w * .26
+  for dy, lit in ((-.3, LEAD_RED), (0., None), (.3, None)):
+    rl.draw_circle_v(rl.Vector2(gx, gy + dy * glyph_h), r, lit or rl.Color(70, 70, 76, 255))
+  th = fonts.measure(text, FontRole.BOLD, size).height
+  draw_halo_text(fonts, text, FontRole.BOLD, size, x + pad + glyph_w + gap, gy - th / 2, LEAD_RED)

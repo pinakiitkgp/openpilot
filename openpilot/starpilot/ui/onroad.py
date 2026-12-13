@@ -366,6 +366,7 @@ class OnroadView:
         if placement(state.customization, profile, "cruise_limits")["enabled"]:
           submit("cruise_limits", lambda: self.unified_speed.render(content, state))
         if gauge := getattr(self, "cem_gauge", None):
+          gauge.bounds = content
           submit("cem_gauge", lambda: gauge.render(state))
       if placement(state.customization, profile, "current_speed")["enabled"]:
         speed_content = rl.Rectangle(content.x + (width - 1860) / 2, content.y, content.width, content.height)
@@ -451,6 +452,7 @@ class OnroadView:
           if placement(state.customization, "large", "cruise_limits")["enabled"]:
             self.unified_speed.render(content, state)
           if gauge := getattr(self, "cem_gauge", None):
+            gauge.bounds = content
             gauge.render(state)
         if placement(state.customization, "large", "current_speed")["enabled"]:
           speed_content = rl.Rectangle(content.x + right_shift / 2, content.y, content.width, content.height)

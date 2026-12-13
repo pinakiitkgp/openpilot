@@ -151,6 +151,33 @@ BOSCH_A_COAST_GUARD_TAU = 0.3        # s, low-pass on aEgo for the deficit; Edwa
 BOSCH_A_COAST_GUARD_CLEAR = 0.25     # m/s^2; Edward dba1efd593, Accord; not yet validated on the Civic
 BOSCH_A_COAST_GUARD_HOLD_S = 10.0    # s; Edward dba1efd593, Accord; not yet validated on the Civic
 
+# ECON eco profile (Civic Bosch only; the ECON button is the switch, CarState.econ_on). With ECON off nothing below runs and
+# every output is bit-identical to the code before it (tests/test_bosch_econ_profile.py). With ECON on, only the POSITIVE accel
+# request is shaped, before the gas lookup and the gas learner, so the learner and the CAN accel both see the command actually sent.
+# Braking, stopping, the brake edge, the hill/brake term and every request at or below zero are never touched.
+# Evidence for every number here: chosen, not fitted. Replay of routes 163/165 showed no gas-gain difference between ECON on and
+# off (k_ON/k_OFF 0.97, CI 0.88-1.07, 15-25 m/s) and about -240 RPM with ECON on at gas 400-600 (the CVT revs with how hard and
+# how fast the gas rises). Tune from Peter's ECON A/B drive.
+#   ECON_ACCEL_SCALE: positive planner accel is multiplied by this above ECON_SCALE_MIN_V (blended in over the next
+#     ECON_SCALE_V_BLEND m/s so there is no step at the speed edge).
+#   ECON_SCALE_LO / _HI: a request at or below LO is never scaled (it is what keeps a lead gap); the scale blends in linearly
+#     up to HI, so the scaled output is continuous in the request.
+#   ECON_ACCEL_RISE: a positive request may rise at most this fast. Falling requests are never limited. The only upward limit already
+#     in the path is the gas step cap (+60 gas units per 50 Hz tick, about 4 m/s^3 on the lookup slope), looser than this, so this one binds.
+#     It is not applied while the launch window is open (the launch scale below is the launch's softening).
+#   ECON_LAUNCH_SCALE: while the Smooth Launch window is open the positive accel is multiplied by this instead (no speed or
+#     request gate), eased in and out over ECON_BLEND_S. It is applied to the command before the gas lookup; the launch gain
+#     learner is not changed, and it is not allowed to learn from a launch with the profile active (see _update_civic).
+#   ECON_BLEND_S: an ECON switch (and the launch scale edge) eases in or out over this long, so no tick steps the command.
+ECON_ACCEL_SCALE = 0.85
+ECON_SCALE_MIN_V = 5.0       # m/s
+ECON_SCALE_V_BLEND = 1.0     # m/s
+ECON_SCALE_LO = 0.3          # m/s^2
+ECON_SCALE_HI = 0.6          # m/s^2
+ECON_ACCEL_RISE = 0.8        # m/s^3
+ECON_LAUNCH_SCALE = 0.85
+ECON_BLEND_S = 1.0
+
 class BoschABrakeEdge:
   """Bosch-A harness brake request with a deeper on threshold, a minimum hold and a gas ramp after release."""
   def __init__(self, dt: float):
@@ -233,6 +260,35 @@ def qualified(cp):
           bool(cp.flags & HondaFlags.BOSCH_RADARLESS) == (cp.carFingerprint in HONDA_BOSCH_RADARLESS))
 
 
+class EconAccelShaper:
+  """ECON eco profile on the positive accel request (constants and evidence above). One update() per control tick (50 Hz)."""
+  def __init__(self, dt: float):
+    self.dt = dt
+    self.reset()
+
+  def reset(self):
+    self.w = 0.0     # 0 = ECON off, 1 = fully on; eases over ECON_BLEND_S
+    self.lb = 0.0    # launch-scale weight, eases the same way
+    self.prev = 0.0  # the fully shaped (w = 1) request of the last tick; tracks the raw request while the profile is off
+
+  def update(self, raw: float, econ_on: bool, v_ego: float, launch_open: bool, shape: bool) -> float:
+    step = self.dt / ECON_BLEND_S
+    self.w = min(1.0, self.w + step) if econ_on else max(0.0, self.w - step)
+    self.lb = min(1.0, self.lb + step) if launch_open else max(0.0, self.lb - step)
+    if (self.w == 0.0 and not econ_on) or not shape or not math.isfinite(raw):
+      self.prev = raw
+      return raw
+    scale = 1.0 - (1.0 - ECON_ACCEL_SCALE) * min(1.0, max(0.0, (v_ego - ECON_SCALE_MIN_V) / ECON_SCALE_V_BLEND)) * \
+            min(1.0, max(0.0, (raw - ECON_SCALE_LO) / (ECON_SCALE_HI - ECON_SCALE_LO)))
+    scale = min(scale, 1.0 - (1.0 - ECON_LAUNCH_SCALE) * self.lb)
+    shaped = raw * scale if raw > 0.0 else raw
+    if shaped > 0.0 and not launch_open:
+      # from a request at or below zero the first positive value starts at zero and climbs, so nothing negative is touched
+      shaped = min(shaped, max(self.prev + ECON_ACCEL_RISE * self.dt, 0.0))
+    self.prev = shaped
+    return shaped if self.w >= 1.0 else raw + self.w * (shaped - raw)
+
+
 class BoschLongitudinal:
   def __init__(self, cp, params, launch_tune=None):
     if not qualified(cp):
@@ -272,6 +328,7 @@ class BoschLongitudinal:
     self.launch_window = LaunchWindow(2 * DT_CTRL) if bosch_a and cp.carFingerprint == CAR.HONDA_CIVIC_BOSCH else None
     self.launch_open = False
     self.launch_learner = LaunchGainLearner() if self.launch_window is not None else None
+    self.econ_shaper = EconAccelShaper(2 * DT_CTRL) if cp.carFingerprint == CAR.HONDA_CIVIC_BOSCH else None
     self.pitch_valid = False
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).
@@ -490,12 +547,22 @@ class BoschLongitudinal:
     flat_coast = self.CP.carFingerprint == CAR.HONDA_CIVIC_BOSCH
     if flat_coast and CS.out.vEgo >= CIVIC_FLAT_COAST_WIND_V:
       wind_brake_mps2 = 0.0
-    gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor
-    if flat_coast:
-      gas_pedal_force += CIVIC_FLAT_COAST_SHIFT
     if self.launch_window is not None:
       self.launch_open = self.launch_window.update(actuators.longControlState == LongCtrlState.stopping, bool(CC.longActive),
                                                    bool(CS.out.gasPressed or CS.out.brakePressed), CS.out.vEgo)
+    eco_active = False
+    if self.econ_shaper is not None:
+      # ECON eco profile: shape the positive request before the force, the learner and the lookup see it, so all three work on the
+      # command actually sent. No-op (same float back) with ECON off; never runs in the stopping state or without long control.
+      raw_accel = self.accel
+      self.accel = self.econ_shaper.update(raw_accel, bool(getattr(CS, "econ_on", False)), CS.out.vEgo, self.launch_open,
+                                           bool(CC.longActive and actuators.longControlState != LongCtrlState.stopping))
+      if self.accel != raw_accel:
+        self.pre_pid_accel += self.accel - raw_accel  # the gas-alpha learner compares against the command sent too
+      eco_active = self.econ_shaper.w > 0.0  # the launch gain learner skips any measured tick with the profile on or easing out
+    gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor
+    if flat_coast:
+      gas_pedal_force += CIVIC_FLAT_COAST_SHIFT
     at_accel_max = gas_pedal_force >= self.params.BOSCH_ACCEL_MAX
     if not at_accel_max and learner.calib.guard_lookup_saturation:
       # applied factor from before this tick's update: the factor may not rise while the gas table is already saturated
@@ -520,7 +587,7 @@ class BoschLongitudinal:
                                               bool(CS.out.gasPressed or CS.out.brakePressed))
     if self.launch_window is not None:  # after the ramp step, so it sees this tick's brake_edge.limited; no output depends on it
       self.launch_learner.update(self.launch_window, self.accel, CS.out.aEgo, actuators.longControlState == LongCtrlState.stopping,
-                                 self.brake_edge.limited)
+                                 self.brake_edge.limited or eco_active)
     if self.coast_enabled:
       self._update_coast_learner(CC, CS, gas_pedal_force)
     self.bosch_last_gas = self.gas

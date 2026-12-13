@@ -12,6 +12,17 @@ Tuned on ns against the Civic gas table [0, 2] -> [0, 1600]. star7 keeps its own
 (Peter's call, 2026-10-22). That pairing has never been driven. Evidence here: static and unit tests only.
 The CR-V 5G also uses it, with its own calibration (CRV_CALIB: owner-archive pitch bias, other fields placeholders; see there).
 Not ported: the starpilotCarState.gasLearner* log fields (they need cereal changes).
+
+ECON-aware gas slots (2026-12-13): the Civic's ECON button changes the PCM's throttle and CVT behaviour, and one learned
+gas factor drifted between modes. The learner now keeps two gas-factor slots, ECON off (the saved one, HondaGasFactorParams)
+and ECON on. The wind factor stays shared. On an ECON change (set_econ): the active raw factor goes into its slot, the other
+slot's raw value is loaded (a never-learned ECON-on slot starts from the ECON-off value, not 1.0), the applied factor is ramped
+to it over ECON_RAMP_S (a snap would step the gas; the 7.5 s filter alone would leave the wrong factor applied for ~15 s), learning
+is frozen for ECON_FREEZE_S and the lag deque is cleared so no sample from the old mode reaches the new slot. If ECON never changes
+set_econ is a no-op and the learner is bit-identical to before (tests/bosch_gas_learner_frozen_pre_econ.py is the old class).
+The ECON-on slot is memory only: it is seeded from the ECON-off value at each start (a new Params key would be needed to save it).
+Evidence: static + unit tests only. Route replay (163/165) found no resolved ECON gain difference at 15-25 m/s
+(k_on/k_off 0.97, CI 0.88-1.07), so the split is protective, not a tuning claim.
 """
 import math
 from collections import deque
@@ -36,6 +47,11 @@ DECAY_PER_TICK = 0.01 / 60.0 * LEARNER_DT
 
 FACTOR_FILTER_RC = 7.5
 FACTOR_FILTER_ALPHA = LEARNER_DT / (FACTOR_FILTER_RC + LEARNER_DT)
+
+ECON_FREEZE_S = 2.0  # no learning for this long after an ECON change
+ECON_FREEZE_TICKS = int(round(ECON_FREEZE_S / LEARNER_DT))
+ECON_RAMP_S = 1.0  # the applied gas factor moves to the new slot's value over this long
+ECON_RAMP_TICKS = int(round(ECON_RAMP_S / LEARNER_DT))
 
 PITCH_DEADBAND = 0.02  # rad
 CIVIC_PITCH_BIAS = 0.013  # rad; this device mount, 18/18 ns routes
@@ -104,10 +120,37 @@ class CivicGasLearner:
   def load(self, gasfactor: float, windfactor: float):
     """Saved values start both the learned and the applied factor, so there is no startup transient."""
     self.raw_gasfactor = self.gasfactor = safe_clamp(gasfactor, self.calib.gas_hard_lo)
+    self.econ_on = False  # a load is a (re)start: the saved value is the ECON-off slot
+    self._econ_slot_off = self.raw_gasfactor  # stored raw value of the ECON-off slot while ECON is on
+    self._econ_slot_on = None  # ECON-on slot's stored raw value; None = never learned, seeded from off on first use
+    self._freeze_ticks = 0
+    self._ramp_ticks = 0
     self.raw_windfactor = self.windfactor = safe_clamp(windfactor)
     self.gasfactor_before_maxgas = self.raw_gasfactor
     self.windfactor_before_maxgas = self.raw_windfactor
     self.windfactor_before_brake = self.raw_windfactor
+
+  @property
+  def off_gasfactor(self) -> float:
+    """Raw gas factor of the ECON-off slot (what gets saved), whichever slot is active."""
+    return self._econ_slot_off if self.econ_on else self.raw_gasfactor
+
+  def set_econ(self, econ_on: bool):
+    """Switch gas-factor slot on an ECON change; a no-op when the state is unchanged."""
+    econ_on = bool(econ_on)
+    if econ_on == self.econ_on:
+      return
+    if self.econ_on:
+      self._econ_slot_on = self.raw_gasfactor
+      new = self._econ_slot_off
+    else:
+      self._econ_slot_off = self.raw_gasfactor
+      new = self._econ_slot_on if self._econ_slot_on is not None else self.raw_gasfactor
+    self.econ_on = econ_on
+    self.raw_gasfactor = self.gasfactor_before_maxgas = safe_clamp(new, self.calib.gas_hard_lo)
+    self._ramp_ticks = ECON_RAMP_TICKS
+    self._freeze_ticks = ECON_FREEZE_TICKS
+    self._accel_deque.clear()
 
   def _reset_deque(self, accel_cmd: float):
     self._accel_deque.clear()
@@ -116,12 +159,15 @@ class CivicGasLearner:
   def update(self, accel_cmd: float, a_ego: float, gas_pedal_force: float, wind_brake_ms2: float, engaged: bool,
              gas_pressed: bool, brake_pressed: bool, v_ego: float, pitch: float, at_accel_max: bool):
     self.learning = False
+    frozen = self._freeze_ticks > 0
+    if frozen:
+      self._freeze_ticks -= 1
     if (engaged and not self._was_engaged) or gas_pressed:
       self._reset_deque(accel_cmd)
     self._was_engaged = engaged
     self._accel_deque.append(accel_cmd)
 
-    if engaged and not gas_pressed and not brake_pressed and v_ego > 0.0 and len(self._accel_deque) == LAG_TICKS + 1:
+    if engaged and not gas_pressed and not brake_pressed and v_ego > 0.0 and len(self._accel_deque) == LAG_TICKS + 1 and not frozen:
       lagged = self._accel_deque[0]
       quasi_steady = abs(self._accel_deque[-1] - lagged) / (LAG_TICKS * LEARNER_DT) < ACCEL_RATE_THRESH
       if quasi_steady and abs(pitch - self.calib.pitch_bias) < PITCH_DEADBAND:
@@ -156,7 +202,11 @@ class CivicGasLearner:
     self.raw_gasfactor = safe_clamp(decay_toward_nominal(self.raw_gasfactor), self.calib.gas_hard_lo)
     self.raw_windfactor = safe_clamp(decay_toward_nominal(self.raw_windfactor))
 
-    self.gasfactor = FACTOR_FILTER_ALPHA * self.raw_gasfactor + (1.0 - FACTOR_FILTER_ALPHA) * self.gasfactor
+    if self._ramp_ticks > 0:  # ECON slot change: linear approach to the new slot's value
+      self.gasfactor += (self.raw_gasfactor - self.gasfactor) / self._ramp_ticks
+      self._ramp_ticks -= 1
+    else:
+      self.gasfactor = FACTOR_FILTER_ALPHA * self.raw_gasfactor + (1.0 - FACTOR_FILTER_ALPHA) * self.gasfactor
     self.windfactor = FACTOR_FILTER_ALPHA * self.raw_windfactor + (1.0 - FACTOR_FILTER_ALPHA) * self.windfactor
     if not math.isfinite(self.gasfactor):
       self.gasfactor = 1.0

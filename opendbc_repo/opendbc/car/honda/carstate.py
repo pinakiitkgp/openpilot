@@ -29,6 +29,9 @@ BUTTONS_DICT = {CruiseButtons.RES_ACCEL: ButtonType.accelCruise, CruiseButtons.D
 SETTINGS_BUTTONS_DICT = {CruiseSettings.DISTANCE: ButtonType.gapAdjustCruise, CruiseSettings.LKAS: ButtonType.lkas}
 
 
+ECON_STALE_NS = 2_000_000_000  # ECON_STATUS older than this counts as unknown (= ECON off)
+
+
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
@@ -65,6 +68,9 @@ class CarState(CarStateBase):
     self.steering_pressed_hysteresis = SteeringPressedHysteresis()
     self.override_lockout_hold = OverrideLockoutHold()
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
+
+    # ECON button state (CAN 545 ECON_STATUS), read for the Civic Bosch gas learner's slot choice only; False = off or unknown
+    self.econ_on = False
 
     self.brake_switch_prev = False
     self.brake_switch_active = False
@@ -323,6 +329,11 @@ class CarState(CarStateBase):
       ret.brakePressed = (powertrain_data["BRAKE_PRESSED"] != 0) or self.brake_switch_active
 
     self.pcm_acc_active = cp.vl["POWERTRAIN_DATA"]["ACC_STATUS"] != 0
+    if self.CP.carFingerprint == CAR.HONDA_CIVIC_BOSCH:
+      # optional message: absent, never seen or stale (> ECON_STALE_NS) counts as ECON off
+      ts = cp.ts_nanos["ECON_STATUS"]["ECON_ON"]
+      fresh = ts != 0 and cp.last_nonempty_nanos - ts <= ECON_STALE_NS
+      self.econ_on = bool(fresh and cp.vl["ECON_STATUS"]["ECON_ON"])
     ret.cruiseState.enabled = self.pcm_acc_active and not (self.keep_pcm_acc and not self.CP.passive)
     ret.cruiseState.available = bool(cp.vl[self.car_state_scm_msg]["MAIN_ON"])
 
@@ -392,6 +403,8 @@ class CarState(CarStateBase):
     pt_messages = [("CAMERA_MESSAGES", math.nan)] if has_tsr and on_pt else []
     if CP.flags & HondaFlags.GAS_INTERCEPTOR:
       pt_messages.append(("GAS_SENSOR", 50))
+    if CP.carFingerprint == CAR.HONDA_CIVIC_BOSCH:
+      pt_messages.append(("ECON_STATUS", math.nan))  # optional (nan rate): a missing message never faults the parser
     eps_cal_status = EpsCalStatus(CP)
     if eps_cal_status.enabled and not eps_cal_status.stock:   # a gateway car never sees them
       pt_messages.append((EPS_CAL_STATUS_MSG, math.nan))   # optional: only switch-capable EPS builds send it

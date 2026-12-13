@@ -479,6 +479,7 @@ class BoschLongitudinal:
   def _update_civic(self, CC, CS, hill_brake, wind_brake_mps2, min_gas):
     actuators = CC.actuators
     learner = self.civic_learner
+    learner.set_econ(bool(getattr(CS, "econ_on", False)))  # missing attribute (other CarState) = ECON off; no-op when unchanged
     # Flat zero-gas coast (2026-12-11, replay only over 11 Civic routes): at closed throttle the car coasts at about
     # -0.25 m/s^2 at every speed, but the wind table assumed more drag with speed (-0.45 at 20 m/s). That gap kept
     # gas_error negative in mild decel and pulled the gas factor to its 0.6 floor on some routes. Drop the wind term
@@ -503,7 +504,7 @@ class BoschLongitudinal:
                    gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
                    pitch=self.pitch, at_accel_max=at_accel_max)
     # Saved values are the learned factors; the applied ones trail them through the filter.
-    self.bosch_gas_factor = learner.raw_gasfactor
+    self.bosch_gas_factor = learner.off_gasfactor  # saved value = the ECON-off slot, whichever slot is active
     self.bosch_wind_factor = learner.raw_windfactor
     gas_lookup_force = gas_pedal_force + self.gas_alpha
     lookup = gas_lookup_accel(gas_lookup_force, hill_brake, self.launch_learner.gain if self.launch_open else learner.gasfactor,

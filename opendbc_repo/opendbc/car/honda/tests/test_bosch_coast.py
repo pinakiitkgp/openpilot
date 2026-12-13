@@ -22,10 +22,14 @@ from opendbc.car.honda.values import CAR, CarControllerParams
 MIN_GAS = CarControllerParams.BOSCH_GAS_LOOKUP_BP[0]
 
 
-def make(identity=CAR.HONDA_CIVIC_BOSCH, coast=True):
+def make(identity=CAR.HONDA_CIVIC_BOSCH, coast=True, trusted=True):
   cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
   controller = BoschLongitudinal(cp, CarControllerParams(cp))
   controller.set_coast(coast)
+  if trusted and controller.coast_learner is not None:  # coast is off until the car's own learner is trusted and has covered a bin
+    from opendbc.car.honda import bosch_coast_learner as BCL
+    controller.coast_learner.load(BCL.DEFAULT_C0, BCL.DEFAULT_C2, BCL.TRUST_SAMPLES)
+    controller.coast_learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
   return controller
 
 
@@ -36,7 +40,8 @@ def step(controller, f, v, gas=100.0, stopping=False, active=True, pedal=False):
 
 
 def cforce(controller, v):
-  return get_honda_bosch_coast_force(v, controller.civic_learner.windfactor if controller.civic_learner else controller.bosch_wind_factor)
+  return get_honda_bosch_coast_force(v, controller.civic_learner.windfactor if controller.civic_learner else controller.bosch_wind_factor,
+                                    controller._coast_decel(v))
 
 
 class Before:
@@ -237,8 +242,8 @@ def test_full_update_invariants_over_a_swept_request():
   seen_withhold = seen_coast = False
   for v in (10.0, 20.0, 30.0):
     cs = SimpleNamespace(out=SimpleNamespace(vEgo=v, aEgo=0.0, gasPressed=False, brakePressed=False))
-    c = cforce(controller, v)
     for accel in np.concatenate([np.linspace(0.3, -1.0, 700), np.linspace(-1.0, 0.3, 700)]):
+      c = cforce(controller, v)  # the learner moves while sweeping (aEgo 0 at zero command), so read the force used this tick
       _, _, f, braking = controller.update(cc, cs, float(accel))
       if controller.coast_withhold:
         seen_withhold = True

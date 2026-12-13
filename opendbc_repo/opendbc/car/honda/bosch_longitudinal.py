@@ -8,7 +8,7 @@ from opendbc.car.common.pid import PIDController
 from opendbc.car.honda.bosch_gas_alpha import ALPHA_MAX, ALPHA_MIN, GasAlphaStore
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
-from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
+from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel, coast_prior
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags
@@ -267,7 +267,7 @@ class BoschLongitudinal:
     self.coast_guard_hold_s = 0.0  # s left of the block after a guard hand-back; 0.0 = not blocked
     self.coast_guard_accel = 0.0   # the commanded accel when the guard tripped
     # Learns the zero-pedal decel behind the table (bosch_coast_learner.py). Only ever updated or persisted with the toggle on.
-    self.coast_learner = CivicCoastLearner(2 * DT_CTRL) if bosch_a else None
+    self.coast_learner = CivicCoastLearner(2 * DT_CTRL, coast_prior(cp.carFingerprint)) if bosch_a else None
     # Smooth Launch: always on, Civic Bosch-A only (the gas learner it freezes is the Civic's); every other car has launch_window None.
     self.launch_window = LaunchWindow(2 * DT_CTRL) if bosch_a and cp.carFingerprint == CAR.HONDA_CIVIC_BOSCH else None
     self.launch_open = False
@@ -532,9 +532,10 @@ class BoschLongitudinal:
       self.gas = self.brake_edge.limit_gas(self.gas)
       return braking
     coast_force = None
-    if not stopping and v_ego >= BOSCH_A_COAST_MIN_V:
+    coast_decel = self._coast_decel(v_ego) if not stopping and v_ego >= BOSCH_A_COAST_MIN_V else None
+    if coast_decel is not None:  # None = this car's learner is not trusted yet: coast is off (no table fallback)
       wind_factor = self.civic_learner.windfactor if self.civic_learner is not None else self.bosch_wind_factor
-      coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, self._coast_decel(v_ego))
+      coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, coast_decel)
     braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, v_ego, self.accel, coast_force)
     self.gas = self.brake_edge.limit_gas(self.gas)
     was_coasting = self.coast_active
@@ -569,10 +570,11 @@ class BoschLongitudinal:
     self.soft_start_s += self.brake_edge.dt
 
   def _coast_decel(self, v_ego):
-    """Total zero-pedal decel for the brake edge: the table until the learner is trusted, then its fit; clamped either way."""
+    """Total zero-pedal decel for the brake edge: None (coast off) until the learner is trusted and has covered a speed bin
+    this drive, then its fit, clamped."""
     learner = self.coast_learner
     if learner is not None and learner.trusted:
-      d = learner.coast_decel(v_ego)  # None until this drive has sampled some speeds (then the table)
+      d = learner.coast_decel(v_ego)  # None until this drive has sampled some speeds
       return None if d is None else clamp_decel(d)
     return None
 

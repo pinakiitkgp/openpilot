@@ -11,7 +11,8 @@ import pytest
 
 from opendbc.car import structs
 from opendbc.car.honda import bosch_coast_learner as BCL
-from opendbc.car.honda.bosch_coast_learner import SETTLE_S, CivicCoastLearner, clamp_decel
+from opendbc.car.honda.bosch_coast_learner import SETTLE_S, CivicCoastLearner, clamp_decel, coast_prior
+from opendbc.car.honda.values import CAR
 from opendbc.car.honda.bosch_longitudinal import (BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_COAST_BP, BOSCH_A_COAST_BRAKE_MARGIN,
                                                   BOSCH_A_COAST_DECEL, get_honda_bosch_coast_force,
                                                   get_honda_bosch_wind_brake_mps2)
@@ -20,6 +21,7 @@ from opendbc.car.honda.tests.test_bosch_coast import make
 G = 9.81
 DT = 0.02
 DEFAULTS = (BCL.DEFAULT_C0, BCL.DEFAULT_C2, 0)
+CIVIC_PRIOR = (*coast_prior(CAR.HONDA_CIVIC_BOSCH), 0)  # controllers in these tests are the Civic
 
 
 def is_state(state, c0, c2, n):
@@ -175,9 +177,9 @@ def test_the_table_is_used_until_200_samples_then_the_fit_takes_over():
   controller = make()
   learner = controller.coast_learner
   learner.load(0.30, 2e-4, BCL.TRUST_SAMPLES - 1)
-  assert controller._coast_decel(20.0) is None  # table
+  assert controller._coast_decel(20.0) is None  # coast off
   learner.load(0.30, 2e-4, BCL.TRUST_SAMPLES)
-  assert controller._coast_decel(20.0) is None  # trusted, but this drive has covered no speed bin yet: table
+  assert controller._coast_decel(20.0) is None  # trusted, but this drive has covered no speed bin yet: coast off
   learner._bins[int((20.0 - BCL.MIN_V) // BCL.BIN_W)] = BCL.COVER_SAMPLES
   assert controller._coast_decel(20.0) == pytest.approx(clamp_decel(0.30 + 2e-4 * 400))
   assert controller._coast_decel(35.0) == pytest.approx(clamp_decel(0.30 + 2e-4 * 21.0 ** 2))  # held at the bin's upper edge
@@ -211,10 +213,12 @@ def test_coverage_is_in_memory_only_and_gaps_count_as_inside():
   learner._bins[1] += 1
   learner._bins[5] += 1
   assert learner.covered_range() == (10.0, 20.0)
+  assert learner.coast_decel(15.0) is None  # covered but not trusted (no samples): coast off
+  learner.samples = BCL.TRUST_SAMPLES
   assert learner.coast_decel(15.0) == learner.model_decel(15.0)  # gap between covered bins
   assert learner.coast_decel(5.0) == learner.model_decel(10.0) and learner.coast_decel(35.0) == learner.model_decel(20.0)
   learner.load(0.2, 5e-5, 900)
-  assert learner.coast_decel(15.0) is None  # load() does not restore coverage
+  assert learner.trusted and learner.coast_decel(15.0) is None  # load() keeps trust but not coverage
   learner._bins[1] = BCL.COVER_SAMPLES
   learner.reset()
   assert learner.covered_range() is None
@@ -256,7 +260,7 @@ def test_toggle_off_never_updates_or_writes_the_coast_keys():
   params = FakeParams()
   controller, persist = make_persist(params, coast=False)
   drive_coast_samples(controller)
-  assert is_state(controller.coast_learner.state(), *DEFAULTS)
+  assert is_state(controller.coast_learner.state(), *CIVIC_PRIOR)
   for frame in range(0, 60001):
     persist.persist(frame)
   assert not any(k.startswith("HondaCoast") for k, _ in params.writes)
@@ -295,9 +299,9 @@ def test_persistence_round_trip_and_bad_stored_values():
   controller2, _ = make_persist(FakeParams(params.store), coast=True)
   assert is_state(controller2.coast_learner.state(), 0.19, 8e-5, 640)
   controller3, _ = make_persist(FakeParams({"HondaCoastC0": "nan", "HondaCoastC2": 5e-5, "HondaCoastSamples": 500}), coast=True)
-  assert is_state(controller3.coast_learner.state(), *DEFAULTS)
+  assert is_state(controller3.coast_learner.state(), *CIVIC_PRIOR)
   controller4, _ = make_persist(FakeParams(), coast=True)  # keys missing (stale artifact): defaults, no crash
-  assert is_state(controller4.coast_learner.state(), *DEFAULTS)
+  assert is_state(controller4.coast_learner.state(), *CIVIC_PRIOR)
 
 
 def test_engaged_coast_and_driver_coast_both_feed_the_learner_and_braking_does_not():
@@ -337,3 +341,65 @@ def test_replay_of_the_cached_driver_coast_samples_stays_near_the_table_and_insi
   for v, table in zip((12.0, 18.0, 24.0), np.interp((12.0, 18.0, 24.0), BOSCH_A_COAST_BP, BOSCH_A_COAST_DECEL)):
     assert abs(learner.model_decel(v) - table) < 0.06
     assert BCL.DECEL_MIN <= clamp_decel(learner.model_decel(v)) <= BCL.DECEL_MAX
+
+
+def test_each_car_gets_its_own_prior_and_an_unknown_car_gets_the_default():
+  assert coast_prior(CAR.HONDA_CIVIC_BOSCH) == (0.0870, 1.32e-4)
+  assert coast_prior(CAR.HONDA_CRV_5G) == (0.0034, 3.49e-4)
+  assert coast_prior(CAR.HONDA_ODYSSEY_5G_MMR) == (0.293, 1.52e-4)
+  assert coast_prior(CAR.HONDA_ACCORD) == (BCL.DEFAULT_C0, BCL.DEFAULT_C2)
+  assert coast_prior("NOT A CAR") == (BCL.DEFAULT_C0, BCL.DEFAULT_C2)
+  for fp in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ODYSSEY_5G_MMR):
+    assert is_state(CivicCoastLearner(DT, coast_prior(fp)).state(), *coast_prior(fp), 0)  # priors are not samples
+  assert is_state(CivicCoastLearner(DT).state(), *DEFAULTS)
+  assert make(CAR.HONDA_CRV_5G).coast_learner.prior == (0.0034, 3.49e-4)
+  assert make(CAR.HONDA_CIVIC_BOSCH, trusted=False).coast_learner.prior == (0.0870, 1.32e-4)
+
+
+def test_coast_is_off_until_trusted_even_with_a_covered_bin_then_on():
+  learner = CivicCoastLearner(DT, coast_prior(CAR.HONDA_CIVIC_BOSCH))
+  learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
+  assert learner.covered_range() is not None and not learner.trusted and not learner.active
+  assert learner.coast_decel(20.0) is None
+  learner.samples = BCL.TRUST_SAMPLES - 1
+  assert learner.coast_decel(20.0) is None
+  learner.samples = BCL.TRUST_SAMPLES
+  assert learner.trusted and learner.active and learner.coast_decel(20.0) == pytest.approx(learner.model_decel(20.0))
+  learner._bins = [0] * BCL.N_BINS  # trusted but nothing covered: still off
+  assert learner.trusted and not learner.active and learner.coast_decel(20.0) is None
+
+
+def test_untrusted_controller_applies_no_coast_force_and_still_learns():
+  controller = make(CAR.HONDA_CIVIC_BOSCH, trusted=False)
+  assert controller._coast_decel(20.0) is None
+  controller.observe_orientation((0.0, 0.0, 0.0))
+  cc = structs.CarControl(longActive=False)
+  cs = SimpleNamespace(out=SimpleNamespace(vEgo=20.0, aEgo=-0.25, gasPressed=False, brakePressed=False, steeringAngleDeg=0.0))
+  for _ in range(300):
+    controller.update(cc, cs, 0.0)
+  assert controller.coast_enabled and controller.coast_learner.samples > 20  # learning with coast not yet applied
+  assert not controller.coast_active and not controller.coast_in
+
+
+def test_stored_state_seed_only_when_samples_zero_and_trusted_state_restores_trusted():
+  fp = CAR.HONDA_CRV_5G
+  prior = coast_prior(fp)
+  # samples == 0 (the params default also carries C0/C2 = 0.21 / 5.6e-05): the per-car seed, not the stored pair
+  learner = CivicCoastLearner(DT, prior)
+  learner.load(0.21, 5.6e-05, 0)
+  assert is_state(learner.state(), *prior, 0) and not learner.trusted
+  learner.load(None, None, None)  # missing
+  assert is_state(learner.state(), *prior, 0)
+  learner.load("nan", 5e-5, 500)  # malformed
+  assert is_state(learner.state(), *prior, 0)
+  # samples > 0: the saved C0 and C2 are kept
+  learner.load(0.19, 8e-5, 640)
+  assert is_state(learner.state(), 0.19, 8e-5, 640) and learner.trusted
+  learner.load(0.19, 8e-5, 50)
+  assert is_state(learner.state(), 0.19, 8e-5, 50) and not learner.trusted
+  # the owner's Civic: 1269 samples stays trusted after a restore; coast applies once this drive covers a bin
+  civic = CivicCoastLearner(DT, coast_prior(CAR.HONDA_CIVIC_BOSCH))
+  civic.load(0.0870, 1.32e-4, 1269)
+  assert civic.trusted and civic.samples == 1269 and civic.coast_decel(20.0) is None
+  civic._bins[int((20.0 - BCL.MIN_V) // BCL.BIN_W)] = BCL.COVER_SAMPLES
+  assert civic.active and civic.coast_decel(20.0) == pytest.approx(civic.model_decel(20.0))

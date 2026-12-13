@@ -257,11 +257,11 @@ class HookTests:
         run.step(tick, lead=(38., -2.))
       self.assertEqual(run.planner.set_speed_assist.lead_scale, 0.)
 
-      for tick in range(40, 48):
+      for tick in range(40, 52):
         clock.return_value = frame(tick)[1]
         out = run.step(tick, lead=(58., 1.3), a_desired=.15)
       assist = run.planner.set_speed_assist
-      self.assertLess(assist.lead_scale, 1.)
+      self.assertEqual(assist.lead_scale, 1.)
       self.assertGreater(assist.opening_lift, 0.)
       self.assertGreater(out['output'], out['args']['a_model'])
       self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)

@@ -234,6 +234,15 @@ class BoschABrakeEdge:
     return BOSCH_A_RELEASE_GAS_START + (gas - BOSCH_A_RELEASE_GAS_START) * self.release_s / self.ramp_s
 
 
+# Civic gas cap with ECON off (2026-12-13, replay only: route 167, ECON off, gas sat at the 1200 cap on 137 ticks and on 4 of 5
+# launches; ECON on, 1 tick). The panda allows 2000 (honda.h HONDA_BOSCH_LONG_LIMITS.max_gas). The table keeps its 1200 top at
+# lookup 2.0, so the request-to-gas line below 1200 is unchanged; above 2.0 the same slope continues until the cap. The cap is
+# 1600 only while ECON_STATUS is fresh and reads off; ECON on, stale or never seen it is 1200. It moves between the two at
+# 400 per second so an ECON change never steps the gas. Not driven yet.
+BOSCH_GAS_CAP_ECON_OFF = {CAR.HONDA_CIVIC_BOSCH: 1600.0}
+BOSCH_GAS_CAP_RAMP_S = 1.0
+
+
 CIVIC_FLAT_COAST_WIND_V = 8.0  # m/s; Civic wind term is zero from here up
 CIVIC_FLAT_COAST_SHIFT = 0.037  # m/s^2 added to the Civic pedal force so flat-road coast is about -0.25
 
@@ -303,6 +312,8 @@ class BoschLongitudinal:
     # Civic Bosch runs the ns live gas learner (bosch_gas_learner.py); every other car keeps the shared learner below.
     calib = GAS_LEARNER_CALIB.get(cp.carFingerprint)
     self.civic_learner = CivicGasLearner(calib=calib) if calib is not None else None
+    self.gas_cap_hi = BOSCH_GAS_CAP_ECON_OFF.get(cp.carFingerprint, float(params.BOSCH_GAS_LOOKUP_V[-1]))
+    self.gas_cap = float(params.BOSCH_GAS_LOOKUP_V[-1])  # starts at the table top (1200); only a fresh ECON-off reading raises it
     self.learner_version = LEARN_VERSION if self.civic_learner is not None else None
     self.learner_start_gas = calib.start_gasfactor if calib is not None else 1.0
     # Bosch-A harness cars only (owner 2026-10-24). The brake_onset.py fit and the edge numbers are from the Civic;
@@ -579,7 +590,7 @@ class BoschLongitudinal:
     gas_lookup_force = gas_pedal_force + self.gas_alpha
     lookup = gas_lookup_accel(gas_lookup_force, hill_brake, self.launch_learner.gain if self.launch_open else learner.gasfactor,
                               min_gas, learner.calib)
-    self.gas = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
+    self.gas = self._civic_gas(lookup, CS)
     self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = self.stopping_flag(actuators.longControlState)
@@ -593,6 +604,21 @@ class BoschLongitudinal:
     self.bosch_last_gas = self.gas
     self.gas_alpha_store.maybe_save(self.gas_alpha)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
+
+  def _civic_gas(self, lookup: float, CS) -> float:
+    """Gas for a table input. Up to the table top (lookup <= BP[-1]) it is exactly the 2-point table; above it the same slope
+    continues until gas_cap, which eases between the table top and gas_cap_hi (400/s) with ECON fresh and off."""
+    bp, v = self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V
+    base = float(v[-1])
+    gas = float(np.interp(lookup, bp, v))
+    econ_off_known = bool(getattr(CS, "econ_fresh", False)) and not bool(getattr(CS, "econ_on", False))
+    target = self.gas_cap_hi if econ_off_known else base
+    step = (self.gas_cap_hi - base) * 2 * DT_CTRL / BOSCH_GAS_CAP_RAMP_S  # update() runs every other control frame
+    self.gas_cap = min(self.gas_cap + step, target) if target > self.gas_cap else max(self.gas_cap - step, target)
+    if lookup > bp[-1] and self.gas_cap > base:
+      slope = (v[-1] - v[0]) / (bp[-1] - bp[0])
+      gas = min(base + slope * (lookup - bp[-1]), self.gas_cap)
+    return gas
 
   def _update_braking(self, gas_pedal_force, stopping, long_active, v_ego=math.inf, driver_pedal=False):
     """Brake request; on Bosch-A harness cars also the minimum hold and the gas ramp after release (self.gas)."""

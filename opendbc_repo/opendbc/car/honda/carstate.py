@@ -71,6 +71,7 @@ class CarState(CarStateBase):
 
     # ECON button state (CAN 545 ECON_STATUS), read for the Civic Bosch gas learner's slot choice only; False = off or unknown
     self.econ_on = False
+    self.econ_fresh = False  # True only while ECON_STATUS is recent: econ_on False with econ_fresh False is "unknown", not "off"
 
     self.brake_switch_prev = False
     self.brake_switch_active = False
@@ -333,6 +334,7 @@ class CarState(CarStateBase):
       # optional message: absent, never seen or stale (> ECON_STALE_NS) counts as ECON off
       ts = cp.ts_nanos["ECON_STATUS"]["ECON_ON"]
       fresh = ts != 0 and cp.last_nonempty_nanos - ts <= ECON_STALE_NS
+      self.econ_fresh = bool(fresh)
       self.econ_on = bool(fresh and cp.vl["ECON_STATUS"]["ECON_ON"])
     ret.cruiseState.enabled = self.pcm_acc_active and not (self.keep_pcm_acc and not self.CP.passive)
     ret.cruiseState.available = bool(cp.vl[self.car_state_scm_msg]["MAIN_ON"])

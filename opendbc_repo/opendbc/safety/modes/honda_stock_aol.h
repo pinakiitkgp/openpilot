@@ -234,7 +234,7 @@ static void honda_stock_aol_rx(const CANPacket_t *msg, unsigned int pt_bus, bool
       (honda_stock_aol_eps == 3U) || (honda_stock_aol_eps == 4U) || (honda_stock_aol_eps == 6U) ||
       (honda_stock_aol_flag(HONDA_STOCK_TJA) && (honda_stock_aol_eps == 1U));
     if (normal_engagement && engagement_source && controls_allowed && acc_main_on && honda_stock_aol_flag(HONDA_STOCK_DRIVE) &&
-        eps_known && !brake_pressed && !regen_braking && !steering_disengage &&
+        eps_known && (!brake_pressed || !vehicle_moving) && !regen_braking && !steering_disengage &&
         !relay_malfunction && !safety_rx_checks_invalid && request_current &&
         aol_rx_healthy() && honda_stock_aol_sources_current()) {
       honda_stock_aol_grant();

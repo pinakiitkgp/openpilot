@@ -375,6 +375,7 @@ def nfc(text):
 class NowPlayingWidget:
   def __init__(self, fonts, clock=time.time, ticks=time.monotonic):  # noqa: TID251 epoch-ms track anchors
     self.fonts = fonts
+    self._metrics = None  # ((title, artist, font scale), (title_width, artist_width)): measured once per song
     self.text = TrackText(fonts)
     self.clock = clock
     self.ticks = ticks
@@ -561,8 +562,11 @@ class NowPlayingWidget:
     fade = _ease((now - self._line[1]) / TITLE_FADE)
     color = _faded(TEXT, fade)
     size, dot = 28, 34
-    title_width = self.text.measure(title, FontRole.SEMI_BOLD, size, 'title').width
-    artist_width = self.text.measure(artist, FontRole.SEMI_BOLD, size, 'artist').width if artist else 0
+    metrics_key = (title, artist, self.fonts.profile.font_scale)
+    if self._metrics is None or self._metrics[0] != metrics_key:
+      self._metrics = (metrics_key, (self.text.measure(title, FontRole.SEMI_BOLD, size, 'title').width,
+                                     self.text.measure(artist, FontRole.SEMI_BOLD, size, 'artist').width if artist else 0))
+    title_width, artist_width = self._metrics[1]
     line_width = title_width + (dot + artist_width if artist else 0)
     width = rect.width - 2 * PAD
     top = rect.y + LINE_Y - 18

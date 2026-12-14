@@ -300,6 +300,7 @@ class ProjectionOnroad:
     shared.close()
     self.onroad.now_playing = NowPlayingWidget(self.fonts)
 
+  XCP_RETRY_S = 5.  # s between SubMaster creation attempts after a failure
   XCP_MAX_AGE, XCP_MATCH_M = .25, 4.  # s since the last xcpRadar; m between the XCP lead slot and radarState's dRel
 
   def _xcp_lead_speed(self, d_rel: float) -> float:
@@ -307,8 +308,15 @@ class ProjectionOnroad:
     radarState follows (op_lead, measured, within XCP_MATCH_M). NaN otherwise, so LeadTrend falls back to vEgo + vRel."""
     try:
       if getattr(self, '_xcp_sm', None) is None:
-        import cereal.messaging as messaging
-        self._xcp_sm = messaging.SubMaster(['xcpRadar'])
+        now = time.monotonic()
+        if now < getattr(self, '_xcp_retry_at', 0.):  # a failed import / SubMaster is retried every XCP_RETRY_S, not every frame
+          return math.nan
+        try:
+          import cereal.messaging as messaging
+          self._xcp_sm = messaging.SubMaster(['xcpRadar'])
+        except Exception:
+          self._xcp_retry_at = now + self.XCP_RETRY_S
+          return math.nan
       sm = self._xcp_sm
       sm.update(0)
       if sm.recv_frame['xcpRadar'] == 0 or time.monotonic() - sm.recv_time['xcpRadar'] > self.XCP_MAX_AGE:

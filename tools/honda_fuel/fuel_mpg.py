@@ -6,16 +6,20 @@ Log evidence, see docs/HONDA_FUEL_ECONOMY.md. Not a measurement of injected fuel
 Per-segment features are cached as small pickles (no rlog is kept on disk):
   python -I tools/honda_fuel/fuel_mpg.py ROUTE --cache DIR
 reads DIR/<route>_<seg>.pkl. Missing segments are streamed from Konik and reduced when --fetch is
-given; that needs pycapnp + zstandard, the openpilot checkout (--openpilot DIR with cereal/log.capnp),
-the Konik helper scripts (--konik-tools DIR with konik_fetch.py, konik_preflight.py, plain_http.py)
-and the dongle id (--dongle or env FUEL_DONGLE).
+given; that needs pycapnp + zstandard, the dongle id (--dongle or env FUEL_DONGLE) and a Konik token
+(env KONIK_TOKEN, or your existing ~/.comma/auth-konik.json). The Konik helpers (tools/konik) and
+cereal/log.capnp (openpilot/cereal, opendbc_repo/opendbc/car) are in this repo.
 """
 import argparse
 import io
 import os
 import pickle
-import subprocess
 import sys
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+OPENPILOT = os.path.join(REPO, 'openpilot')
+OPENDBC_CAR = os.path.join(REPO, 'opendbc_repo', 'opendbc', 'car')  # car.capnp, imported by log.capnp
+KONIK_TOOLS = os.path.join(REPO, 'tools', 'konik')
 
 # Calibration: gallons = K * counts (through the origin). Pooled over 6 full Fuelio fill intervals
 # 2026-10-31..12-12 matched against CAN-integrated distance: 6 intervals, per-interval spread
@@ -64,28 +68,26 @@ def fetch_segments(route, a):
     import capnp
     import zstandard
     import numpy as np
-    import plain_http
-    from konik_preflight import KONIK_API_HOST, _token
-    from konik_fetch import curl_config
+    import client
     dongle = a.dongle or os.environ.get('FUEL_DONGLE')
     if not dongle:
         sys.exit('--fetch needs --dongle or FUEL_DONGLE')
-    if not a.openpilot:
-        sys.exit('--fetch needs --openpilot DIR (a checkout with cereal/log.capnp)')
-    tok = _token(KONIK_API_HOST)
-    files = plain_http.get_json(f'{KONIK_API_HOST}/v1/route/{dongle}|{route}/files',
-                                headers={'Authorization': 'JWT ' + tok})
-    urls = {int(u.split('?')[0].split('/')[-2]): u for u in files.get('logs', [])}
+    tok = client.token()
+    if not tok:
+        sys.exit('no Konik token: set KONIK_TOKEN or log in so ~/.comma/auth-konik.json exists')
+    urls = client.segment_urls(route, dongle, tok)
+    if not urls:
+        sys.exit(f'no rlog segments listed for {route}')
     capnp.remove_import_hook()
-    log = capnp.load(a.openpilot + '/cereal/log.capnp', imports=[a.openpilot + '/cereal', a.openpilot])
+    log = capnp.load(a.openpilot + '/cereal/log.capnp', imports=[a.openpilot + '/cereal', a.openpilot, OPENDBC_CAR])
     for s, u in sorted(urls.items()):
         f = f'{a.cache}/{route}_{s}.pkl'
         if os.path.exists(f):
             continue
-        cfg = curl_config(u, tok, '/dev/null').replace('output = "/dev/null"\n', '')
-        data = subprocess.run(['curl', '-K', '-', '--max-time', '600'], input=cfg.encode(), capture_output=True).stdout
-        if not data:
-            sys.exit(f'download failed for segment {s}')
+        try:
+            data = client.download(u, tok)
+        except RuntimeError as e:
+            sys.exit(f'segment {s}: {e}')
         raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)).read()
         rows = {0x324: [], 0x158: []}
         it = iter(log.Event.read_multiple_bytes(raw))
@@ -113,8 +115,8 @@ def main():
     p.add_argument('--cache', required=True, help='directory of per-segment <route>_<seg>.pkl feature files')
     p.add_argument('--fetch', action='store_true', help='download and reduce segments missing from the cache')
     p.add_argument('--dongle', help='Konik dongle id (or env FUEL_DONGLE), only for --fetch')
-    p.add_argument('--openpilot', help='openpilot checkout with cereal/log.capnp, only for --fetch')
-    p.add_argument('--konik-tools', default='tools', help='dir with konik_fetch.py, konik_preflight.py, plain_http.py')
+    p.add_argument('--openpilot', default=OPENPILOT, help='dir holding cereal/log.capnp (default: in-repo %(default)s)')
+    p.add_argument('--konik-tools', default=KONIK_TOOLS, help='override dir with client.py (default: in-repo tools/konik)')
     p.add_argument('--k', type=float, default=K_GAL_PER_COUNT, help='gal per count (default: calibrated %(default)s)')
     a = p.parse_args()
     os.makedirs(a.cache, exist_ok=True)

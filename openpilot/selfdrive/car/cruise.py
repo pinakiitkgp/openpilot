@@ -449,7 +449,7 @@ class VCruiseHelper:
 
   def initialize_v_cruise(self, CS, experimental_mode: bool, *, resume: bool | None = None,
                           initial_speed: object = V_CRUISE_INITIAL, keep_speed: bool = False,
-                          slc_target_mps: float | None = None, is_metric: bool = False) -> bool:
+                          engage_speed_floor: bool = False, slc_target_mps: float | None = None, is_metric: bool = False) -> bool:
     """Return whether engagement used the supplied SLC target."""
     if (not (self.CP.openpilotLongitudinalControl or self.icbm) or slc_target_mps is None or type(slc_target_mps) not in (int, float) or
         not math.isfinite(slc_target_mps) or not V_CRUISE_MIN / 3.6 - 1e-5 <= slc_target_mps <= V_CRUISE_MAX / 3.6 + 1e-5):
@@ -477,7 +477,9 @@ class VCruiseHelper:
       self.v_cruise_kph = int(round(np.clip(CS.vEgo * CV.MS_TO_KPH, V_CRUISE_MIN, V_CRUISE_MAX)))
     else:
       floor = validated_initial_cruise_speed(initial_speed)
-      if self.low_speed_on_set and math.isfinite(self.CP.minEnableSpeed):
+      # Engage at set speed (Experimental) beats Low Speed Cruise on SET: with both on, SET used to take the current
+      # speed instead of the engage speed (owner, 2026-12-13).
+      if self.low_speed_on_set and not engage_speed_floor and math.isfinite(self.CP.minEnableSpeed):
         floor = max(V_CRUISE_MIN, math.ceil(self.CP.minEnableSpeed * CV.MS_TO_KPH))
       self.v_cruise_kph = int(round(np.clip(CS.vEgo * CV.MS_TO_KPH, floor, V_CRUISE_MAX)))
 

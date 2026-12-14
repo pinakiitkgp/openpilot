@@ -116,6 +116,7 @@ def engage_speed(card) -> dict:
                                           getattr(card, 'engage_at_set_speed', False), assist,
                                           engage_mph=getattr(card, 'engage_speed_mph', 66)),
     'keep_speed': engage_keeps_speed(card.experimental_mode, stock_planner, assist, getattr(card, 'engage_at_set_speed', False)),
+    'engage_speed_floor': bool(getattr(card, 'engage_at_set_speed', False) and card.experimental_mode and stock_planner),
   }
 
 

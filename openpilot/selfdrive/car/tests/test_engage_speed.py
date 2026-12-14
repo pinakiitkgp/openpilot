@@ -9,10 +9,12 @@ from openpilot.selfdrive.car.cruise import (E2E_ENGAGE_SPEED_KPH, ENGAGE_AT_SET_
 from opendbc.car.structs import car
 
 
-def _engage(v_ego_mph, initial_speed, keep_speed=False):
-  helper = VCruiseHelper(car.CarParams(pcmCruise=False, openpilotLongitudinalControl=True))
+def _engage(v_ego_mph, initial_speed, keep_speed=False, low_speed_on_set=False, engage_speed_floor=False):
+  helper = VCruiseHelper(car.CarParams(pcmCruise=False, openpilotLongitudinalControl=True, minEnableSpeed=-1.))
+  helper.low_speed_on_set = low_speed_on_set
   cs = SimpleNamespace(vEgo=v_ego_mph * CV.MPH_TO_MS, buttonEvents=[])
-  helper.initialize_v_cruise(cs, True, resume=False, initial_speed=initial_speed, keep_speed=keep_speed)
+  helper.initialize_v_cruise(cs, True, resume=False, initial_speed=initial_speed, keep_speed=keep_speed,
+                             engage_speed_floor=engage_speed_floor)
   return helper.v_cruise_kph * CV.KPH_TO_MPH
 
 
@@ -187,3 +189,13 @@ def test_read_engage_speed_mph_rejects_wrong_types_and_old_libraries():
     def get(self, key, return_default=False):
       raise UnknownKeyName(key)
   assert read_engage_speed_mph(Raising()) == 66
+
+
+def test_engage_at_set_speed_beats_low_speed_cruise_on_set():
+  # Owner's car (2026-12-13): Low Speed Cruise on SET on made SET take the current speed instead of the engage speed.
+  initial = engage_initial_speed(40, True, True, True, True, engage_mph=50)
+  keep = engage_keeps_speed(True, True, True, True)
+  assert round(_engage(30, initial, keep, low_speed_on_set=True, engage_speed_floor=True)) == 50
+  assert round(_engage(60, initial, keep, low_speed_on_set=True, engage_speed_floor=True)) == 60
+  # Without the override Low Speed Cruise on SET still takes the current speed.
+  assert round(_engage(30, 40, False, low_speed_on_set=True)) == 30

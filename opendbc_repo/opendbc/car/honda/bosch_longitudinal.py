@@ -129,6 +129,9 @@ BOSCH_A_COAST_DECEL = [0.214, 0.218, 0.225, 0.233, 0.242, 0.254, 0.268]  # m/s^2
 BOSCH_A_COAST_MIN_V = 8.0  # below it the brake edge and the gas are untouched
 BOSCH_A_COAST_BRAKE_MARGIN = 0.15  # brake on below coast_force - this (never above BOSCH_A_BRAKE_FORCE_ON)
 BOSCH_A_COAST_RELEASE_MARGIN = 0.03  # brake release above coast_force - this (never above BOSCH_BRAKE_FORCE_RELEASE)
+# Coast never holds off the brake past this force, whatever the learned fit or wind convention says
+# (2026-12-14 audit; ATM ports measured -0.68 without it). Static: our worst case is -0.538.
+BOSCH_A_COAST_BRAKE_ON_FLOOR = -0.50
 BOSCH_A_COAST_RESUME_MARGIN = 0.10  # once coasting, gas resumes only when the force exceeds coast_force + this (replay D_M10)
 # Coast dwell. Without it coast ended the first tick the force passed coast_force + RESUME_MARGIN, so planner noise of a few hundredths
 # bounced gas -> coast -> gas. Evidence (2026-12-13 routes 163/165/166/167, open-loop replay of the real BoschLongitudinal with the
@@ -214,8 +217,9 @@ class BoschABrakeEdge:
     brake_on = BOSCH_A_BRAKE_FORCE_ON
     brake_release = BOSCH_BRAKE_FORCE_RELEASE
     if coast_force is not None:
-      brake_on = min(brake_on, coast_force - BOSCH_A_COAST_BRAKE_MARGIN)
-      brake_release = min(brake_release, coast_force - BOSCH_A_COAST_RELEASE_MARGIN)
+      brake_on = max(min(brake_on, coast_force - BOSCH_A_COAST_BRAKE_MARGIN), BOSCH_A_COAST_BRAKE_ON_FLOOR)
+      brake_release = max(min(brake_release, coast_force - BOSCH_A_COAST_RELEASE_MARGIN),
+                          brake_on + BOSCH_A_COAST_BRAKE_MARGIN - BOSCH_A_COAST_RELEASE_MARGIN)
     if not long_active:
       self.reset()
       return False
@@ -645,7 +649,7 @@ class BoschLongitudinal:
       self.gas_cap_fast = False
     target = self.gas_cap_hi if (econ_off_known and self.gas_cap_fast) else base
     step = (self.gas_cap_hi - base) * 2 * DT_CTRL / BOSCH_GAS_CAP_RAMP_S  # update() runs every other control frame
-    self.gas_cap = min(self.gas_cap + step, target) if target > self.gas_cap else max(self.gas_cap - step, target)
+    self.gas_cap = min(self.gas_cap + step, target) if target > self.gas_cap else target  # ramp up only; drops to the target at once
     if lookup > bp[-1] and self.gas_cap > base:
       slope = (v[-1] - v[0]) / (bp[-1] - bp[0])
       gas = min(base + slope * (lookup - bp[-1]), self.gas_cap)

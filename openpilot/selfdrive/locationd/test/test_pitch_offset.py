@@ -291,3 +291,68 @@ def test_infeasible_rise_or_reversed_projection_cannot_update(pitch):
   for i in range(3):
     learner.update(float(i), pitch, 25., True, 100. + (0. if pitch else 30. * i), 1.)
   assert learner.windows_used == 0 and learner.offset == -.01
+
+
+# --- controlsd wiring (finding 10). controlsd cannot be imported on the Mac (msgq/_ipc.so is aarch64), so the two methods are
+# lifted out of controlsd.py by AST and run against a fake self. This pins the attributes and the call that controlsd really makes.
+def _controlsd_methods():
+  import ast
+  import pathlib
+  import time
+  from openpilot.selfdrive.locationd import pitch_offset as po
+  path = pathlib.Path(__file__).resolve().parents[2] / "controls" / "controlsd.py"
+  tree = ast.parse(path.read_text())
+  cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and any(
+    isinstance(f, ast.FunctionDef) and f.name == "update_pitch_offset" for f in n.body))
+  wanted = {"update_pitch_offset", "save_pitch_offset"}
+  funcs = [f for f in cls.body if isinstance(f, ast.FunctionDef) and f.name in wanted]
+  assert {f.name for f in funcs} == wanted
+  for f in funcs:  # the method shares its name with the module-level helper it calls; keep the helper bound under that name
+    f.name = "m_" + f.name
+  ns = {"time": time, "save_pitch_offset": po.save_pitch_offset, "PITCH_OFFSET_SAVE_PERIOD": po.SAVE_PERIOD}
+  exec(compile(ast.Module(body=funcs, type_ignores=[]), str(path), "exec"), ns)
+  return ns["m_update_pitch_offset"], ns["m_save_pitch_offset"]
+
+
+def _fake_controls(external_alive):
+  import time
+  update, save = _controlsd_methods()
+  sm = MotionSamples(0)
+  sm["gpsLocationExternal"] = sm["gpsLocation"]
+  sm.logMonoTime["gpsLocationExternal"] = sm.logMonoTime["gpsLocation"]
+  sm.valid["gpsLocationExternal"] = True
+  sm.updated["gpsLocationExternal"] = True
+  sm.alive = {"gpsLocationExternal": external_alive, "gpsLocation": True}
+  fake = SimpleNamespace(
+    sm=sm, pitch_offset_learner=PitchOffsetLearner(-.01), params=FakeParams(),
+    pose_calibrator=SimpleNamespace(calib_valid=True),
+    calibrated_pose=SimpleNamespace(orientation=SimpleNamespace(xyz=[0.0, -.02, 0.0])),
+    pitch_offset_last_save=time.monotonic() - 1e6, pitch_offset_last_saved=-.01)
+  fake.save_pitch_offset = lambda force=False: save(fake, force)
+  return fake, update
+
+
+@pytest.mark.parametrize("external_alive, service", [(True, "gpsLocationExternal"), (False, "gpsLocation")])
+def test_controlsd_pitch_offset_wiring_learns_and_saves(external_alive, service):
+  fake, update = _fake_controls(external_alive)
+  for second in range(4):
+    sm = MotionSamples(second)
+    sm["gpsLocationExternal"] = sm["gpsLocation"]
+    sm.logMonoTime["gpsLocationExternal"] = sm.logMonoTime["gpsLocation"]
+    sm.valid["gpsLocationExternal"] = True
+    sm.updated = {"gpsLocation": True, "gpsLocationExternal": True}
+    sm.alive = {"gpsLocationExternal": external_alive, "gpsLocation": True}
+    fake.sm = sm
+    update(fake)
+  assert fake.pitch_offset_learner._gps_service == service  # the receiver the controlsd picked is the one the learner follows
+  assert fake.pitch_offset_learner.windows_used >= 1 and fake.pitch_offset_learner.offset < -.01
+  assert fake.params.store[PITCH_OFFSET_KEY] == pytest.approx(fake.pitch_offset_learner.offset)  # saved through the real method
+
+
+def test_controlsd_pitch_offset_wiring_with_no_pose_or_no_learner_is_a_noop():
+  fake, update = _fake_controls(True)
+  fake.calibrated_pose = None
+  update(fake)
+  assert fake.pitch_offset_learner.windows_used == 0 and fake.pitch_offset_learner.offset == -.01
+  fake.pitch_offset_learner = None
+  update(fake)  # no learner: returns without touching sm

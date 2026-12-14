@@ -63,7 +63,7 @@ def test_ramp_between_caps_takes_one_second_without_a_step():
   assert seen[0] == pytest.approx(1208) and seen[TICKS_PER_S - 1] == pytest.approx(1600) and seen[-1] == pytest.approx(1600)
   assert max(b - a for a, b in zip(seen, seen[1:])) <= 8.0 + 1e-9 and all(b >= a for a, b in zip(seen, seen[1:]))
   down = [c._civic_gas(3.0, _cs(**FRESH_ON)) for _ in range(TICKS_PER_S + 5)]
-  assert down[-1] == pytest.approx(1200) and max(a - b for a, b in zip(down, down[1:])) <= 8.0 + 1e-9
+  assert down[0] == pytest.approx(1200) and down[-1] == pytest.approx(1200)  # drops at once
 
 
 def test_stale_econ_drops_back_to_1200():
@@ -131,10 +131,44 @@ def test_dropping_below_3_5_ramps_back_to_1200():
   _gas(c, 8.0)
   cs = _cs(3.4, **FRESH_OFF)
   down = [c._civic_gas(3.0, cs) for _ in range(TICKS_PER_S + 5)]
-  assert down[-1] == pytest.approx(1200) and max(a - b for a, b in zip(down, down[1:])) <= 8.0 + 1e-9
+  assert down[0] == pytest.approx(1200) and down[-1] == pytest.approx(1200)  # drops at once
 
 
 def test_econ_on_or_stale_stay_1200_at_any_speed():
   for extra in (FRESH_ON, STALE, {}):
     for v in (0.0, 10.0, 30.0):
       assert _gas(_owner(), v, extra) == pytest.approx(1200), (extra, v)
+
+
+def test_cap_steps_down_at_once_when_econ_flips_on_or_speed_falls():
+  c = _owner()
+  _gas(c, 20.0)
+  assert c.gas_cap == pytest.approx(1600)
+  assert c._civic_gas(3.0, _cs(20.0, **FRESH_ON)) <= 1200 + 1e-9  # first tick after ECON on
+  c = _owner()
+  _gas(c, 20.0)
+  assert c._civic_gas(3.0, _cs(3.4, **FRESH_OFF)) <= 1200 + 1e-9  # first tick below 3.5 m/s
+
+
+def test_econ_flip_on_above_4_5_ms_drops_at_once_and_stays():
+  c = _owner()
+  _gas(c, 5.0)
+  assert c.gas_cap == pytest.approx(1600)
+  cs = _cs(5.0, **FRESH_ON)
+  for _ in range(20):
+    assert c._civic_gas(3.0, cs) <= 1200 + 1e-9
+
+
+def test_nan_v_ego_leaves_state_and_does_not_raise():
+  c = _owner()
+  _gas(c, 20.0)
+  fast, cap = c.gas_cap_fast, c.gas_cap
+  out = c._civic_gas(3.0, _cs(float("nan"), **FRESH_OFF))
+  assert c.gas_cap_fast == fast and c.gas_cap == pytest.approx(cap) and out <= 2000
+
+
+def test_output_never_above_2000_for_huge_lookup():
+  c = _owner()
+  _gas(c, 20.0)
+  for x in (3.0, 50.0, 1e9, float("inf")):
+    assert c._civic_gas(x, _cs(20.0, **FRESH_OFF)) <= 2000

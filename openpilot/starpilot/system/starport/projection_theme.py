@@ -280,6 +280,12 @@ def _fill(points, color_at):
   points = list(points)
   if sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1])) < 0:
     points.reverse()
+  if not callable(color_at) and len(points) >= 3:  # a plain colour, not a gradient: one triangle fan, no clipping into bands
+    color = color_at
+    first = rl.Vector2(*points[0])
+    for i in range(1, len(points) - 1):
+      rl.draw_triangle(first, rl.Vector2(*points[i + 1]), rl.Vector2(*points[i]), color)
+    return
   top, bottom = min(y for _, y in points), max(y for _, y in points)
   bands = FILL_BANDS if bottom > top else 1
   for band in range(bands):
@@ -682,13 +688,16 @@ def _lane_line(cx, side, lane, y, stroke, style, steps=8, phase=0., bend=None, a
     h0, h1 = max(1.5, stroke * width / z0) / 2, max(1.5, stroke * width / z1) / 2
     a, b = cx + side * lane / z0 + bend(z0), cx + side * lane / z1 + bend(z1)
     quad = [(a - h0, y(z0)), (a + h0, y(z0)), (b + h1, y(z1)), (b - h1, y(z1))]
-    if style != 'acc':
-      _fill(quad, lambda _: ink)
     edge = max(1.5, h0 * .5)
-    for n in range(4):  # every dash is closed on all four sides, so the hollow ones read as outlines
-      p, q = quad[n], quad[(n + 1) % 4]
-      rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge * 2.2, edge_ink)
-      rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge, ink)
+    if style == 'acc':
+      for n in range(4):  # the hollow dash is an outline closed on all four sides
+        p, q = quad[n], quad[(n + 1) % 4]
+        rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge * 2.2, edge_ink)
+        rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge, ink)
+    else:  # a filled dash: the dark rim first (half of it shows outside the fill), then one flat fill over it
+      for n in range(4):
+        rl.draw_line_ex(rl.Vector2(*quad[n]), rl.Vector2(*quad[(n + 1) % 4]), edge * 2.2, edge_ink)
+      _fill(quad, ink)
 
 
 # Silhouette of _vector_car seen from behind, as (fraction of width from centre, fraction of height from roof).
@@ -811,7 +820,7 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
     half_near, half_far = lane * .8 / near, lane * .8 / far
     bn, bf = bend(near), bend(far)
     _fill([(cx - half_far + bf, y(far)), (cx + half_far + bf, y(far)), (cx + half_near + bn, y(near)), (cx - half_near + bn, y(near))],
-          lambda _: BAR_FILL)
+          BAR_FILL)
 
   if not present:  # no lead: the car is an outline, traced from the drawn car's cabin, mirrors, body and tires
     top, h = ground - car_w * .74, car_w * .74

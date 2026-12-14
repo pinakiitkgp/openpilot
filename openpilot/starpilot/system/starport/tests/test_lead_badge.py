@@ -288,12 +288,12 @@ def test_lane_line_looks_differ_by_state(rl):
     rl.calls.clear()
     fills = []
     real = theme._fill
-    theme._fill = lambda *a: (fills.append(1), real(*a))[1]
+    theme._fill = lambda *a: (fills.append(a[1]), real(*a))[1]
     try:
       theme._lane_line(600., -1, 200., lambda z: 500. - 20. * z, 4., style)
     finally:
       theme._fill = real
-    return len(fills), [a[3] for a in _lines(rl)]
+    return len(fills), [a[3] for a in _lines(rl)] + [c for c in fills if not callable(c)]  # a filled dash's ink is its fill
   lkas, acc, override, off = (draw(s) for s in ('lkas', 'acc', 'override', 'off'))
   assert lkas[0] == 4 and acc[0] == 0 and override[0] == 4  # dashed (every other segment); active dashes filled, standby hollow
   assert theme.LANE_OVERRIDE in override[1] and theme.LANE_OVERRIDE not in lkas[1]

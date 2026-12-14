@@ -23,19 +23,20 @@ that StarPilot has switched to it. Set up parked, with both devices online.
 The host program is the upstream **Jetlink** application, developed by Zeph
 Leggett / ZoomPilot. Its download identifiers and commands keep their upstream
 names; installing the host does not require installing ZoomPilot on the comma.
-The bundled client is Jetlink v0.9.0. A different host release still needs a
+The bundled client is based on Jetlink v0.11.0 with StarPilot USB recovery,
+offline model selection and automatic model switching. A different host release still needs a
 successful compatible handshake and device validation.
 
 ### Jetson and Linux PC
 
-On a supported NVIDIA host, review and run the [upstream installer](https://github.com/zoompilot/jetlink/blob/v0.9.0/install.sh).
+On a supported NVIDIA host, review and run the [upstream installer](https://github.com/zoompilot/jetlink/blob/v0.11.0/install.sh).
 The upstream Jetson guide specifies an Orin Nano Super 8 GB and JetPack 7.2.1;
 the Linux guide specifies an RTX 20-series or newer GPU with driver 580 or newer.
 Keep the computer powered, cool, and awake. Connect its USB-A port to the comma's USB-C port.
 Use `jetlink status` to check the host and `jetlink logs` to inspect problems.
 Host power, sleep, and driver setup details remain in the credited
-[Jetson](https://github.com/zoompilot/jetlink/blob/v0.9.0/docs/jetson.md) and
-[Linux](https://github.com/zoompilot/jetlink/blob/v0.9.0/docs/linux-pc.md) references;
+[Jetson](https://github.com/zoompilot/jetlink/blob/v0.11.0/docs/jetson.md) and
+[Linux](https://github.com/zoompilot/jetlink/blob/v0.11.0/docs/linux-pc.md) references;
 their comma-side ZoomPilot instructions are replaced by **Set up StarPilot** above.
 
 ### Mac
@@ -45,7 +46,7 @@ Use an Apple silicon Mac with macOS 15 or newer. Get the Jetlink DMG from
 in Applications, and start it. Keep it awake and connect by USB 3.
 Use **USB computer** in StarPilot's Galaxy, rather than following the comma-side
 ZoomPilot installation instructions in the credited
-[Mac host reference](https://github.com/zoompilot/jetlink/blob/v0.9.0/docs/macos-app.md).
+[Mac host reference](https://github.com/zoompilot/jetlink/blob/v0.11.0/docs/macos-app.md).
 
 ### iPhone and iPad
 
@@ -54,7 +55,7 @@ It requires a USB-C device supporting USB 3 and iOS/iPadOS 26.1 or newer.
 Choose **iPhone / iPad** in StarPilot, allow the host app's Local Network access,
 connect by USB 3, and keep the app open and the device unlocked. Check sustained
 thermal performance with the app's benchmark; that benchmark excludes cable latency.
-The [credited Apple host reference](https://github.com/zoompilot/jetlink/blob/v0.9.0/docs/iphone-app.md)
+The [credited Apple host reference](https://github.com/zoompilot/jetlink/blob/v0.11.0/docs/iphone-app.md)
 contains hardware details. StarPilot supplies the comma-side instructions above.
 
 ### Android
@@ -64,9 +65,15 @@ upstream Jetlink Android APK from [its releases](https://github.com/zoompilot/je
 Use a recent USB 3-capable Android 12+ phone, a powered USB 3 hub, and separate
 comma power. Choose **USB computer** in StarPilot. Follow the host's USB permission
 prompt and benchmark sustained performance before use.
-[Credited Android host reference](https://github.com/zoompilot/jetlink/blob/v0.9.0/docs/android-app.md).
+[Credited Android host reference](https://github.com/zoompilot/jetlink/blob/v0.11.0/docs/android-app.md).
 
 ## Use and recovery
+
+**StarPilot changes the upstream handover policy.** Upstream waits for
+disengagement. This branch can switch from Small to the remote model while
+engaged, both on first connection and after recovery. The two models can
+produce different steering and acceleration requests on consecutive frames.
+Validate transitions in replay and check the connection while parked.
 
 Before changing the remote model, disengage cruise **and** any independent
 Always On Lateral steering, armed or paused. Wait for Galaxy's fresh **Active · Jetlink remote model**
@@ -106,7 +113,7 @@ and defaults off.
 ## Attribution and license
 
 This StarPilot guide adapts the host setup structure from
-[ZoomPilot / Jetlink at v0.9.0](https://github.com/zoompilot/jetlink/tree/v0.9.0/docs).
+[ZoomPilot / Jetlink at v0.11.0](https://github.com/zoompilot/jetlink/tree/v0.11.0/docs).
 Jetlink is copyright (c) 2026 Zeph Leggett and licensed under the
 [MIT license](../../../jetlink_repo/LICENSE), whose full text is preserved.
 ZoomPilot source links, project names, authorship, and history are attribution;

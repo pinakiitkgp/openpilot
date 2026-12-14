@@ -51,13 +51,19 @@ def _adapter_class():
   from jetlink.openpilot.interface import Keys
   from jetlink.openpilot.stock import Stock
 
+  class StarPilotKeys(Keys):
+    modes = ("off", "usb", "ios")  # only modes supported by Galaxy and link_on()
+    empty_slot_chooses_default = False
+    persistent_hold = True
+
   class StarPilotAdapter(Stock):
+    # Keep this fork's automatic rejoin policy local to StarPilot.
+    ALLOW_ENGAGED_SWAP = True
     # Active Big's choice for Jetlink, by the ONNX's hash (jetlink_settings), and no catalog: Jetlink's model index
     # sizes it, jetlink writes a newer choice made in its app into it, and with none runs the app's choice or its
     # default model
-    KEYS = Keys(link="JetlinkMode", offroad="IsOffroad", progress="JetlinkProgress", spec="JetlinkSpec",
-                pointers="JetlinkPointers", big_model="JetlinkModel", charge_phone="JetlinkChargePhone",
-                empty_slot_chooses_default=False)
+    KEYS = StarPilotKeys(link="JetlinkMode", offroad="IsOffroad", progress="JetlinkProgress", spec="JetlinkSpec",
+                         pointers="JetlinkPointers", big_model="JetlinkModel", charge_phone="JetlinkChargePhone")
     IN_CONTROL_SERVICES = ("carControl", "selfdriveState")
     _aol = None
     _aol_since = 0.

@@ -195,7 +195,8 @@ class Port:
   host that powers us has not configured the gadget; sudo only runs on a
   change."""
 
-  def __init__(self, chestnut_ids):
+  def __init__(self, chestnut_ids, *, persistent_hold=False):
+    self.persistent_hold = persistent_hold
     # what a chestnut enumerates as, running or in its ROM: openpilot's
     # CHESTNUT_USB_IDS and CHESTNUT_ROM_USB_IDS, as the fork's adapter hands
     # them over (OwnerConfig.chestnut_ids), so a chestnut being flashed is
@@ -234,7 +235,7 @@ class Port:
     """configured: a host had the gadget configured at the last cycle, so the
     device side is on. charge: the link is set to iOS with phone charging on,
     so a host that powers the comma is asked to charge from it instead.
-    Once held as a device, the hold stays active while Jetlink is enabled
+    With persistent_hold, a device hold stays active while Jetlink is enabled
     (offroad and onroad) until Jetlink is disabled or stops, so an unpowered
     or booting USB-C host (such as a Jetson) is never forced back into device
     mode."""
@@ -278,6 +279,9 @@ class Port:
     if self.held:
       if role == 'sink':
         self.settled = False   # a host came back
+      elif not self.persistent_hold and role != 'source' and lasted >= RELEASE_AFTER:
+        self._release()
+        self.role_since, self.plugged = now, True
     elif data == 'dfp' or (role == 'source' and data != 'ufp'):
       # the comma is the host, which only a chestnut should make it. The
       # source is held at sink; a sink is asked over USB PD. A source that is

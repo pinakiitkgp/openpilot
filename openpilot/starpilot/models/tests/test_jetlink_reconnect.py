@@ -149,7 +149,9 @@ def test_port_hold_persists_across_power_loss_and_reboot_until_disabled(monkeypa
   monkeypatch.setattr(gadget, 'read', lambda path: '')
   monkeypatch.setattr(port, 'run_script', lambda cmd: state.commands.append(cmd) or True)
 
-  p = port.Port(frozenset())
+  from jetlink.comma.owner import Owner
+  from openpilot.starpilot.models.jetlink_adapter import adapter
+  p = Owner([], settings=SimpleNamespace(keys=adapter().keys), chestnut_ids=frozenset()).port
   p.update(now=0.0, configured=True)
   assert state.commands == ['off']
 
@@ -256,7 +258,7 @@ def test_connect_patiently_reopens_immediately_when_bounce_closes_loan(bus, monk
   assert bus.now < link.CONNECT_TIMEOUT
 
 
-def test_provisioning_wait_for_jetson_recovers_stalled_host(bus):
+def test_provisioning_wait_for_jetson_recovers_stalled_host(bus, monkeypatch):
   from jetlink.openpilot import provision
 
   run = provision.ProvisioningRun(SimpleNamespace(log=Mock(), settings=SimpleNamespace(mode=lambda: 'usb')))
@@ -269,7 +271,14 @@ def test_provisioning_wait_for_jetson_recovers_stalled_host(bus):
 
   # Host present on CC while parked: recovers after STALLED_ENUMERATION within PROVISION_WAKE_TIMEOUT.
   bus.cc, bus.pr, bus.state, bus.recover = 1, 'sink', 'not attached', True
-  assert run.wait_for_jetson() is True
+  # Exercise the actual entry point so it cannot accidentally use the shorter shutdown timeout.
+  monkeypatch.setattr(gadget, 'pending_shutdown', lambda: None)
+  run.parts.warps = SimpleNamespace(built=lambda: True)
+  run.has_work = lambda: True
+  run.open_link = lambda: True
+  run.provision = Mock(return_value=True)
+  assert run.run() is True
+  run.provision.assert_called_once()
   assert len(bus.bounces) == 1
   assert bus.state == 'configured'
 
@@ -303,33 +312,55 @@ def test_cold_start_recovers_when_host_present_stuck_before_enumeration(bus):
   assert len(bus.bounces) == 1
 
 
-def test_joining_swaps_to_big_model_while_in_control():
-  from jetlink.openpilot import joining
+def test_joining_swaps_falls_back_and_rejoins_while_in_control(monkeypatch, tmp_path):
+  from threading import Event
 
-  small = SimpleNamespace(chestnut=False, lat_delay=0.1, PLANPLUS_CONTROL=1.0,
-                          run=lambda bufs, tfms, inputs, after=None: {'src': 'small'})
-  big_client = Mock(dead=False)
-  big_model = SimpleNamespace(chestnut=True, lat_delay=0.1, PLANPLUS_CONTROL=1.0, behind=None, held=False,
-                              client=big_client, spec=SimpleNamespace(sha256='a' * 64, checkpoint=None),
-                              run=lambda bufs, tfms, inputs, after=None: {'src': 'big'},
-                              close=Mock())
-  state = joining.JoiningModelState(
-    small,
-    connect=lambda stop=None: (big_client, big_model.spec),
-    build=lambda client, spec: big_model,
-    progress=Mock(),
-    log=Mock(),
-    in_control=lambda: True,
-  )
+  from jetlink.openpilot import ahead, joining, warp
+  from openpilot.starpilot.models.jetlink_adapter import adapter
+
+  ready = Event()
+  reset = Mock()
+  small = SimpleNamespace(chestnut=False, lat_delay=0.1, run=Mock(return_value='small'))
+  spec = SimpleNamespace(model_hw=(128, 256), sha256='a' * 64, checkpoint=None)
+  clients = [Mock(dead=False), Mock(dead=False)]
+  remote = Mock(side_effect=['big', ConnectionError('USB disconnected'), 'rejoined'])
+
+  def build(client, spec, *args, **kwargs):
+    return SimpleNamespace(chestnut=True, lat_delay=0.1, behind=None, held=False, trips=None,
+                           client=client, spec=spec, run=remote, close=client.close)
+
+  parts = Mock(op=adapter())
+  parts.settings.mode.return_value = 'usb'
+  parts.spec.load.return_value = spec
+  parts.progress.report.side_effect = lambda *a, **kw: ready.set() if kw.get('code') == 'ready_waiting_window' else None
+  monkeypatch.setattr(parts.op, 'in_control', lambda: True)
+  monkeypatch.setattr(parts.op, 'model_face', Mock())
+  monkeypatch.setattr(parts.op, 'small_reset', lambda small: reset)
+  monkeypatch.setattr(parts.op, 'model_warp', lambda *args: None)
+  monkeypatch.setattr(warp, 'Warp', Mock())
+  monkeypatch.setattr(ahead, 'prepare', lambda *args: None)
+  monkeypatch.setattr(gadget, 'MODELD', str(tmp_path / 'modeld'))
+  monkeypatch.setattr(link, 'present_early', Mock())
+  monkeypatch.setattr(link, 'open_link', Mock(side_effect=[(c, spec) for c in clients]))
+  monkeypatch.setattr(joining, 'JetlinkModelState', build)
+  monkeypatch.setattr(joining, 'REJOIN_DELAY_QUICK', 0.)
+  state = joining.join(parts, 1928, 1208, small)
   try:
-    with state._lock:
-      state._available = True
-      state._joined = (big_client, big_model.spec)
-    # First SMALL_WARMUP_FRAMES run on small to warm it up, then swaps even with in_control=True.
+    assert ready.wait(2)
+    ready.clear()
     for _ in range(joining.SMALL_WARMUP_FRAMES):
-      assert state.run({}, {}, {}) == {'src': 'small'}
-    assert state.run({}, {}, {}) == {'src': 'big'}
-    assert state.chestnut is True
+      assert state.run({}, {}, {}) == 'small'
+    assert state.run({}, {}, {}) == 'big'
+    assert state.chestnut
+    clients[0].dead = True
+    assert state.run({}, {}, {}) == 'small'
+    assert not state.chestnut
+    reset.assert_called_once()
+    assert ready.wait(2)
+    clients[0].close.assert_called_once()
+    assert state.run({}, {}, {}) == 'rejoined'
+    assert state.chestnut
+    assert link.open_link.call_count == 2
   finally:
     state.close()
 
@@ -404,8 +435,8 @@ def test_owner_reopens_gadget_after_port_hold_clears_host_mode(monkeypatch):
   monkeypatch.setattr(owner, 'switch_mode', lambda offroad, ios: True)
   monkeypatch.setattr(owner, 'close_link', Mock())
 
-  owner.link_step(False)
-  owner.link_step(False)
+  owner.link_step(ios=False, offroad=True)
+  owner.link_step(ios=False, offroad=True)
   owner.close_link.assert_called_once()
 
 

@@ -43,7 +43,7 @@ def join(models, hello):
   def ensure_engine(sha256, nbytes, **kwargs):
     # The fake host can reuse exactly one already-built engine.
     assert (sha256, nbytes, kwargs["onnx_path"]) == (MODEL, SIZE, None)
-    return SimpleNamespace(sha256=sha256, nbytes=nbytes)
+    return SimpleNamespace(sha256=sha256, nbytes=nbytes, extra_input_names=())
 
   def ignore(*args, **kwargs):
     pass

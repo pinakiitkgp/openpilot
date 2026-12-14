@@ -15,8 +15,8 @@ def home(tmp_path, monkeypatch):
   return tmp_path / ".comma"
 
 
-def test_comma_auth_json_is_never_used(home, monkeypatch):
-  (home / "auth.json").write_text(json.dumps({"access_token": "FAKE-COMMA", "tokens": {"https://api.konik.ai": "FAKE-COMMA"}}))
+def test_comma_top_level_token_and_env_are_never_used(home, monkeypatch):
+  (home / "auth.json").write_text(json.dumps({"access_token": "FAKE-COMMA"}))
   monkeypatch.setenv("COMMA_TOKEN", "FAKE-COMMA-ENV")
   assert client.token() is None
 
@@ -55,3 +55,11 @@ def test_jwt_only_goes_to_the_konik_host(monkeypatch):
   client.download("https://api.konik.ai/seg/0/rlog.zst", "FAKE-TOK")
   assert "FAKE-TOK" not in sent[0]
   assert "FAKE-TOK" in sent[1]
+
+
+def test_auth_json_host_keyed_konik_entry_is_used_but_not_its_top_level_token(home):
+  import json
+  (home / "auth.json").write_text(json.dumps({"access_token": "comma-tok", "tokens": {"https://api.konik.ai": "konik-tok"}}))
+  assert client.token() == "konik-tok"
+  (home / "auth.json").write_text(json.dumps({"access_token": "comma-tok", "tokens": {"https://api.commadotai.com": "x"}}))
+  assert client.token() is None

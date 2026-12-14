@@ -2,7 +2,8 @@
 
 Auth is read at runtime, never stored in the repo: env KONIK_TOKEN, else the Konik credential file
 (~/.comma/auth-konik.json, the same file openpilot/tools/lib/auth_config.py writes for provider
-'konik'). The comma credential (auth.json, COMMA_TOKEN) is never read, so a comma.ai token cannot
+'konik'), or the "tokens" entry keyed by the Konik API host in ~/.comma/auth.json. That file's
+top-level access_token (the comma.ai credential) is never read, so a comma.ai token cannot
 be sent to Konik. The token reaches curl on stdin only, so it does not show up in `ps`.
 
 auth_config itself is not imported: it pulls in openpilot.common.hardware and starpilot state, which
@@ -34,15 +35,27 @@ def token() -> str | None:
   env = os.environ.get("KONIK_TOKEN")
   if env and env.strip():
     return env.strip()
-  try:
-    with open(os.path.join(config_root(), KONIK_AUTH_FILE)) as f:
-      auth = json.load(f)
-  except (OSError, ValueError):
-    return None
-  if not isinstance(auth, dict) or auth.get("provider") != "konik":
-    return None
-  t = auth.get("access_token")
-  return t if isinstance(t, str) and t.strip() else None
+  def _load(name):
+    try:
+      with open(os.path.join(config_root(), name)) as f:
+        auth = json.load(f)
+    except (OSError, ValueError):
+      return None
+    return auth if isinstance(auth, dict) else None
+
+  def _ok(t):
+    return t.strip() if isinstance(t, str) and t.strip() else None
+
+  auth = _load(KONIK_AUTH_FILE)
+  if auth and auth.get("provider") == "konik" and _ok(auth.get("access_token")):
+    return _ok(auth.get("access_token"))
+  # Multi-host store: only an entry keyed by the Konik API host is used, never the file's own
+  # top-level access_token (that is the comma.ai credential).
+  shared = _load("auth.json")
+  tokens = shared.get("tokens") if shared else None
+  if isinstance(tokens, dict):
+    return _ok(tokens.get(KONIK_API_HOST.rstrip("/").lower()))
+  return None
 
 
 def _esc(value: str) -> str:

@@ -257,6 +257,24 @@ class TestJetlinkSwaps(unittest.TestCase):
     self.assertTrue(drive.jetlink_settling)
     self.assertFalse(drive.jetlink_link_lost)
 
+  def test_mid_cycle_engaged_swap_and_quick_handback_never_raises_big_model_failed(self):
+    # A swap landing between 200 ms runtime polls (or while modeld's writer is still
+    # transitioning from 'ready' to 'running') must still carry Jetlink provenance if
+    # it hands back before the next scheduled poll.
+    drive = jetlink_drive()
+    drive.enabled = drive.active = True
+    self.swaps(drive, 5, 'ready', False)
+    self.assertFalse(drive.update_big_model_status())
+    # Swap lands on tick 5 while modeld.json still says 'ready' for a moment, then hands back on tick 8.
+    drive.sm['modelV2'].big = True
+    update_jetlink_swaps(drive, True)
+    self.assertFalse(drive.update_big_model_status())
+    drive.sm['modelV2'].big = False
+    drive.jetlink_hooks.runtime = lambda: SimpleNamespace(state='retrying', active=False)
+    update_jetlink_swaps(drive, True)
+    self.assertFalse(drive.update_big_model_status())
+    self.assertNotIn(EventName.bigModelFailed, drive.events.names)
+
   def test_hand_back_during_an_aol_pause_warns_and_never_disables(self):
     # AOL armed but paused: its axes are idle and only its intent says so, as the swap itself reads it
     drive = jetlink_drive(intent=b"intent")

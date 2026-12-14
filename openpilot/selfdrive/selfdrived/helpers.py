@@ -126,14 +126,19 @@ def update_jetlink_swaps(owner, in_control, state=None):
   events. `state` is the joining model's; without it jetlink reads modeld's runtime record, and a gap in it holds
   the last state rather than reading as a switch."""
   model_ok = owner.sm.seen['modelV2'] and owner.sm.alive['modelV2'] and owner.sm.valid['modelV2']
+  prev_big = getattr(owner, '_jetlink_last_model_big', False)
   if model_ok:
     owner._jetlink_last_model_big = bool(owner.sm['modelV2'].big)
   big = getattr(owner, '_jetlink_last_model_big', False)
+  rising_big = model_ok and big and not prev_big
   if state is None:
     # Own one bounded public-runtime poll instead of duplicating the vendor
     # tracker's poll or reaching into its private cache. A missing record is
-    # unavailable evidence, never a positive hand-back exemption.
-    ticks = getattr(owner, '_jetlink_runtime_ticks', 0)
+    # unavailable evidence, never a positive hand-back exemption. Poll at once
+    # on a rising modelV2.big edge so an engaged mid-cycle swap establishes
+    # provenance before update_big_model_status() latches big_model_active.
+    period = max(round(.2 / DT_CTRL), 1)
+    ticks = 0 if rising_big else getattr(owner, '_jetlink_runtime_ticks', 0)
     if ticks == 0:
       try:
         runtime = owner.jetlink_hooks.runtime()
@@ -145,11 +150,12 @@ def update_jetlink_swaps(owner, in_control, state=None):
         type(getattr(runtime, 'active', None)) is bool)
       if not owner._jetlink_runtime_valid:
         owner._jetlink_model_provenance = False
-    owner._jetlink_runtime_ticks = (ticks + 1) % max(round(.2 / DT_CTRL), 1)
+    owner._jetlink_runtime_ticks = (ticks + 1) % period
     runtime = getattr(owner, '_jetlink_runtime', None)
     runtime_valid = getattr(owner, '_jetlink_runtime_valid', False)
     state = runtime.state if runtime_valid else 'none'
-    if model_ok and big and runtime_valid and runtime.state == 'running' and runtime.active:
+    if model_ok and big and runtime_valid and (
+        (runtime.state == 'running' and runtime.active) or (rising_big and runtime.state != 'unavailable')):
       owner._jetlink_model_provenance = True
     model_ok = model_ok and runtime_valid
   swap = owner.jetlink_swaps.update(model_ok, big, in_control, state=state)

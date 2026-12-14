@@ -324,3 +324,42 @@ def test_cold_start_recovers_when_host_present_stuck_before_enumeration(bus):
   assert not client.dead
   assert bus.state == 'configured'
   assert len(bus.bounces) == 1
+
+
+def test_joining_swaps_to_big_model_while_in_control():
+  from jetlink.openpilot import joining
+
+  small = SimpleNamespace(chestnut=False, lat_delay=0.1, PLANPLUS_CONTROL=1.0,
+                          run=lambda bufs, tfms, inputs, after=None: {'src': 'small'})
+  big_client = Mock(dead=False)
+  big_model = SimpleNamespace(chestnut=True, lat_delay=0.1, PLANPLUS_CONTROL=1.0, behind=None, held=False,
+                              client=big_client, spec=SimpleNamespace(sha256='a' * 64, checkpoint=None),
+                              run=lambda bufs, tfms, inputs, after=None: {'src': 'big'},
+                              close=Mock())
+  state = joining.JoiningModelState(
+    small,
+    connect=lambda stop=None: (big_client, big_model.spec),
+    build=lambda client, spec: big_model,
+    progress=Mock(),
+    log=Mock(),
+    in_control=lambda: True,
+  )
+  try:
+    with state._lock:
+      state._available = True
+      state._joined = (big_client, big_model.spec)
+    # First SMALL_WARMUP_FRAMES run on small to warm it up, then swaps even with in_control=True.
+    for _ in range(joining.SMALL_WARMUP_FRAMES):
+      assert state.run({}, {}, {}) == {'src': 'small'}
+    assert state.run({}, {}, {}) == {'src': 'big'}
+    assert state.chestnut is True
+  finally:
+    state.close()
+
+
+def test_engaged_swap_in_does_not_add_no_entry_event():
+  from pathlib import Path
+
+  helpers_path = Path(__file__).resolve().parents[4] / 'openpilot/selfdrive/selfdrived/helpers.py'
+  source = helpers_path.read_text()
+  assert 'if swap.no_entry and not in_control:' in source

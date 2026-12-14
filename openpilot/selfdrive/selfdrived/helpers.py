@@ -153,8 +153,8 @@ def update_jetlink_swaps(owner, in_control, state=None):
       owner._jetlink_model_provenance = True
     model_ok = model_ok and runtime_valid
   swap = owner.jetlink_swaps.update(model_ok, big, in_control, state=state)
-  if swap.no_entry:
-    owner.events.add(log.OnroadEvent.EventName.bigModelLoading)  # no engaging for the second after a swap
+  if swap.no_entry and not in_control:
+    owner.events.add(log.OnroadEvent.EventName.bigModelLoading)  # no engaging for the second after a swap when disengaged
   # Jetlink settling is bookkeeping only. It cannot restart the native
   # five-second global communication/localization grace period.
   owner.jetlink_settling, owner.jetlink_link_lost = swap.settling, swap.link_lost

@@ -70,11 +70,11 @@ prompt and benchmark sustained performance before use.
 
 Before changing the remote model, disengage cruise **and** any independent
 Always On Lateral steering, armed or paused. Wait for Galaxy's fresh **Active · Jetlink remote model**
-status before re-engaging; engaging is refused for a second after the switch. If
-the link stops or stalls while engaged, StarPilot stays engaged on the local Small
+status before re-engaging; engaging is refused for a second after the switch. If the link stops or stalls while engaged, StarPilot stays engaged on the local Small
 model and shows **Big Model Lost**; be ready to take control as behavior changes.
-Jetlink reconnects by itself and switches back at the next full disengagement. Set
-Jetlink to **Off** while parked to stop using the remote connection.
+Jetlink reconnects by itself and switches back automatically once ready (including
+while cruise or Always On Lateral is active); stay ready to take control during the
+switch. Set Jetlink to **Off** while parked to stop using the remote connection.
 
 After a working USB connection drops, the comma keeps trying to reconnect
 while Small runs. While driving, a USB-C device hold stays active until a host

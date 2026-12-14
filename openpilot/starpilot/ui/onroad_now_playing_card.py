@@ -1,6 +1,7 @@
 """The owner's car-screen now-playing card (640x264 with waveform), restored from 96c52fa9c as its own module.
 
 The comma screen keeps ui/onroad_now_playing.py; projection_onroad swaps this widget in on the head unit only."""
+import functools
 import math
 import tempfile
 import time
@@ -136,10 +137,16 @@ def _toggle_color(state, on):
   return DIM if state is None else TEXT if on else OFF
 
 
+@functools.lru_cache(maxsize=32)
+def _bezier_points(p0, p1, p2, p3, steps):
+  """The curve's points for four (x, y) corners. The corners are fixed per icon, so each curve is computed once."""
+  return tuple(rl.Vector2(*((1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t * t * c + t ** 3 * d
+                            for a, b, c, d in zip(p0, p1, p2, p3, strict=True)))
+               for t in (i / steps for i in range(steps + 1)))
+
+
 def _bezier(p0, p1, p2, p3, steps=10):
-  return [rl.Vector2(*((1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t * t * c + t ** 3 * d
-                       for a, b, c, d in zip((p0.x, p0.y), (p1.x, p1.y), (p2.x, p2.y), (p3.x, p3.y), strict=True)))
-          for t in (i / steps for i in range(steps + 1))]
+  return _bezier_points((p0.x, p0.y), (p1.x, p1.y), (p2.x, p2.y), (p3.x, p3.y), steps)
 
 
 def _stroke(points, thick, color) -> None:
@@ -166,13 +173,22 @@ def _sparkle(center: rl.Vector2, r: float, color) -> None:
     rl.draw_triangle(center, points[i], points[(i + 1) % SPARKLE_STEPS], color)
 
 
+@functools.lru_cache(maxsize=8)
+def _shuffle_arrow_paths(x: float, y: float, k: float):
+  """The two curves and their arrowheads of the shuffle icon at (x, y), scaled by k. Fixed per icon, so built once."""
+  paths = []
+  for y0, y1 in ((-10, 10), (10, -10)):
+    paths.append(_bezier(rl.Vector2(x - 18 * k, y + y0 * k), rl.Vector2(x - 2 * k, y + y0 * k), rl.Vector2(x - 2 * k, y + y1 * k),
+                         rl.Vector2(x + 16 * k, y + y1 * k)))
+    paths.append((rl.Vector2(x + 11 * k, y + (y1 - 6) * k), rl.Vector2(x + 17 * k, y + y1 * k),
+                  rl.Vector2(x + 11 * k, y + (y1 + 6) * k)))
+  return tuple(paths)
+
+
 def _shuffle_arrows(x: float, y: float, k: float, thick: float, color) -> None:
   """Two crossing curves with open arrowheads, centered on (x, y) and scaled by k."""
-  for y0, y1 in ((-10, 10), (10, -10)):
-    _stroke(_bezier(rl.Vector2(x - 18 * k, y + y0 * k), rl.Vector2(x - 2 * k, y + y0 * k), rl.Vector2(x - 2 * k, y + y1 * k),
-                    rl.Vector2(x + 16 * k, y + y1 * k)), thick, color)
-    _stroke([rl.Vector2(x + 11 * k, y + (y1 - 6) * k), rl.Vector2(x + 17 * k, y + y1 * k),
-             rl.Vector2(x + 11 * k, y + (y1 + 6) * k)], thick, color)
+  for path in _shuffle_arrow_paths(x, y, k):
+    _stroke(path, thick, color)
 
 
 def _shuffle(center: rl.Vector2, state, smart=False) -> None:
@@ -217,16 +233,36 @@ def _spotify(center: rl.Vector2, r: float = 13) -> None:
                       rl.Rectangle(center.x - r, center.y - r, 2 * r, 2 * r), rl.Vector2(0, 0), 0, rl.WHITE)
 
 
+_WAVE_SWELLS = ((1.0, 70, 14, 70), (-.7, 110, 10, 55))
+_wave_columns: dict = {}  # (left, length) -> (sin, cos) of the column angles from left, grown as the bar lengthens
+
+
+def _wave_angles(left, length, count):
+  """sin and cos of x / length * 2 pi for the first count columns from left. The columns never move, only the phase does."""
+  sines, cosines = _wave_columns.setdefault((left, length), ([], []))
+  if len(_wave_columns) > 16:
+    _wave_columns.clear()
+    sines, cosines = _wave_columns.setdefault((left, length), ([], []))
+  for i in range(len(sines), count):
+    angle = (left + i * WAVE_STEP) / length * 2 * math.pi
+    sines.append(math.sin(angle))
+    cosines.append(math.cos(angle))
+  return sines, cosines
+
+
 def _wave(left, right, y, accent, phase) -> None:
   """One UI's soft wave riding on the played part of the seek bar: two slow, overlapping swells."""
-  for speed, length, height, alpha in ((1.0, 70, 14, 70), (-.7, 110, 10, 55)):
+  count = max(0, math.ceil((right - left) / WAVE_STEP))
+  for speed, length, height, alpha in _WAVE_SWELLS:
     color = rl.Color((accent.r + 255) // 2, (accent.g + 255) // 2, (accent.b + 255) // 2, alpha)
-    x = left
-    while x < right:
-      rise = height * (.55 + .45 * math.sin(x / length * 2 * math.pi + phase * speed))
+    sines, cosines = _wave_angles(left, length, count)
+    shift = phase * speed
+    sin_shift, cos_shift = math.sin(shift), math.cos(shift)
+    for i in range(count):
+      x = left + i * WAVE_STEP
+      rise = height * (.55 + .45 * (sines[i] * cos_shift + cosines[i] * sin_shift))  # sin(angle + shift)
       rise *= min(1.0, (x - left) / 30, (right - x) / 30)  # taper into the bar at both ends
       rl.draw_rectangle_rec(rl.Rectangle(x, y - rise, min(WAVE_STEP, right - x), rise), color)
-      x += WAVE_STEP
 
 
 def clock_text(ms):

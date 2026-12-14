@@ -322,26 +322,51 @@ class ProjectionOnroad:
     except Exception:
       return math.nan
 
-  def _lead_badge_shows(self, state) -> bool:
-    """The lead badge is drawn with a lead car under it, so a stop or slowdown shows as the car's outline instead of as its own indicator."""
+  LEAD_HOLD_S = 1.0  # a lead that drops out for a frame stays on the badge this long
+
+  def _held_lead(self, state):
+    """(present, LeadView or None) for this frame, read once per frame (cached on the state object): leadOne, or the last seen lead for LEAD_HOLD_S after it drops."""
     appearance = getattr(state, 'appearance', None)
     if appearance is None or not appearance.show_lead_indicator:
-      return False
+      self._lead_seen = None
+      self._lead_frame = None
+      return False, None
+    cached = getattr(self, '_lead_frame', None)
+    if cached is not None and cached[0] is state:  # the badge and the overlay see the same frame's answer
+      return cached[1]
+    now = self._lead_clock()
+    drive = getattr(state, 'drive_frame', None)
+    seen = getattr(self, '_lead_seen', None)
+    if seen is not None and seen[2] != drive:
+      seen = self._lead_seen = None
     try:
-      return bool(self.native.ui_state.sm['radarState'].leadOne.present)
-    except (AttributeError, KeyError, TypeError):
-      return False
-
-  def _theme_overlay(self, content, state):
-    appearance = getattr(state, 'appearance', None)
-    lead_present, lead = False, None
-    if appearance is not None and appearance.show_lead_indicator:
       sm = self.native.ui_state.sm
       one = sm['radarState'].leadOne
-      lead_present = bool(one.present)
-      if lead_present:
+      present = bool(one.present)
+      if present:
         lead = self._theme.LeadView(float(one.dRel), float(one.vRel), float(one.aLeadK), float(sm['carState'].vEgo),
                                     self._xcp_lead_speed(float(one.dRel)))
+        seen = self._lead_seen = (lead, now, drive)
+    except (AttributeError, KeyError, TypeError):
+      present = False
+    if present:
+      result = (True, seen[0])
+    elif seen is not None and now - seen[1] <= self.LEAD_HOLD_S:
+      result = (True, seen[0])
+    else:
+      self._lead_seen = None
+      result = (False, None)
+    self._lead_frame = (state, result)
+    return result
+
+  _lead_clock = staticmethod(time.monotonic)  # injectable for tests
+
+  def _lead_badge_shows(self, state) -> bool:
+    """The lead badge is drawn with a lead car under it, so a stop or slowdown shows as the car's outline instead of as its own indicator."""
+    return self._held_lead(state)[0]
+
+  def _theme_overlay(self, content, state):
+    lead_present, lead = self._held_lead(state)
     trend = self._lead_trend.update(lead)
     ui = self.native.ui_state
     long_label, max_text = self._long_chips(ui, state)

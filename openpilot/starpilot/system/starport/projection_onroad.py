@@ -382,7 +382,8 @@ class ProjectionOnroad:
     cue = getattr(gauge, 'merged_cue', None) if lead_present else None
     self._theme.overlay(self.fonts, content, state, lead_present, lead=lead, trend=trend, cue=cue,
                         personality=getattr(self.native.ui_state, 'personality', None),
-                        lane_state=lane, long_label=long_label, max_text=max_text)
+                        lane_state=lane, long_label=long_label, max_text=max_text,
+                        road=self._theme.road_view_from_model(ui.sm, time.monotonic()))
 
   def _long_chips(self, ui, state):
     """('Alpha Long' | 'Stock Long + ICBM' | 'Stock Long' | None, ICBM MAX text or None) for the overlay."""

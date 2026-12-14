@@ -791,7 +791,8 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   cx, y, lane = g['cx'], g['y'], g['lane']
   car_w, ground = g['car_width'], g['car_ground']
   bend, probs = road_bend(road, lane), (1., 1.) if road is None else (road.left_prob, road.right_prob)
-  cx += bend(1 + len(g['bars']) * GAP_STEP + CAR_CLEAR)  # the lead sits on the far end of the (bent) road
+  car_z = 1 + len(g['bars']) * GAP_STEP + CAR_CLEAR
+  cx += bend(car_z)  # the lead sits on the far end of the (bent) road
   car_h = car_w * .875  # roof to tyres
 
   if present:
@@ -827,17 +828,22 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   x0, y0 = round(cx - sprite.width / 2), round(ground - sprite.height * SPRITE_GROUND)
   source = rl.Rectangle(0, 0, sprite.width, sprite.height)
   dest = rl.Rectangle(x0, y0, sprite.width, sprite.height)
-  layers = _cue_outline(fonts, sprite_w, x0, y0, cue, now)
-  rl.draw_texture_pro(sprite, source, dest, rl.Vector2(0, 0), 0., SPRITE_TINT)
-  _cue_lamps(layers, x0, y0, sprite.width, sprite.height, car_w)
+  # in a curve the whole car turns about its tyre-contact centre; None (straight road) keeps every call as it always was
+  angle = road_turn_angle(bend, y, car_z) if road is not None else 0.
+  turn = (x0 + sprite.width / 2, y0 + sprite.height * SPRITE_GROUND, angle) if angle else None
+  layers = _cue_outline(fonts, sprite_w, x0, y0, cue, now, turn)
+  car_dest, origin, rot = _turned(dest, turn)
+  rl.draw_texture_pro(sprite, source, car_dest, origin, rot, SPRITE_TINT)
+  _cue_lamps(layers, x0, y0, sprite.width, sprite.height, car_w, turn)
   if lamps:
     lit = lead_sprite(fonts, LEAD_SPRITE_BRAKE, sprite_w)
     if lit is not None:
-      rl.draw_texture_pro(lit, source, dest, rl.Vector2(0, 0), 0., _fade(SPRITE_TINT, 255 * pulse))
-  _draw_tires(x0, y0, sprite.width, sprite.height, phase)
+      rl.draw_texture_pro(lit, source, car_dest, origin, rot, _fade(SPRITE_TINT, 255 * pulse))
+  if turn is None:  # the tread scrolls under scissor mode, which cannot rotate: it is skipped while the car is turned
+    _draw_tires(x0, y0, sprite.width, sprite.height, phase)
   if lamps:
     for fx, fy in SPRITE_LAMPS:
-      _glow(x0 + sprite.width * fx, y0 + sprite.height * fy, car_w * .2, _fade(LEAD_RED, 120 * pulse), _fade(LEAD_RED, 0))
+      _glow(*_turn_point(x0 + sprite.width * fx, y0 + sprite.height * fy, turn), car_w * .2, _fade(LEAD_RED, 120 * pulse), _fade(LEAD_RED, 0))
 
 
 def lead_speed_of(lead):
@@ -895,7 +901,38 @@ def cue_layers(cue, now):
   return [(name, lvl, cue_pulse(name, now)) for name, lvl in levels.items() if lvl > 0.]
 
 
-def _cue_outline(fonts, sprite_w, x0, y0, cue, now=None):
+ROAD_TURN_MAX = 12.  # degrees: most the lead car is turned to follow the road
+
+
+def road_turn_angle(bend, y, z):
+  """Screen angle in degrees (raylib: clockwise positive, so a left curve is negative) of the road centreline at depth z, from
+  the slope of bend(z) against the screen height y(z). Capped at ROAD_TURN_MAX; exactly 0. for a straight road."""
+  dz = .05
+  dx, dy = bend(z + dz) - bend(z - dz), y(z + dz) - y(z - dz)
+  if dx == 0. or dy == 0.:
+    return 0.
+  return max(-ROAD_TURN_MAX, min(ROAD_TURN_MAX, math.degrees(math.atan2(dx, -dy if dy < 0 else dy))))
+
+
+def _turn_point(x, y, turn):
+  """(x, y) rotated about turn = (pivot_x, pivot_y, degrees); unchanged when turn is None."""
+  if turn is None:
+    return x, y
+  px, py, deg = turn
+  c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+  return px + (x - px) * c - (y - py) * s, py + (x - px) * s + (y - py) * c
+
+
+def _turned(dest, turn):
+  """(dest, origin, rotation) for rl.draw_texture_pro so the texture drawn at `dest` turns about the pivot; the untouched
+  (dest, (0, 0), 0) when turn is None, so a straight road draws exactly as before."""
+  if turn is None:
+    return dest, rl.Vector2(0, 0), 0.
+  px, py, deg = turn
+  return rl.Rectangle(px, py, dest.width, dest.height), rl.Vector2(px - dest.x, py - dest.y), deg
+
+
+def _cue_outline(fonts, sprite_w, x0, y0, cue, now=None, turn=None):
   """Silhouette outline of the lead car itself, drawn behind it: red while the planner is stopping, yellow while it is
   slowing, none otherwise. The solid stroke stays put; the glow breathes (slowing ~1.2 Hz, stopping ~2 Hz), and a cue
   fades in, out and cross-fades over CUE_FADE. Only cached textures are tinted, no per-frame image work.
@@ -908,16 +945,17 @@ def _cue_outline(fonts, sprite_w, x0, y0, cue, now=None):
     return []
   glow, pad, stroke = built
   src, dest = rl.Rectangle(0, 0, glow.width, glow.height), rl.Rectangle(x0 - pad, y0 - pad, glow.width, glow.height)
+  dest, origin, rot = _turned(dest, turn)
   for name, level, pulse in layers:
-    rl.draw_texture_pro(glow, src, dest, rl.Vector2(0, 0), 0., _fade(CUE_COLORS[name], 235 * level * pulse))
+    rl.draw_texture_pro(glow, src, dest, origin, rot, _fade(CUE_COLORS[name], 235 * level * pulse))
   for name, level, _ in layers:
-    rl.draw_texture_pro(stroke, src, dest, rl.Vector2(0, 0), 0., _fade(CUE_COLORS[name], 235 * level))
+    rl.draw_texture_pro(stroke, src, dest, origin, rot, _fade(CUE_COLORS[name], 235 * level))
   return layers
 
 
-def _cue_lamps(layers, x0, y0, sprite_w, sprite_h, car_w):
+def _cue_lamps(layers, x0, y0, sprite_w, sprite_h, car_w, turn=None):
   """While stopping, a soft red glow over each tail lamp, pulsing with the outline."""
   for name, level, pulse in layers:
     if name == STOPPING:
       for fx, fy in SPRITE_LAMPS:
-        _glow(x0 + sprite_w * fx, y0 + sprite_h * fy, car_w * .22, _fade(LEAD_RED, CUE_LAMP_ALPHA * level * pulse), _fade(LEAD_RED, 0))
+        _glow(*_turn_point(x0 + sprite_w * fx, y0 + sprite_h * fy, turn), car_w * .22, _fade(LEAD_RED, CUE_LAMP_ALPHA * level * pulse), _fade(LEAD_RED, 0))

@@ -1,4 +1,5 @@
 """Static: a stop or slowdown outlines the lead car (red / yellow), and the standalone indicator never crosses the onroad border."""
+import collections
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -449,3 +450,45 @@ def test_road_curvature_is_low_passed(monkeypatch):
   assert 0. < step < .01 * .5
   later = theme.road_view_from_model(_sm(xs, [.5 * .01 * x * x for x in xs], [0, 1, 1]), 3.).curvature
   assert later == pytest.approx(.01, rel=.01) or later > step
+
+
+def test_turn_angle_follows_the_curve_and_is_capped():
+  zc = 2.5
+  left = theme.road_turn_angle(theme.road_bend(theme.RoadView(.004, 1., 1.), 60.), _y, zc)
+  right = theme.road_turn_angle(theme.road_bend(theme.RoadView(-.004, 1., 1.), 60.), _y, zc)
+  assert left < 0 < right and left == pytest.approx(-right)  # raylib: clockwise is positive, a left curve turns the car counter-clockwise
+  big = theme.road_turn_angle(theme.road_bend(theme.RoadView(.5, 1., 1.), 600.), _y, zc)
+  assert big == -theme.ROAD_TURN_MAX
+  assert theme.road_turn_angle(theme.road_bend(theme.RoadView(0., 1., 1.), 60.), _y, zc) == 0.
+  assert theme.road_turn_angle(theme.road_bend(None, 60.), _y, zc) == 0.
+
+
+def _sprite_calls(monkeypatch, road):
+  from unittest.mock import MagicMock
+  rl = MagicMock()
+  rl.Vector2 = lambda x, y: (x, y)
+  rl.Rectangle = collections.namedtuple('Rectangle', 'x y width height')
+  rl.Color = lambda *c: c
+  monkeypatch.setattr(theme, 'rl', rl)
+  monkeypatch.setattr(theme, 'lead_sprite', lambda *a: SimpleNamespace(width=100, height=60))
+  monkeypatch.setattr(theme, 'lead_silhouette', lambda *a: None)
+  theme._tire_state.update(phase=0., last=None)
+  theme.lead_badge(Fonts(), CONTENT, True, None, theme.STEADY, now=1., personality='standard', lane_state='lkas', road=road)
+  return [str(c) for c in rl.mock_calls], [c for c in rl.draw_texture_pro.call_args_list]
+
+
+def test_straight_road_draws_the_sprite_exactly_as_without_a_road(monkeypatch):
+  none_calls, _ = _sprite_calls(monkeypatch, None)
+  straight_calls, tex = _sprite_calls(monkeypatch, theme.RoadView(0., 1., 1.))
+  assert none_calls == straight_calls
+  assert all(c.args[4] == 0. for c in tex)
+
+
+def test_curve_turns_the_sprite_about_the_tyre_centre_and_skips_the_tread(monkeypatch):
+  _, flat = _sprite_calls(monkeypatch, None)
+  calls, left = _sprite_calls(monkeypatch, theme.RoadView(.01, 1., 1.))
+  _, right = _sprite_calls(monkeypatch, theme.RoadView(-.01, 1., 1.))
+  assert left[0].args[4] < 0 < right[0].args[4] and abs(left[0].args[4]) <= theme.ROAD_TURN_MAX
+  assert not any('begin_scissor_mode' in c for c in calls)
+  # dest is placed on the pivot, and the origin is that same pivot inside the sprite
+  assert left[0].args[3] == pytest.approx((50., 60 * theme.SPRITE_GROUND))

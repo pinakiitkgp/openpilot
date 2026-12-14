@@ -280,6 +280,8 @@ def _fill(points, color_at):
   points = list(points)
   if sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1])) < 0:
     points.reverse()
+  # A plain colour is one triangle fan from points[0]; that only covers the polygon correctly when it is convex
+  # (a concave outline would overdraw or leave holes). Callers pass convex shapes; there is no runtime check.
   if not callable(color_at) and len(points) >= 3:  # a plain colour, not a gradient: one triangle fan, no clipping into bands
     color = color_at
     first = rl.Vector2(*points[0])

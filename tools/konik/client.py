@@ -1,35 +1,48 @@
 """Konik API helpers: auth token, route file listing and in-memory segment download.
 
-Auth is read at runtime, never stored in the repo: env KONIK_TOKEN / COMMA_TOKEN first, then the
-user's existing ~/.comma/auth-konik.json or ~/.comma/auth.json (and /tmp/.comma/ on a device).
-The token reaches curl on stdin only, so it does not show up in `ps`.
+Auth is read at runtime, never stored in the repo: env KONIK_TOKEN, else the Konik credential file
+(~/.comma/auth-konik.json, the same file openpilot/tools/lib/auth_config.py writes for provider
+'konik'). The comma credential (auth.json, COMMA_TOKEN) is never read, so a comma.ai token cannot
+be sent to Konik. The token reaches curl on stdin only, so it does not show up in `ps`.
+
+auth_config itself is not imported: it pulls in openpilot.common.hardware and starpilot state, which
+a laptop analysis script should not need. token() mirrors its file rules for provider 'konik':
+file auth-konik.json under Paths.config_root() (PC: ~/.comma), JSON object, "provider" == "konik"
+(an untagged file is historical comma data and is rejected), "access_token" a non-empty string.
 """
 import json
 import os
 import subprocess
-import sys
+from urllib.parse import urlparse
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import plain_http  # noqa: E402
+from tools.konik import plain_http
 
 KONIK_API_HOST = "https://api.konik.ai"
+KONIK_AUTH_FILE = "auth-konik.json"
 
 
-def token(host: str = KONIK_API_HOST) -> str | None:
-  for env in ("KONIK_TOKEN", "COMMA_TOKEN"):
-    if os.environ.get(env):
-      return os.environ[env]
-  for d in (os.path.expanduser("~/.comma"), "/tmp/.comma"):
-    for name in ("auth-konik.json", "auth.json"):
-      try:
-        with open(os.path.join(d, name)) as f:
-          auth = json.load(f)
-        t = auth.get("tokens", {}).get(host.rstrip("/").lower()) or auth.get("access_token")
-        if isinstance(t, str) and t.strip():
-          return t
-      except Exception:
-        continue
-  return None
+class KonikAuthError(Exception):
+  pass
+
+
+def config_root() -> str:
+  return os.path.join(os.path.expanduser("~"), ".comma")
+
+
+def token() -> str | None:
+  """Konik JWT from env KONIK_TOKEN or ~/.comma/auth-konik.json (provider 'konik'); None if absent."""
+  env = os.environ.get("KONIK_TOKEN")
+  if env and env.strip():
+    return env.strip()
+  try:
+    with open(os.path.join(config_root(), KONIK_AUTH_FILE)) as f:
+      auth = json.load(f)
+  except (OSError, ValueError):
+    return None
+  if not isinstance(auth, dict) or auth.get("provider") != "konik":
+    return None
+  t = auth.get("access_token")
+  return t if isinstance(t, str) and t.strip() else None
 
 
 def _esc(value: str) -> str:
@@ -37,17 +50,24 @@ def _esc(value: str) -> str:
 
 
 def segment_urls(route: str, dongle: str, tok: str, host: str = KONIK_API_HOST, kind: str = "logs") -> dict[int, str]:
-  """{segment number: signed URL} for 'logs' (rlog), 'qlogs', 'cameras' ... of DONGLE|ROUTE."""
+  """{segment number: signed URL} for 'logs' (rlog), 'qlogs', 'cameras' ... of DONGLE|ROUTE.
+
+  Raises plain_http.HttpError (the message starts with the HTTP status) on a failed request."""
   files = plain_http.get_json(f"{host}/v1/route/{dongle}|{route}/files", headers={"Authorization": "JWT " + tok})
   return {int(u.split("?")[0].split("/")[-2]): u for u in files.get(kind, [])}
 
 
-def download(url: str, tok: str, max_time: int = 600) -> bytes:
-  """Fetch one segment file into memory with curl (token on stdin). Raises RuntimeError on failure."""
-  cfg = "\n".join([f'url = "{_esc(url)}"', f'header = "{_esc("Authorization: JWT " + tok)}"',
-                   "fail", "silent", "show-error", "location"]) + "\n"
+def download(url: str, tok: str, max_time: int = 600, host: str = KONIK_API_HOST) -> bytes:
+  """Fetch one segment file into memory with curl (token on stdin). Raises RuntimeError on failure.
+
+  The listed URLs are pre-signed (the signature is in the query string), so the JWT is only sent when
+  the URL is on the Konik API host itself, never to a storage/CDN host."""
+  lines = [f'url = "{_esc(url)}"']
+  if urlparse(url).hostname == urlparse(host).hostname:
+    lines.append(f'header = "{_esc("Authorization: JWT " + tok)}"')
+  lines += ["fail", "silent", "show-error", "location"]
   res = subprocess.run(["curl", "-K", "-", "--retry", "3", "--max-time", str(max_time)],
-                       input=cfg.encode(), capture_output=True)
+                       input=("\n".join(lines) + "\n").encode(), capture_output=True)
   if res.returncode != 0 or not res.stdout:
     raise RuntimeError(f"download failed (curl exit {res.returncode}): {res.stderr.decode(errors='replace')[:200]}")
   return res.stdout

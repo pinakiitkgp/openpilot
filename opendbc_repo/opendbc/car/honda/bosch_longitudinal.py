@@ -129,6 +129,9 @@ BOSCH_A_COAST_DECEL = [0.214, 0.218, 0.225, 0.233, 0.242, 0.254, 0.268]  # m/s^2
 BOSCH_A_COAST_MIN_V = 8.0  # below it the brake edge and the gas are untouched
 BOSCH_A_COAST_BRAKE_MARGIN = 0.15  # brake on below coast_force - this (never above BOSCH_A_BRAKE_FORCE_ON)
 BOSCH_A_COAST_RELEASE_MARGIN = 0.03  # brake release above coast_force - this (never above BOSCH_BRAKE_FORCE_RELEASE)
+# Coast never holds off the brake past this force, whatever the learned fit or wind convention says
+# (2026-12-14 audit; ATM ports measured -0.68 without it). Static: our worst case is -0.538.
+BOSCH_A_COAST_BRAKE_ON_FLOOR = -0.50
 BOSCH_A_COAST_RESUME_MARGIN = 0.10  # once coasting, gas resumes only when the force exceeds coast_force + this (replay D_M10)
 # Coast dwell. Without it coast ended the first tick the force passed coast_force + RESUME_MARGIN, so planner noise of a few hundredths
 # bounced gas -> coast -> gas. Evidence (2026-12-13 routes 163/165/166/167, open-loop replay of the real BoschLongitudinal with the
@@ -214,8 +217,9 @@ class BoschABrakeEdge:
     brake_on = BOSCH_A_BRAKE_FORCE_ON
     brake_release = BOSCH_BRAKE_FORCE_RELEASE
     if coast_force is not None:
-      brake_on = min(brake_on, coast_force - BOSCH_A_COAST_BRAKE_MARGIN)
-      brake_release = min(brake_release, coast_force - BOSCH_A_COAST_RELEASE_MARGIN)
+      brake_on = max(min(brake_on, coast_force - BOSCH_A_COAST_BRAKE_MARGIN), BOSCH_A_COAST_BRAKE_ON_FLOOR)
+      brake_release = max(min(brake_release, coast_force - BOSCH_A_COAST_RELEASE_MARGIN),
+                          brake_on + BOSCH_A_COAST_BRAKE_MARGIN - BOSCH_A_COAST_RELEASE_MARGIN)
     if not long_active:
       self.reset()
       return False

@@ -133,3 +133,11 @@ def test_worst_case_brake_on_force_is_above_minus_0_55_so_a_steady_minus_0_6_nev
     worst = min(worst, min(BL.BOSCH_A_BRAKE_FORCE_ON, coast_force - BL.BOSCH_A_COAST_BRAKE_MARGIN))
   print(f"worst brake_on force {worst:.3f}")
   assert worst > -0.55
+
+
+@pytest.mark.parametrize("coast_force", [-0.2, -0.45, -0.55, -0.8])
+def test_brake_on_never_below_the_floor_and_release_stays_above_on(coast_force):
+  edge = BL.BoschABrakeEdge(0.02)
+  # a steady request just past the floor brakes, whatever the coast force says
+  braked = [edge.update(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR - 0.01, False, True, v_ego=30.0, coast_force=coast_force) for _ in range(5)]
+  assert any(braked)

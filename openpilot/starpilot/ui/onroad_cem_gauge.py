@@ -6,6 +6,7 @@ reads IPC, settings, or control globals and never caches a missing CEM receipt.
 from dataclasses import dataclass
 from enum import Enum
 import math
+import time
 
 from openpilot.starpilot.ui.raylib import rl
 
@@ -113,6 +114,9 @@ class AetherGaugeData:
   is_numeric: bool = False
 
 
+CUE_HOLD_S = 1.0  # the gauge keeps stepping aside this long after its cue drops, so a one-frame flicker doesn't flip icons
+
+
 def merged_cue(state, data) -> str | None:
   """The lead-car outline this gauge reading maps to: 'stopping' for the stop indicator, 'slowing' for the planner's lead-vehicle
   and generic slowdown reasons (the same e2e_slowdown states the gauge already reads). Curves keep their own gauge."""
@@ -181,6 +185,22 @@ class AetherGauge:
     self.bounds = None  # onroad content rect; the gauge keeps its ink inside it (set by the onroad view)
     self.lead_badge_active = None  # callable(state) -> bool: the car screen's lead badge is drawn with a lead car under it
     self.merged_cue = None  # 'stopping' / 'slowing' when the lead badge outlines the lead car this frame, else None
+    self.clock = time.monotonic  # injectable for tests
+    self._held_cue = None  # (cue, time last seen)
+
+  def _step_aside(self, cue, state):
+    """The cue to report this frame: the live one, or the last one for CUE_HOLD_S after it drops. None means draw normally."""
+    if self.lead_badge_active is None or not self.lead_badge_active(state):
+      self._held_cue = None
+      return None
+    now = self.clock()
+    if cue is not None:
+      self._held_cue = (cue, now)
+      return cue
+    if self._held_cue is not None and now - self._held_cue[1] <= CUE_HOLD_S:
+      return self._held_cue[0]
+    self._held_cue = None
+    return None
 
   def render(self, state: OnroadState) -> None:
     saved = placement(state.customization, 'large', 'cem_gauge')
@@ -189,11 +209,13 @@ class AetherGauge:
       self._road_h_filter.x = ROAD_HEIGHT
       self._chevron_accum = self._lead_chevron_accum = 0.0
       self._lead_stopped = False
+      self._held_cue = None
     self._drive_frame = state.drive_frame
     data = gauge_data(state, lead_stopped=self._lead_stopped) if saved['enabled'] else None
     if data is None:
       self._lead_stopped = False
       self._road_h_filter.x = ROAD_HEIGHT
+      self.merged_cue = self._step_aside(None, state)
       return
     self._lead_stopped = data.indicator_extra == 'stopped'
     self._speed_mps = state.speed_mps or 0.0
@@ -207,8 +229,8 @@ class AetherGauge:
       self.fonts.draw(data.text, FontRole.BOLD, size, cx - text.width / 2, rect.y + 107, data.color)
       return
     # The lead badge (car screen) outlines the lead car for a stop or slowdown, so the standalone indicator steps aside.
-    cue = merged_cue(state, data)
-    if cue is not None and self.lead_badge_active is not None and self.lead_badge_active(state):
+    cue = self._step_aside(merged_cue(state, data), state)
+    if cue is not None:
       self.merged_cue = cue
       return
     cx = self._clamped_cx(cx, data)

@@ -241,11 +241,12 @@ def _spotify(center: rl.Vector2, r: float = 13) -> None:
 
 
 _WAVE_SWELLS = ((1.0, 70, 14, 70), (-.7, 110, 10, 55))
-_wave_columns: dict = {}  # (left, length) -> (sin, cos) of the column angles from left, grown as the bar lengthens
+_wave_columns: dict = {}  # (round(left), length) -> (sin, cos) of the column angles, grown as the bar lengthens
 
 
 def _wave_angles(left, length, count):
   """sin and cos of x / length * 2 pi for the first count columns from left. The columns never move, only the phase does."""
+  left = round(left)  # a float-animated left must not make a new cache entry every frame; the phase error is under half a pixel
   sines, cosines = _wave_columns.setdefault((left, length), ([], []))
   if len(_wave_columns) > 16:
     _wave_columns.clear()

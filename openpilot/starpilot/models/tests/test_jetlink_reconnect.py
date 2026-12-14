@@ -251,12 +251,38 @@ def test_stale_open_client_closed_when_host_detached(bus):
   assert client.dead
 
 
-def test_loan_bounce_closes_dead_socket():
+def test_loan_bounce_closes_dead_socket(bus, monkeypatch):
   from jetlink.comma import lending
 
   conn = Mock()
   conn.sendall.side_effect = BrokenPipeError('owner gone')
   loan = lending.Loan(conn, bytearray(), '/unused', 'test-udc')
+  bus.link.loan = loan
+  first = bus.link.open()
   assert not loan.bounce()
   assert loan.closed
   conn.shutdown.assert_called_once()
+
+  # Next open() must discard the client bound to the closed loan and borrow a fresh loan.
+  fresh_loan = Mock(cable=False, closed=False, mount='/unused', udc='test-udc', bounce=lambda: True)
+  monkeypatch.setattr(lending, 'borrow', lambda name, timeout: fresh_loan)
+  reopened = bus.link.open()
+  assert reopened is not first
+  assert bus.link.loan is fresh_loan
+
+
+def test_offroad_to_onroad_leaves_active_sink_timers_untouched(monkeypatch):
+  from jetlink.comma import port
+
+  state = SimpleNamespace(role='sink', data='ufp')
+  monkeypatch.setattr(port, 'power_role', lambda: state.role)
+  monkeypatch.setattr(port, 'data_role', lambda: state.data)
+  monkeypatch.setattr(gadget, 'host_attached', lambda: False)
+  monkeypatch.setattr(gadget, 'read', lambda path: '')
+  monkeypatch.setattr(port, 'run_script', lambda cmd: True)
+
+  p = port.Port(frozenset())
+  p.update(now=10.0, configured=True, offroad=True)
+  assert p.roles_since == 10.0
+  p.update(now=25.0, configured=True, offroad=False)
+  assert p.roles_since == 10.0

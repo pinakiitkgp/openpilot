@@ -110,11 +110,14 @@ class Link:
   def open(self, deadline: float | None = None):
     """The client, opening one if we have not got one yet, or if the one held
     is dead: a big model retired after a link loss closes its client, and
-    reusing it fails the next attempt with EBADF. A borrowed FunctionFS client
-    whose endpoints are still open while the host is gone is also closed so a
-    fresh transport can request a gadget rebind."""
-    if self.client is not None and (self.client.dead or (
-        getattr(getattr(self.client, 't', None), 'ep_out', -1) >= 0 and not gadget.host_attached())):
+    reusing it fails the next attempt with EBADF. A client whose loan closed
+    (e.g. after a bounce failed when jetlinkd restarted) or whose FunctionFS
+    endpoints are still open while the host is gone is also closed so a fresh
+    transport borrows a live loan and can request a gadget rebind."""
+    if self.client is not None and (
+        self.client.dead
+        or (self.loan is not None and self.loan.closed)
+        or (getattr(getattr(self.client, 't', None), 'ep_out', -1) >= 0 and not gadget.host_attached())):
       self.close()
     if self.client is None:
       from jetlink.comma import lending

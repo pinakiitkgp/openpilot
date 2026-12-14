@@ -340,3 +340,101 @@ def test_engaged_swap_in_does_not_add_no_entry_event():
   helpers_path = Path(__file__).resolve().parents[4] / 'openpilot/selfdrive/selfdrived/helpers.py'
   source = helpers_path.read_text()
   assert 'if swap.no_entry and not in_control:' in source
+
+
+def test_owner_bounce_resets_udc_when_high_speed_or_stalled_sink(monkeypatch):
+  from jetlink.comma import owner as owner_mod, port
+
+  owner = owner_mod.Owner([], settings=Mock(), chestnut_ids=frozenset())
+  owner.built_ios = False
+  events = []
+  monkeypatch.setattr(owner_mod.time, 'sleep', lambda _s: None)
+  monkeypatch.setattr(port, 'run_udc', lambda cmd: events.append(cmd) or True)
+  monkeypatch.setattr(gadget, 'read', lambda _p: 'peripheral')
+
+  transport = Mock(bound_udc='a600000.dwc3', lendable=True)
+  transport.unbind.side_effect = lambda: events.append('unbind')
+  transport.bind.side_effect = lambda udc: events.append(('bind', udc))
+  transport.rebind.side_effect = lambda: events.append('rebind') or True
+  owner.transport = transport
+
+  # Case A: live sink host downgraded to high-speed triggers unbind -> udc stop/start -> bind.
+  monkeypatch.setattr(port, 'power_role', lambda: 'sink')
+  monkeypatch.setattr(gadget, 'udc_state', lambda: 'configured')
+  monkeypatch.setattr(gadget, 'usb_speed', lambda: 'high-speed')
+  assert owner.bounce_gadget() is True
+  assert events == ['unbind', 'stop', 'start', ('bind', 'a600000.dwc3')]
+
+  # Case B: live sink host stuck not attached triggers unbind -> udc stop/start -> bind.
+  events.clear()
+  monkeypatch.setattr(gadget, 'udc_state', lambda: 'not attached')
+  monkeypatch.setattr(gadget, 'usb_speed', lambda: None)
+  assert owner.bounce_gadget() is True
+  assert events == ['unbind', 'stop', 'start', ('bind', 'a600000.dwc3')]
+
+  # Case C: live sink host at super-speed uses plain rebind.
+  events.clear()
+  monkeypatch.setattr(gadget, 'udc_state', lambda: 'configured')
+  monkeypatch.setattr(gadget, 'usb_speed', lambda: 'super-speed')
+  assert owner.bounce_gadget() is True
+  assert events == ['rebind']
+
+  # Case D: no sink host uses plain rebind.
+  events.clear()
+  monkeypatch.setattr(port, 'power_role', lambda: 'none')
+  monkeypatch.setattr(gadget, 'udc_state', lambda: 'not attached')
+  assert owner.bounce_gadget() is True
+  assert events == ['rebind']
+
+
+def test_owner_reopens_gadget_after_port_hold_clears_host_mode(monkeypatch):
+  from jetlink.comma import owner as owner_mod
+
+  owner = owner_mod.Owner([], settings=SimpleNamespace(charge_phone=lambda: False, offroad=lambda: True),
+                          chestnut_ids=frozenset())
+  owner.built_ios = False
+  owner.transport = Mock()
+  owner.lender = SimpleNamespace(lent=False)
+
+  def hold_update(configured=False, charge=False):
+    owner.port.held = True
+
+  monkeypatch.setattr(owner, 'ensure_lender', Mock())
+  monkeypatch.setattr(owner.port, 'update', hold_update)
+  monkeypatch.setattr(owner, 'switch_mode', lambda offroad, ios: True)
+  monkeypatch.setattr(owner, 'close_link', Mock())
+
+  owner.link_step(False)
+  owner.link_step(False)
+  owner.close_link.assert_called_once()
+
+
+def test_joining_lag_on_high_speed_closes_and_bounces_for_superspeed(monkeypatch):
+  from jetlink.openpilot import joining
+
+  small = SimpleNamespace(chestnut=False, lat_delay=0.1, PLANPLUS_CONTROL=1.0,
+                          run=lambda bufs, tfms, inputs, after=None: {'src': 'small'})
+  state = joining.JoiningModelState(
+    small,
+    connect=lambda stop=None: None,
+    build=lambda client, spec: None,
+    progress=Mock(),
+    log=Mock(),
+    in_control=lambda: False,
+  )
+  try:
+    monkeypatch.setattr(gadget, 'link_kind', lambda mode=None: 'usb')
+
+    monkeypatch.setattr(gadget, 'usb_speed', lambda: 'high-speed')
+    retired_hs = Mock(client=Mock(dead=False, leave=Mock(), t=SimpleNamespace(_bounce=Mock())), trips=None)
+    state._close_retired(retired_hs, joining.BEHIND)
+    retired_hs.close.assert_called_once()
+    retired_hs.client.t._bounce.assert_called_once()
+
+    monkeypatch.setattr(gadget, 'usb_speed', lambda: 'super-speed')
+    retired_ss = Mock(client=Mock(dead=False, leave=Mock(), t=SimpleNamespace(_bounce=Mock())), trips=None)
+    state._close_retired(retired_ss, joining.BEHIND)
+    retired_ss.close.assert_not_called()
+    retired_ss.client.t._bounce.assert_not_called()
+  finally:
+    state.close()

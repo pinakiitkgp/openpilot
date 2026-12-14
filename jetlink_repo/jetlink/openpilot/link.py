@@ -105,13 +105,16 @@ class Link:
     self._abandoned = False
     # None on cold start. Reconnect attempts share this budget until another
     # USB handshake succeeds, even across 45 s timeouts and client changes.
-    self.usb_recovery: set[str] | None = None
+    self.usb_recovery: dict[str, float] | None = None
 
   def open(self, deadline: float | None = None):
     """The client, opening one if we have not got one yet, or if the one held
     is dead: a big model retired after a link loss closes its client, and
-    reusing it fails the next attempt with EBADF."""
-    if self.client is not None and self.client.dead:
+    reusing it fails the next attempt with EBADF. A borrowed FunctionFS client
+    whose endpoints are still open while the host is gone is also closed so a
+    fresh transport can request a gadget rebind."""
+    if self.client is not None and (self.client.dead or (
+        getattr(getattr(self.client, 't', None), 'ep_out', -1) >= 0 and not gadget.host_attached())):
       self.close()
     if self.client is None:
       from jetlink.comma import lending
@@ -141,7 +144,7 @@ class Link:
       from jetlink.transport.base import LinkError
       raise LinkError("the owner stopped answering on the loan")
     if self.loan is not None and not self.loan.cable:
-      self.usb_recovery = set()
+      self.usb_recovery = {}
 
   def close(self) -> None:
     """Let the link go. The lease stays: jetlinkd should hold the gadget for
@@ -221,7 +224,10 @@ def connect_patiently(link: Link, should_stop=None):
       if should_stop is not None and should_stop():
         raise InterruptedError("stopping the Jetlink join")
       if link.usb_recovery is not None:
-        link.log.warning("jetlink: USB reconnect still waiting (udc %s, cc %s)", gadget.udc_state(), gadget.cc_orientation())
+        pr = gadget.power_role()
+        role_note = f", pr {pr}" if pr else ""
+        link.log.warning("jetlink: USB reconnect still waiting (udc %s, cc %s%s)",
+                         gadget.udc_state(), gadget.cc_orientation(), role_note)
       # the link stays on `link`, still bound, for the next attempt
       raise TimeoutError(f"no jetson attached within {CONNECT_TIMEOUT:.0f}s")
     if time.monotonic() > deadline:

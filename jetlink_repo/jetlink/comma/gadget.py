@@ -154,6 +154,7 @@ GADGET_STATUS = Path("/dev/shm/jetlink-gadget")
 # root owns and every build rewrites
 LENDER_STATUS = Path("/dev/shm/jetlink-lender")
 CC_ORIENTATION = Path('/sys/class/power_supply/usb/typec_cc_orientation')
+USBPD_POWER_ROLE = Path('/sys/class/usbpd/usbpd0/current_pr')
 # the owner's pid while it has released the gadget on purpose so the Jetson can
 # sleep. Presence comes from this, not the UDC; a marker whose writer is dead is
 # a leftover from a kill
@@ -318,24 +319,36 @@ def port_has_host() -> bool:
   return bool(cc_orientation())
 
 
+def power_role() -> str | None:
+  """'source', 'sink' or 'none' from the USB-C policy engine, or None without one."""
+  return read(USBPD_POWER_ROLE) or None
+
+
 # how long the UDC may sit half enumerated with a host on the cable before the
 # gadget is bounced. A real enumeration is milliseconds; this only fires for a
 # host that answered the bind with a bus reset and then stopped, which is what
 # an unarmed hub does to a box asleep. See FfsTransport.rebind
 STALLED_ENUMERATION = 20.0
 STALLED_STATES = ('default', 'addressed')
+UNENUMERATED_STATES = ('not attached', 'attached', 'powered')
+# Minimum interval between recovery rebinds while a host is present on CC but
+# still un-enumerated: avoids thrashing a booting Jetson while still allowing
+# another re-present after a 45-100 s boot completes.
+HOST_RECOVERY_COOLDOWN = 60.0
 HOST_POLL = 0.5
 
 
 def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mode: str | None = None,
-                  recovery: set[str] | None = None) -> bool:
+                  recovery: dict[str, float] | set[str] | None = None) -> bool:
   """Wait for the Jetson to enumerate us, bouncing a bus that stalled.
 
   Leave a booting host alone unless it stalls in default or addressed.
   After a USB handshake, modeld also passes a recovery budget. A power
-  interruption can leave the controller at "not attached" without ever
-  reaching default. Re-present once while the host is absent and once if
-  it returns but never starts enumeration. Neither proves a connection.
+  interruption can leave the controller at "not attached", "attached" or
+  "powered" without ever reaching default. Re-present once while the host
+  is absent, and on a cooldown (HOST_RECOVERY_COOLDOWN) while a host is
+  present on CC and the comma is not acting as the USB-C source. Neither
+  proves a connection.
 
   On the cable there is nothing to wait for: the connect that made the client
   already reached the phone. The UDC is configured too, but by the phone, and
@@ -360,21 +373,34 @@ def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mo
     if report is not None and not reported:
       reported = True
       report()
-    if recovery is not None and state == 'not attached' and not bounced and bounce is not None:
+    if recovery is not None and state in UNENUMERATED_STATES and not bounced and bounce is not None:
       cc = cc_orientation()
-      if cc != last_cc or detached_since is None:
+      pr = power_role() if cc else None
+      if cc == 0 and isinstance(recovery, dict):
+        # Host went away again: allow a fresh host-present rebind once it returns.
+        recovery.pop('host present', None)
+      if cc != last_cc or pr == 'source' or detached_since is None:
         last_cc, detached_since = cc, now
       phase = 'host present' if cc else 'host absent'
-      if cc in (0, 1, 2) and phase not in recovery and now - detached_since >= STALLED_ENUMERATION:
+      if isinstance(recovery, dict):
+        last_bounce = recovery.get(phase)
+        eligible = last_bounce is None or (phase == 'host present' and now - last_bounce >= HOST_RECOVERY_COOLDOWN)
+      else:
+        eligible = phase not in recovery
+      if cc in (0, 1, 2) and pr != 'source' and eligible and now - detached_since >= STALLED_ENUMERATION:
         # Recheck just before unbinding. A host already enumerating gets the
         # usual path below, and a configured link is never a recovery target.
-        if udc_state() == state and cc_orientation() == cc:
-          recovery.add(phase)
+        if udc_state() == state and cc_orientation() == cc and (not cc or power_role() != 'source'):
           bounced = True
           try:
             ok = bounce()
-            log.warning("jetlink: USB reconnect after %.0f s not attached (cc %d), rebind %s",
-                        now - detached_since, cc, 'requested' if ok else 'refused')
+            if ok:
+              if isinstance(recovery, dict):
+                recovery[phase] = now
+              else:
+                recovery.add(phase)
+            log.warning("jetlink: USB reconnect after %.0f s %s (cc %d), rebind %s",
+                        now - detached_since, state, cc, 'requested' if ok else 'refused')
           except Exception:
             log.exception("jetlink: USB reconnect rebind failed")
     else:

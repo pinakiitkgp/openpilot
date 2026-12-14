@@ -130,10 +130,17 @@ class Loan:
       try:
         _send(self.conn, {'op': 'bounce'})
         reply = _recv_line(self.conn, self._buf, time.monotonic() + BOUNCE_TIMEOUT)
-      except OSError:
+      except (OSError, ValueError):
         gadget.log.exception("jetlink: could not ask for a gadget bounce")
+        self._closed = True
+        _shut(self.conn)
         return False
-      return bool(reply and reply.get('ok'))
+      if not isinstance(reply, dict):
+        gadget.log.warning("jetlink: the owner did not answer a gadget bounce, letting the loan go")
+        self._closed = True
+        _shut(self.conn)
+        return False
+      return bool(reply.get('ok'))
 
   def note_server(self, hello: dict) -> bool:
     """Tell the owner what the server said in its hello, which the owner

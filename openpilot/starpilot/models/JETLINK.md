@@ -77,12 +77,14 @@ Jetlink reconnects by itself and switches back at the next full disengagement. S
 Jetlink to **Off** while parked to stop using the remote connection.
 
 After a working USB connection drops, the comma keeps trying to reconnect
-while Small runs. If the USB controller stays at `not attached` for 20 seconds,
+while Small runs. While driving, a USB-C device hold stays active until a host
+returns or the car parks so an unpowered or rebooting USB-C host is not forced
+back into device mode. If the USB controller stays un-enumerated for 20 seconds,
 the comma can present its USB device again once while the host is absent and
-once if the host returns but fails to start connecting. A new handshake resets
-these limits. Check the route log for `USB reconnect` if Small stays active.
-A persistent `cc 0` means the port sees no host. Check host power and the
-cable while parked. A USB reset cannot restore power to the Jetson.
+periodically (every 60 seconds) once a host is present as USB-C sink. A new
+handshake resets these limits. Check the route log for `USB reconnect` if Small
+stays active. A persistent `cc 0` means the port sees no host. Check host power
+and the cable while parked. A USB reset cannot restore power to the Jetson.
 
 In **Active Big**, **Jetlink app's choice** hands model selection to the host.
 An already prepared host engine can reconnect without the online model index

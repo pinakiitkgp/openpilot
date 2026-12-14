@@ -10,13 +10,16 @@ from jetlink.openpilot import link
 
 @pytest.fixture
 def bus(monkeypatch):
-  usb = SimpleNamespace(now=0., cc=0, state='not attached', mode='usb', bounces=[], recover=False)
+  usb = SimpleNamespace(now=0., cc=0, pr=None, state='not attached', mode='usb', bounces=[], recover=False,
+                        bounce_ok=True)
 
   def sleep(seconds):
     usb.now += seconds
 
   def bounce():
     usb.bounces.append((usb.now, usb.cc))
+    if not usb.bounce_ok:
+      return False
     if usb.recover and usb.cc:
       usb.state = 'configured'
     return True
@@ -26,6 +29,7 @@ def bus(monkeypatch):
   monkeypatch.setattr(link, 'time', clock)
   monkeypatch.setattr(gadget, 'link_kind', lambda mode=None: usb.mode)
   monkeypatch.setattr(gadget, 'cc_orientation', lambda: usb.cc)
+  monkeypatch.setattr(gadget, 'power_role', lambda: usb.pr)
   monkeypatch.setattr(gadget, 'udc_state', lambda: usb.state)
   loan = Mock(cable=False, closed=False, mount='/unused', udc='test-udc', bounce=bounce)
   usb.link = link.Link(Mock())
@@ -131,3 +135,128 @@ def test_failed_owner_rebind_reopens_on_the_owner_thread(monkeypatch):
   owner.hold(False)
   failed.close.assert_called_once()
   owner.open_link.assert_called_once()
+
+
+def test_onroad_port_hold_persists_across_power_loss_and_reboot(monkeypatch):
+  from jetlink.comma import port
+
+  state = SimpleNamespace(role='none', data=None, attached=False, commands=[])
+  monkeypatch.setattr(port, 'power_role', lambda: state.role)
+  monkeypatch.setattr(port, 'data_role', lambda: state.data)
+  monkeypatch.setattr(port, 'chestnut_attached', lambda ids: False)
+  monkeypatch.setattr(gadget, 'host_attached', lambda: state.attached)
+  monkeypatch.setattr(gadget, 'read', lambda path: '')
+  monkeypatch.setattr(port, 'run_script', lambda cmd: state.commands.append(cmd) or True)
+
+  p = port.Port(frozenset())
+  p.update(now=0.0, configured=True, offroad=False)
+  assert state.commands == ['off']
+
+  # Host loses power on USB-C and its dead-battery Rd puts the comma into source/dfp.
+  state.role, state.data = 'source', 'dfp'
+  p.update(now=1.0, configured=False, offroad=False)
+  p.update(now=1.0 + port.SWAP_AFTER, configured=False, offroad=False)
+  assert p.held
+  assert state.commands == ['off', 'hold']
+
+  # Comma drops source and waits 90 s while the Jetson is off or rebooting: hold stays active onroad.
+  state.role, state.data = 'none', None
+  p.update(now=5.0, configured=False, offroad=False)
+  p.update(now=95.0, configured=False, offroad=False)
+  assert p.held
+  assert state.commands == ['off', 'hold']
+
+  # Power returns and the Jetson attaches as USB-C host (comma is sink/ufp).
+  state.role, state.data = 'sink', 'ufp'
+  p.update(now=96.0, configured=False, offroad=False)
+  assert p.held and not p.settled
+
+  # After parking with an empty port, the hold releases after RELEASE_AFTER so a Chestnut can enumerate.
+  state.role, state.data = 'none', None
+  p.update(now=100.0, configured=False, offroad=True)
+  assert p.held
+  p.update(now=100.0 + port.RELEASE_AFTER, configured=False, offroad=True)
+  assert not p.held
+  assert state.commands == ['off', 'hold', 'off']
+
+
+def test_offroad_settled_host_rejudges_onroad_transition(monkeypatch):
+  from jetlink.comma import port
+
+  state = SimpleNamespace(role='source', data='dfp', commands=[])
+  monkeypatch.setattr(port, 'power_role', lambda: state.role)
+  monkeypatch.setattr(port, 'data_role', lambda: state.data)
+  monkeypatch.setattr(port, 'chestnut_attached', lambda ids: False)
+  monkeypatch.setattr(gadget, 'host_attached', lambda: False)
+  monkeypatch.setattr(gadget, 'read', lambda path: '')
+  monkeypatch.setattr(port, 'run_script', lambda cmd: state.commands.append(cmd) or True)
+
+  p = port.Port(frozenset())
+  p.update(now=0.0, configured=False, offroad=True)
+  p.update(now=port.SWAP_AFTER, configured=False, offroad=True)
+  assert p.held
+  state.role, state.data = 'none', None
+  p.update(now=4.0, configured=False, offroad=True)
+  p.update(now=4.0 + port.RELEASE_AFTER, configured=False, offroad=True)
+  assert not p.held and p.settled
+
+  # Reattaches as source/dfp offroad; once the drive starts, onroad re-judges and holds sink.
+  state.role, state.data = 'source', 'dfp'
+  p.update(now=10.0, configured=False, offroad=True)
+  assert not p.held
+  p.update(now=20.0, configured=False, offroad=False)
+  p.update(now=20.0 + port.SWAP_AFTER, configured=False, offroad=False)
+  assert p.held
+  assert state.commands == ['off', 'hold', 'off', 'hold']
+
+
+def test_host_present_rebind_skips_source_role_and_retries_after_cooldown(bus):
+  drop(bus)
+  # While the comma itself is acting as USB-C source, cc==1 is not a host to rebind for.
+  bus.cc, bus.pr, bus.state = 1, 'source', 'not attached'
+  with pytest.raises(TimeoutError):
+    link.connect_patiently(bus.link)
+  assert not bus.bounces
+
+  # Once the port is sink and the host is booting (powered/not attached), allow another rebind after cooldown.
+  bus.pr, bus.state = 'sink', 'powered'
+  with pytest.raises(TimeoutError):
+    link.connect_patiently(bus.link)
+  assert len(bus.bounces) == 1
+
+  # Simulate next attempt after cooldown (e.g., after a 60-100 s Jetson boot).
+  bus.now += gadget.HOST_RECOVERY_COOLDOWN
+  bus.recover = True
+  link.connect_patiently(bus.link)
+  assert len(bus.bounces) == 2 and bus.state == 'configured'
+
+
+def test_refused_bounce_does_not_spend_recovery_budget(bus):
+  drop(bus)
+  bus.cc, bus.bounce_ok = 1, False
+  with pytest.raises(TimeoutError):
+    link.connect_patiently(bus.link)
+  assert len(bus.bounces) == 1
+  bus.bounce_ok, bus.recover = True, True
+  link.connect_patiently(bus.link)
+  assert len(bus.bounces) == 2 and bus.state == 'configured'
+
+
+def test_stale_open_client_closed_when_host_detached(bus):
+  client = drop(bus)
+  client.dead = False
+  client.t.ep_out = 7
+  reopened = bus.link.open()
+  assert reopened is not client
+  assert client.dead
+
+
+def test_loan_bounce_closes_dead_socket():
+  from jetlink.comma import lending
+
+  conn = Mock()
+  conn.sendall.side_effect = BrokenPipeError('owner gone')
+  loan = lending.Loan(conn, bytearray(), '/unused', 'test-udc')
+  assert not loan.bounce()
+  assert loan.closed
+  conn.shutdown.assert_called_once()

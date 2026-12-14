@@ -47,7 +47,7 @@ SCROLL_GAP = 60
 SCROLL_PAUSE = 2.0  # s held at the start of each pass
 LINE_BOX = (4, 44)  # the scrolling line's clip: from 4 px above the text, this tall
 LINE_TEXTURE_MAX = 4096  # px; a name wider than this keeps scrolling inside a scissor clip
-WAVE_STEP = 6  # px per wave column: about 2 px on the car's 800 px screen
+WAVE_STEP = 12  # px per wave column: about 4 px on the car's 800 px screen (was 6; half the draws per frame)
 TRACK_FONTS = {FontRole.SEMI_BOLD: 'Inter-SemiBold.ttf', FontRole.NORMAL: 'Inter-Regular.ttf'}
 TRACK_FONT_PX = 48  # drawn at 27-37 px; same Inter metrics as the bitmap atlases to within 0.3 px
 # Always cut ASCII as well: raylib 5.5 segfaulted packing a four-glyph atlas ("EVxg" at 64 px) on the dev VM.
@@ -145,7 +145,7 @@ def _bezier_points(p0, p1, p2, p3, steps):
                for t in (i / steps for i in range(steps + 1)))
 
 
-def _bezier(p0, p1, p2, p3, steps=10):
+def _bezier(p0, p1, p2, p3, steps=6):
   return _bezier_points((p0.x, p0.y), (p1.x, p1.y), (p2.x, p2.y), (p3.x, p3.y), steps)
 
 
@@ -157,18 +157,25 @@ def _stroke(points, thick, color) -> None:
     rl.draw_circle_v(point, thick / 2, color)
 
 
-SPARKLE_STEPS = 48
+SPARKLE_STEPS = 24  # was 48; at 15 px radius the sides are still smooth
 
 
-def _sparkle(center: rl.Vector2, r: float, color) -> None:
-  """Spotify's four-point Smart Shuffle star: points on the axes, sides curving in (a superellipse with p < 1)."""
+@functools.lru_cache(maxsize=4)
+def _sparkle_offsets(r: float):
+  """The star's outline as (dx, dy) offsets from its centre; fixed per radius, so computed once."""
   p = .75
-  points = []
+  offsets = []
   for i in range(SPARKLE_STEPS):
     angle = 2 * math.pi * i / SPARKLE_STEPS
     c, s = math.cos(angle), math.sin(angle)
     reach = r / (abs(c) ** p + abs(s) ** p) ** (1 / p)
-    points.append(rl.Vector2(center.x + reach * c, center.y - reach * s))
+    offsets.append((reach * c, -reach * s))
+  return tuple(offsets)
+
+
+def _sparkle(center: rl.Vector2, r: float, color) -> None:
+  """Spotify's four-point Smart Shuffle star: points on the axes, sides curving in (a superellipse with p < 1)."""
+  points = [rl.Vector2(center.x + dx, center.y + dy) for dx, dy in _sparkle_offsets(r)]
   for i in range(SPARKLE_STEPS):
     rl.draw_triangle(center, points[i], points[(i + 1) % SPARKLE_STEPS], color)
 
@@ -411,6 +418,7 @@ def nfc(text):
 class NowPlayingWidget:
   def __init__(self, fonts, clock=time.time, ticks=time.monotonic):  # noqa: TID251 epoch-ms track anchors
     self.fonts = fonts
+    self._clock_width = ('', 0.0)  # (total-time text, its width): measured once per song
     self._metrics = None  # ((title, artist, font scale), (title_width, artist_width)): measured once per song
     self.text = TrackText(fonts)
     self.clock = clock
@@ -647,7 +655,9 @@ class NowPlayingWidget:
     rl.draw_circle_v(rl.Vector2(thumb, y), 12, accent)
     total = clock_text(duration)
     self.fonts.draw(clock_text(elapsed), FontRole.NORMAL, 18, left, rect.y + TIMES_Y, MUTED)
-    self.fonts.draw(total, FontRole.NORMAL, 18, right - self.fonts.measure(total, FontRole.NORMAL, 18).width, rect.y + TIMES_Y, MUTED)
+    if self._clock_width[0] != total:
+      self._clock_width = (total, self.fonts.measure(total, FontRole.NORMAL, 18).width)
+    self.fonts.draw(total, FontRole.NORMAL, 18, right - self._clock_width[1], rect.y + TIMES_Y, MUTED)
 
   def render(self, state):
     placed = state.customization['layouts']['large'].get(NOW_PLAYING_WIDGET)

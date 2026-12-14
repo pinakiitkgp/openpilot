@@ -86,13 +86,13 @@ class TestHondaStockAol(unittest.TestCase):
     self.assertFalse(set(values) - set(expected), (name, set(values) - set(expected)))
     return self.packer.make_can_msg_safety(name, self.pt if bus is None else bus, values)
 
-  def stream(self, *, main=True, lkas=0, eps=0, gear=None, cruise=0, brake=0, gas=0, omit=None, request=True):
+  def stream(self, *, main=True, lkas=0, eps=0, gear=None, cruise=0, brake=0, gas=0, omit=None, request=True, speed=30):
     scm = {"CRUISE_BUTTONS": 0, "CRUISE_SETTING": lkas}
     if self.alt:
       scm["MAIN_ON"] = int(main)
     frames = [
       ("SCM_BUTTONS", self.packet("SCM_BUTTONS", scm)),
-      ("ENGINE_DATA", self.packet("ENGINE_DATA", {"XMISSION_SPEED": 30})),
+      ("ENGINE_DATA", self.packet("ENGINE_DATA", {"XMISSION_SPEED": speed})),
       ("POWERTRAIN_DATA", self.packet("POWERTRAIN_DATA", {"ACC_STATUS": cruise, "PEDAL_GAS": gas, "BRAKE_PRESSED": brake})),
       ("STEER_STATUS", self.packet("STEER_STATUS", {"STEER_STATUS": eps, "STEER_TORQUE_SENSOR": 0})),
       (self.gear_name, self.packet(self.gear_name, {"GEAR_SHIFTER": self.drive_value if gear is None else gear})),
@@ -219,6 +219,57 @@ class TestHondaStockAol(unittest.TestCase):
         self.assertEqual(self.safety.aol_get_permission_mask(), 1 if self.scoped else 0)
         self.press_button(1)
         self.assertEqual(self.safety.aol_get_request_mask(), 0)
+        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+
+  def test_standstill_brake_held_engagement_grants_token_and_survives_later_brake(self):
+    # Issue 274: SET at standstill with the brake held is not a brake disengage (generic rule only
+    # disengages on a held brake while moving), so the physical grant must be issued.
+    for case in CASES:
+      with self.subTest(case=case[0]):
+        self.configure(case)
+        self.stream(speed=0, brake=1)
+        self.normal_engage(brake=1)
+        self.assertTrue(self.safety.get_controls_allowed())
+        self.safety.aol_set_host_request(3)
+        self.assertEqual(self.safety.aol_get_permission_mask(), 3 if self.scoped else 0)
+        self.stream(speed=0, cruise=1)  # brake released while still stopped
+        self.stream(cruise=1)  # driving away
+        self.assertTrue(self.safety.get_controls_allowed())
+        self.press_brake()
+        self.assertFalse(self.safety.get_controls_allowed())
+        self.assertEqual(self.safety.aol_get_permission_mask(), 1 if self.scoped else 0)
+
+  def test_moving_brake_held_engagement_gets_no_token(self):
+    for case in CASES:
+      with self.subTest(case=case[0]):
+        self.configure(case)
+        self.stream(brake=1)
+        self.normal_engage(brake=1)
+        self.safety.set_aol_test_heartbeat(True)
+        self.stream(cruise=1)
+        self.press_brake()
+        self.safety.aol_set_host_request(3)
+        self.assertFalse(self.safety.get_controls_allowed())
+        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+
+  def test_standstill_brake_held_pending_grant_still_expires(self):
+    for case in CASES:
+      with self.subTest(case=case[0]):
+        self.configure(case)
+        self.safety.set_aol_test_heartbeat(False)
+        self.stream(speed=0, brake=1, request=False)
+        self.normal_engage(brake=1)
+        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+        self.safety.aol_set_host_request(0)
+        self.safety.set_timer(1_300_001)  # no host request within the pending timeout
+        self.stream(cruise=1, request=False)
+        self.safety.aol_set_host_request(0)
+        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+        self.safety.set_aol_test_heartbeat(True)
+        self.stream(cruise=1)
+        self.press_brake()
+        self.safety.aol_set_host_request(3)
+        self.assertFalse(self.safety.get_controls_allowed())
         self.assertEqual(self.safety.aol_get_permission_mask(), 0)
 
   def test_blocked_normal_edge_is_not_replayed_after_sources_recover(self):

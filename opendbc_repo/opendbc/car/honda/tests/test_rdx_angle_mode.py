@@ -19,7 +19,6 @@ from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps import carry_18f, protocol as meps_protocol
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
-from opendbc.car.honda.modified_eps import OVERRIDE_LOCKOUT_RELEASE_S, RELEASE_HOLD_S
 from opendbc.car.honda.tests.test_eps_cal_status import honda_checksum, v4
 from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
@@ -415,19 +414,24 @@ def run_status(car, seq):
   return out
 
 
-# the RDX 12-07 drive: a hard press, EPS status 2 for 5 frames then 4 (its hard-press latch). Upstream ignores 4, so the
-# fault cleared, openpilot re-armed the angle loop inside the press and the EPS shut its power stage down
+# the RDX 12-07 drive: a hard press, EPS status 2 for 5 frames then 4 (its hard-press latch)
 PRESS_1207 = [(50, 0, False), (5, 2, True), (5, 4, True), (20, 0, True), (60, 0, False)]
 
 
-def test_hard_press_latch_holds_the_fault_until_release():
+def test_no_hold_after_the_hard_press_latch():
+  # Biscuit-Labs #274 case 2: no extra hold after NO_TORQUE_ALERT_2. The fault follows the stock status mapping, so it
+  # clears on the first NORMAL frame even with the wheel still held (a hold sends no request and loses the SET's AOL token)
   car = CarryCar(rdx(), v=4.0)
   f = run_status(car, PRESS_1207)
-  assert not any(f[5:50])                  # (the first frames: the carry angle is not latched yet)
-  assert all(f[50:80])                      # status 2, status 4, and status 0 with the wheel still held
-  hold = OVERRIDE_LOCKOUT_RELEASE_S + RELEASE_HOLD_S
-  n = int(round(hold / 0.01))
-  assert all(f[80:80 + n - 2]) and not any(f[80 + n + 2:])   # released: the press detector's hold, then 0.3 s
+  assert not any(f[5:50])                   # (the first frames: the carry angle is not latched yet)
+  assert all(f[50:55])                      # status 2 (NO_TORQUE_ALERT_1) is still a fault
+  assert not any(f[55:])                    # status 4 (ALERT_2) is not, and the first NORMAL frame stays clear
+
+
+def test_first_normal_frame_clears_the_fault_with_the_wheel_released():
+  car = CarryCar(rdx(), v=4.0)
+  f = run_status(car, [(50, 0, False), (5, 4, True), (1, 0, False), (20, 0, False)])
+  assert not any(f[50:])
 
 
 def test_status_2_alone_does_not_hold():

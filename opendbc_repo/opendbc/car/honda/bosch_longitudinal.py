@@ -241,6 +241,11 @@ class BoschABrakeEdge:
 # 400 per second so an ECON change never steps the gas. Not driven yet.
 BOSCH_GAS_CAP_ECON_OFF = {CAR.HONDA_CIVIC_BOSCH: 1600.0}
 BOSCH_GAS_CAP_RAMP_S = 1.0
+# Speed gate (owner approved 2026-12-13): the 1600 cap needs vEgo > ON and drops back at vEgo < OFF (hysteresis band 3.5-4.5 m/s,
+# about 8-10 mph), so stop-and-go and launches stay at 1200. Evidence, replay only (open loop, route 167 12-13 evening): 129 ticks
+# above 1200, all at vEgo < 1.64 m/s, 89 of them with a lead under 15 m. Not driven.
+BOSCH_GAS_CAP_MIN_V_ON = 4.5
+BOSCH_GAS_CAP_MIN_V_OFF = 3.5
 
 
 CIVIC_FLAT_COAST_WIND_V = 8.0  # m/s; Civic wind term is zero from here up
@@ -313,6 +318,7 @@ class BoschLongitudinal:
     calib = GAS_LEARNER_CALIB.get(cp.carFingerprint)
     self.civic_learner = CivicGasLearner(calib=calib) if calib is not None else None
     self.gas_cap_hi = BOSCH_GAS_CAP_ECON_OFF.get(cp.carFingerprint, float(params.BOSCH_GAS_LOOKUP_V[-1]))
+    self.gas_cap_fast = False  # speed-gate hysteresis state
     self.gas_cap = float(params.BOSCH_GAS_LOOKUP_V[-1])  # starts at the table top (1200); only a fresh ECON-off reading raises it
     self.learner_version = LEARN_VERSION if self.civic_learner is not None else None
     self.learner_start_gas = calib.start_gasfactor if calib is not None else 1.0
@@ -612,7 +618,12 @@ class BoschLongitudinal:
     base = float(v[-1])
     gas = float(np.interp(lookup, bp, v))
     econ_off_known = bool(getattr(CS, "econ_fresh", False)) and not bool(getattr(CS, "econ_on", False))
-    target = self.gas_cap_hi if econ_off_known else base
+    v_ego = float(CS.out.vEgo)
+    if v_ego > BOSCH_GAS_CAP_MIN_V_ON:
+      self.gas_cap_fast = True
+    elif v_ego < BOSCH_GAS_CAP_MIN_V_OFF:
+      self.gas_cap_fast = False
+    target = self.gas_cap_hi if (econ_off_known and self.gas_cap_fast) else base
     step = (self.gas_cap_hi - base) * 2 * DT_CTRL / BOSCH_GAS_CAP_RAMP_S  # update() runs every other control frame
     self.gas_cap = min(self.gas_cap + step, target) if target > self.gas_cap else max(self.gas_cap - step, target)
     if lookup > bp[-1] and self.gas_cap > base:

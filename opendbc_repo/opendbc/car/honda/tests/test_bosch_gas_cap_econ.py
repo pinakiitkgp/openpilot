@@ -20,8 +20,8 @@ def _owner(car=CAR.HONDA_CIVIC_BOSCH):
   return BoschLongitudinal(cp, CarControllerParams(cp))
 
 
-def _cs(**extra):
-  return SimpleNamespace(out=SimpleNamespace(vEgo=20.0, aEgo=0.7, gasPressed=False, brakePressed=False), **extra)
+def _cs(v=20.0, **extra):
+  return SimpleNamespace(out=SimpleNamespace(vEgo=v, aEgo=0.7, gasPressed=False, brakePressed=False), **extra)
 
 
 FRESH_OFF = dict(econ_on=False, econ_fresh=True)
@@ -95,3 +95,46 @@ def test_update_end_to_end_peaks_at_cap_and_learner_still_runs():
       peak = max(peak, gas)
     assert peak == pytest.approx(cap, abs=1.0), extra
     assert c.civic_learner.gasfactor <= f0 + 1e-9  # the table is saturated at accel 3.0: the factor may not rise (freeze at BOSCH_ACCEL_MAX)
+
+
+def _gas(c, v, extra=FRESH_OFF, ticks=2 * TICKS_PER_S):
+  cs = _cs(v, **extra)
+  for _ in range(ticks):
+    g = c._civic_gas(3.0, cs)
+  return g
+
+
+def test_standstill_and_launch_stay_at_1200_with_econ_off():
+  c = _owner()
+  for v in (0.0, 1.64, 3.0, 4.5):  # 4.5 is not "above" 4.5
+    assert _gas(c, v) == pytest.approx(1200), v
+
+
+def test_above_4_5_ramps_to_1600_in_one_second():
+  c = _owner()
+  seen = [c._civic_gas(3.0, _cs(4.6, **FRESH_OFF)) for _ in range(TICKS_PER_S + 5)]
+  assert seen[0] == pytest.approx(1208) and seen[-1] == pytest.approx(1600)
+  assert max(b - a for a, b in zip(seen, seen[1:])) <= 8.0 + 1e-9
+
+
+def test_hysteresis_band_holds_state():
+  c = _owner()
+  assert _gas(c, 3.0) == pytest.approx(1200)   # slow, entering the band from below: stays 1200
+  assert _gas(c, 4.0) == pytest.approx(1200)
+  assert _gas(c, 5.0) == pytest.approx(1600)
+  assert _gas(c, 4.0) == pytest.approx(1600)   # inside the band, coming from fast: stays 1600
+  assert _gas(c, 3.5) == pytest.approx(1600)   # 3.5 is not "below" 3.5
+
+
+def test_dropping_below_3_5_ramps_back_to_1200():
+  c = _owner()
+  _gas(c, 8.0)
+  cs = _cs(3.4, **FRESH_OFF)
+  down = [c._civic_gas(3.0, cs) for _ in range(TICKS_PER_S + 5)]
+  assert down[-1] == pytest.approx(1200) and max(a - b for a, b in zip(down, down[1:])) <= 8.0 + 1e-9
+
+
+def test_econ_on_or_stale_stay_1200_at_any_speed():
+  for extra in (FRESH_ON, STALE, {}):
+    for v in (0.0, 10.0, 30.0):
+      assert _gas(_owner(), v, extra) == pytest.approx(1200), (extra, v)

@@ -105,11 +105,14 @@ static bool honda_stock_aol_sources_current(void) {
   return current;
 }
 
+// A pending grant must outlive the host OverrideLockoutHold (0.3 s after a hard press) plus margin.
+#define HONDA_STOCK_AOL_PENDING_TIMEOUT_US 1000000U
+
 static uint8_t honda_stock_aol_request_mask(void) {
   uint8_t request = 0U;
   const uint32_t now = microsecond_timer_get();
   const uint32_t grant_age = safety_get_ts_elapsed(now, honda_stock_aol_grant_ts);
-  const bool pending_expired = honda_stock_aol_flag(HONDA_STOCK_PENDING) && (grant_age > AOL_HOST_REQUEST_TIMEOUT_US);
+  const bool pending_expired = honda_stock_aol_flag(HONDA_STOCK_PENDING) && (grant_age > HONDA_STOCK_AOL_PENDING_TIMEOUT_US);
   const bool expired = honda_stock_aol_flag(HONDA_STOCK_REQUEST_SEEN) &&
     (safety_get_ts_elapsed(now, aol_host_request_ts) > AOL_HOST_REQUEST_TIMEOUT_US);
   if (relay_malfunction || expired || pending_expired || safety_rx_checks_invalid ||

@@ -18,20 +18,21 @@ each clamped to [T_FIT_MIN, T_FIT_MAX] on their own; clamping one never moves th
 constraint. state() / load() and the stored params keep (c0, c2, samples): c2 = (TH - TL) / (V_HI^2 - V_LO^2) (may be
 negative), c0 = TL - c2 V_LO^2.
 
-Coverage (review by Edward 2026-12-10, finding 2): outside the speed range the drive has actually sampled the fit
-extrapolates badly (town-only driving put T(30) 0.12 too high). In memory only (not persisted, cleared by reset() and at
-construction, not restored by load()), accepted samples are counted in 2 m/s bins from MIN_V to 40 m/s. A bin is covered at
-COVER_SAMPLES (30, 3 s of coasting) accepted samples this drive. coast_decel(v) returns None while no bin is covered (the
-caller uses the table), otherwise the model at v clamped to [lower edge of the lowest covered bin, upper edge of the highest
-covered bin], so outside that range the edge value is held. Gaps between covered bins count as inside. model_decel(v) is the
-raw model with no coverage rule; the outlier gate in update() uses it.
+Use range (owner decision 2026-12-13, option 1; replaces the per-bin coverage rule of review 2026-12-10 finding 2): coast_decel(v)
+is None unless the learner is trusted (TRUST_SAMPLES accepted samples, persisted) AND the fit was plausible over the whole span
+MIN_V..COAST_MAX_V (8..32 m/s, see fit_plausible) when it was LOADED. That decision is frozen once per drive (load() and
+BoschLongitudinal.set_coast(True) call freeze_plausible()); the live fit keeps learning and persisting but cannot flip coast on or off
+mid-drive. A learner untrusted or implausible at load stays off until the next drive's load(). When it holds the fit is used at every speed in the span and its value at
+the nearest edge above and below it; no speed bin has to be covered this drive. Why: engaged driving yields almost no samples while
+coast is off, so a per-drive coverage requirement could never be met (replay: 0 % coast on routes 163/165/166/167). The fit must be
+the car's own; nothing is seeded from a table. model_decel(v) is the raw model with no gate; the outlier gate in update() uses it.
 
 Estimator: recursive least squares with exponential forgetting; the forgetting is per accepted
 sample (10 Hz), so a 180 s horizon is 1800 accepted samples of coasting time, not of driving time.
 
-Safety: coast is OFF (coast_decel None, no coast force) until TRUST_SAMPLES accepted samples and a covered bin (owner decision
+Safety: coast is OFF (coast_decel None, no coast force) until TRUST_SAMPLES accepted samples and a plausible fit (owner decision
 2026-12-13; the fixed table is no longer a fallback); the total decel handed to the brake edge is clamped to
-[DECEL_MIN, DECEL_MAX] at every speed whether it came from the table or the model (clamp_decel). The brake-on threshold is
+[DECEL_MIN, DECEL_MAX] (table) or [DECEL_MIN, decel_max(v)] (learned fit) (clamp_decel). The brake-on threshold is
 min(stock ON, coast_force - margin) in BoschABrakeEdge, so it can never rise above stock; the clamp bounds how far it falls.
 """
 import math
@@ -46,7 +47,8 @@ _DV2 = V_HI ** 2 - V_LO ** 2
 T_FIT_MIN = 0.0  # m/s^2, each anchor decel TL, TH is clamped to this range on its own
 T_FIT_MAX = 0.70
 DECEL_MIN = 0.10
-DECEL_MAX = 0.35
+DECEL_MAX = 0.35  # at MIN_V and for the fixed table; the learned fit may reach DECEL_MAX_HI at COAST_MAX_V (decel_max)
+DECEL_MAX_HI = 0.55
 # Per-car starting priors (c0, c2) of T(v) = c0 + c2 v^2, replay evidence only, 2026-12-13. They are where an untrusted learner
 # starts; they never count as samples (samples start at 0), and coast stays off until the car's own learner is trusted.
 #   HONDA_CIVIC_BOSCH:       one comma's learned estimate (1269 learned samples).
@@ -60,6 +62,18 @@ COAST_PRIORS = {
   CAR.HONDA_ODYSSEY_5G_MMR: (0.293, 1.52e-4),
 }
 TRUST_SAMPLES = 200
+# Plausibility of the fit before coast may use it (evaluated once per drive at load()/set_coast(), not per tick). Evidence (replay/static, 2026-12-13, route-start learner state of routes
+# 163/165/166/167): the fits were noisy, route 166 ended at c2 = -1.93e-4 (T falls 0.15 m/s^2 from 10 to 30 m/s, non-physical for
+# drag) and route 167 pinned T(20) at the 0.35 clamp. Over the span MIN_V..COAST_MAX_V the fit must satisfy
+# PLAUSIBLE_T_MIN <= T <= decel_max(v) at both edges (T is linear in v^2, so the edges bound it) and c2 >= PLAUSIBLE_C2_MIN
+# (-5e-5 = 0.04 m/s^2 lower from 10 to 30 m/s: noise level, anything steeper is refused). Thresholds are a judgement, not fitted.
+# Upper bound is speed dependent (owner decision 2026-12-14): decel_max(v) rises linearly from DECEL_MAX 0.35 at MIN_V 8 m/s to
+# DECEL_MAX_HI 0.55 at COAST_MAX_V 32 m/s, held above. Physics check (static): c0 ~0.2 plus aero 0.5*1.2*CdA 0.63*v^2/1420 kg
+# = 0.2 + 0.00027*v^2, about 0.22 at 8 m/s and 0.47 at 32 m/s, and the learned T(32) of routes 163/165/167 were 0.39/0.33/0.48, so a flat 0.35 cap
+# refused real drag. The same bound clamps the coast decel handed to the brake edge (_coast_decel), so band and plausibility agree.
+PLAUSIBLE_T_MIN = DECEL_MIN  # same floor as the brake-edge clamp, so a plausible fit is never clamped up
+PLAUSIBLE_C2_MIN = -5e-5
+COAST_MAX_V = 32.0  # m/s, top of the span coast uses the fit on (= top of the old table, anchor V_HI = 30); faster holds the 32 m/s value
 SAMPLES_CAP = 1_000_000
 
 SAMPLE_PERIOD = 0.1  # s, 10 Hz
@@ -68,10 +82,6 @@ SETTLE_S = 1.5  # zero-pedal time before a stretch yields samples. Was 0.8 (resp
 # 0.8-1.05 s -0.120, 1.30-1.55 s -0.063, 1.55-1.80 s -0.022 (90% CI includes 0), 1.8-3 s within 0.01. Log analysis only;
 # engaged coast >= 1.5 s is nearly absent (2 stretches in 15 routes), so in practice this learns from driver coast.
 MIN_V = 8.0
-BIN_W = 2.0  # m/s, coverage bins from MIN_V up to MAX_BIN_V
-MAX_BIN_V = 40.0
-N_BINS = int((MAX_BIN_V - MIN_V) / BIN_W)
-COVER_SAMPLES = 30  # accepted samples (3 s of coasting) that make a bin covered in this drive
 MAX_STEER_DEG = 45.0
 OUTLIER = 0.5  # m/s^2 vs the current model
 HORIZON_S = 180.0
@@ -90,8 +100,15 @@ def coast_prior(fingerprint) -> tuple:
   return COAST_PRIORS.get(fingerprint, (DEFAULT_C0, DEFAULT_C2))
 
 
-def clamp_decel(decel: float) -> float:
-  return min(max(decel, DECEL_MIN), DECEL_MAX)
+def decel_max(v_ego: float) -> float:
+  """Upper bound of the learned zero-pedal decel: 0.35 at MIN_V rising linearly to 0.55 at COAST_MAX_V, held beyond both ends."""
+  f = (min(max(v_ego, MIN_V), COAST_MAX_V) - MIN_V) / (COAST_MAX_V - MIN_V)
+  return DECEL_MAX + (DECEL_MAX_HI - DECEL_MAX) * f
+
+
+def clamp_decel(decel: float, v_ego: float | None = None) -> float:
+  """Clamp to [DECEL_MIN, decel_max(v)]; without a speed (the fixed table) the flat DECEL_MAX."""
+  return min(max(decel, DECEL_MIN), DECEL_MAX if v_ego is None else decel_max(v_ego))
 
 
 def _weight(v: float) -> float:
@@ -113,15 +130,15 @@ class CivicCoastLearner:
     self._tl = _clamp_t(self.prior[0] + self.prior[1] * V_LO ** 2)
     self._th = _clamp_t(self.prior[0] + self.prior[1] * V_HI ** 2)
     self.samples = 0
+    self._plausible = False  # frozen decision (see freeze_plausible); False until load() or set_coast() decides it
     self._p = [[_P_FRESH, 0.0], [0.0, _P_FRESH]]
     self._zero_pedal_s = 0.0
     self._since_sample = 0.0
-    self._bins = [0] * N_BINS
 
   def load(self, c0, c2, samples):
     """Stored estimate. Anything non-finite, out of range or not a count falls back to this car's prior and zero samples.
     Zero stored samples is the params default (nothing learned yet), so it also keeps the prior rather than the stored pair.
-    The coverage bins are not stored: they start empty, so the table is used until this drive has sampled some speeds."""
+    Plausibility is decided once here (freeze_plausible) and held for the drive."""
     try:
       c0, c2, samples = float(c0), float(c2), int(samples)
     except (TypeError, ValueError, OverflowError):
@@ -142,35 +159,41 @@ class CivicCoastLearner:
     self._tl, self._th, self.samples = _clamp_t(tl), _clamp_t(th), samples
     if samples >= TRUST_SAMPLES:
       self._p = [[_P_LOADED, 0.0], [0.0, _P_LOADED]]
+    self.freeze_plausible()
 
   @property
   def trusted(self) -> bool:
     """Enough accepted samples. This is what is persisted, so a restored trusted state is still trusted."""
     return self.samples >= TRUST_SAMPLES
 
+  def fit_plausible(self) -> bool:
+    """The fit is trusted and physical over the whole span MIN_V..COAST_MAX_V (see PLAUSIBLE_T_MIN / PLAUSIBLE_C2_MIN)."""
+    if not self.trusted or not math.isfinite(self.c2) or self.c2 < PLAUSIBLE_C2_MIN:
+      return False
+    return all(PLAUSIBLE_T_MIN <= self.model_decel(v) <= decel_max(v) + 1e-9 for v in (MIN_V, COAST_MAX_V))
+
+  def freeze_plausible(self) -> bool:
+    """Decide plausibility once and hold it for the drive (called from load() and from set_coast(True)). Learning goes on and is
+    persisted, but it never changes this decision: a fit that drifts across the line mid-drive neither switches coast on nor off,
+    and a fit that was untrusted or implausible at load stays off until the next drive (the next load())."""
+    self._plausible = self.fit_plausible()
+    return self._plausible
+
   @property
   def active(self) -> bool:
-    """Coast may be applied: trusted AND at least one speed bin covered in this drive (coverage is not persisted)."""
-    return self.trusted and self.covered_range() is not None
+    """Coast may be applied: the frozen decision (trusted AND plausible over the span when it was taken)."""
+    return self._plausible
 
   def model_decel(self, v_ego: float) -> float:
     w = _weight(v_ego)
     return self._tl * (1.0 - w) + self._th * w
 
-  def covered_range(self):
-    """(lo, hi) speed range of the bins covered in this drive, or None."""
-    idx = [i for i, n in enumerate(self._bins) if n >= COVER_SAMPLES]
-    if not idx:
-      return None
-    return (MIN_V + BIN_W * idx[0], MIN_V + BIN_W * (idx[-1] + 1))
-
   def coast_decel(self, v_ego: float):
-    """Model decel for use: None until trusted (TRUST_SAMPLES) and a speed bin is covered this drive (coast stays off), else the
-    model with v held to the covered range."""
-    rng = self.covered_range()
-    if rng is None or not self.trusted:
+    """Model decel for use: None unless the frozen decision (freeze_plausible) says trusted and plausible over the span (coast
+    stays off), else the live model with v held to MIN_V..COAST_MAX_V."""
+    if not self._plausible:
       return None
-    return self.model_decel(min(max(v_ego, rng[0]), rng[1]))
+    return self.model_decel(min(max(v_ego, MIN_V), COAST_MAX_V))
 
   @property
   def c2(self) -> float:
@@ -227,6 +250,3 @@ class CivicCoastLearner:
     self._tl = _clamp_t(theta0)
     self._th = _clamp_t(theta1)
     self.samples = min(self.samples + 1, SAMPLES_CAP)
-    b = int((v_ego - MIN_V) // BIN_W)
-    if 0 <= b < N_BINS:
-      self._bins[b] += 1

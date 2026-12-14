@@ -47,14 +47,16 @@ def test_mixed_is_unbiased_at_28():
   assert abs(e[28.0].mean()) < 0.02
 
 
-def test_town_only_holds_the_edge_value_outside_the_covered_range():
+def test_town_only_fit_is_held_at_the_span_edges_outside_8_to_32():
   learners, _ = errors(9.0, 14.0, (12.0,), 2000)
   for ln in learners[:10]:
-    lo, hi = ln.covered_range()
-    assert hi < 16.0 and ln.coast_decel(28.0) == ln.model_decel(hi) == ln.coast_decel(hi)
-    assert ln.coast_decel(5.0) == ln.model_decel(lo)
+    ln.samples = max(ln.samples, 200)  # trusted; whether the town-only fit is plausible is checked by coast_decel itself
+    ln.freeze_plausible()
+    d = ln.coast_decel(28.0)
+    if d is not None:
+      assert d == ln.model_decel(28.0) and ln.coast_decel(40.0) == ln.model_decel(32.0) and ln.coast_decel(5.0) == ln.model_decel(8.0)
 
 
-def test_fresh_learner_has_no_coverage():
+def test_fresh_learner_has_no_coast():
   ln = CivicCoastLearner(DT)
-  assert ln.coast_decel(28.0) is None and ln.covered_range() is None
+  assert ln.coast_decel(28.0) is None and not ln.active

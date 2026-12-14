@@ -29,7 +29,7 @@ import signal
 import sys
 
 from opendbc.car import DT_CTRL
-from opendbc.car.honda.bosch_coast_learner import TRUST_SAMPLES, N_BINS, CivicCoastLearner, coast_prior
+from opendbc.car.honda.bosch_coast_learner import TRUST_SAMPLES, CivicCoastLearner, coast_prior
 
 COAST_TOGGLE = "HondaBoschCoast"
 STEP_PERIOD = 2 * DT_CTRL  # the controller's step: the learner is fed every second 100 Hz tick
@@ -91,10 +91,9 @@ def rlog_fingerprint(events):
 
 
 def new_drive(learner):
-  """A new drive: the estimate stays, the per-drive state (settle timer, coverage bins) restarts as at car start."""
+  """A new drive: the estimate stays, the per-drive state (settle timer) restarts as at car start."""
   learner._zero_pedal_s = 0.0
   learner._since_sample = 0.0
-  learner._bins = [0] * N_BINS
 
 
 class Replayer:

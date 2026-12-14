@@ -153,6 +153,13 @@ XCP_ALEAD_LOG: bool = True
 XCP_ALEAD_MIN = -6.0
 XCP_ALEAD_MAX = 3.0
 XCP_ALEAD_RATE = 15.0  # m/s^3
+# Plausibility gate (log-only; the slot's valid flag, no schema change). Evidence: on an evening drive the raw XCP ax carried a
+# range-proportional bias (about -0.037 m/s^2 per metre, all targets, switching on and off by segment) while trust_accel stayed true.
+# |aLeadXcp - aLeadK| has an sd of about 0.17-0.33 on normal drives; on the biased drive it sat at -1.3 to -2.7 (within-bin sd ~0.3).
+# A disagreement above XCP_ALEAD_DISAGREE for XCP_ALEAD_GATE_S marks the slot not valid; it recovers only after the same time of
+# continuous agreement. State is per published track and resets on a track change or when the slot is invalid for other reasons.
+XCP_ALEAD_DISAGREE = 1.0  # m/s^2
+XCP_ALEAD_GATE_S = 1.0
 XCP_ASSIST_MIN_AGE = 5
 XCP_ASSIST_HOLD_FRAMES = 0
 XCP_ASSIST_MAX_DY_M = 1.2
@@ -1312,9 +1319,32 @@ class BoschALeadPolicy:
     self._replay_xcp_snapshot: dict[str, Any] | None = None
     self.alead_xcp_out: list[dict[str, Any]] = [{}, {}]  # per lead slot: {'aLeadXcp', 'radarTrackId', 'xcpRtid'} when valid, else {}
     self._alead_xcp_state: list[tuple[int, Any, float] | None] = [None, None]  # per lead slot: (track id, xcp slot key, last value)
+    self._alead_xcp_gate: list[dict[str, Any] | None] = [None, None]  # per lead slot: {'key', 'dev', 'ok', 'bad'} (cycle counts)
     self._xcp_snapshot_now: dict[str, Any] | None = None
     self.lead_handoff_blend = bool(lead_handoff_blend)  # LeadHandoffBlend toggle (read once by radard): gates KIN_BLEND and XCP LINK_KEEP
     self.xcp_range = XcpRangeAuthority(lead_handoff_blend=self.lead_handoff_blend)
+
+  def _alead_xcp_disagrees(self, index: int, key: tuple[int, Any], value: float, a_lead_k: Any) -> bool:
+    """Plausibility gate for aLeadXcp against the aLeadK published with the same slot. True while the slot must be not valid."""
+    try:
+      diff = abs(value - float(a_lead_k))
+    except (TypeError, ValueError):
+      diff = math.nan
+    g = self._alead_xcp_gate[index]
+    if g is None or g['key'] != key:
+      g = self._alead_xcp_gate[index] = {'key': key, 'dev': 0, 'ok': 0, 'bad': False}
+    need = XCP_ALEAD_GATE_S / DT_MDL - 1e-9  # elapsed time since the first cycle of a run = (cycles - 1) * DT_MDL
+    if math.isfinite(diff) and diff > XCP_ALEAD_DISAGREE:
+      g['dev'] += 1
+      g['ok'] = 0
+      if (g['dev'] - 1) >= need:
+        g['bad'] = True
+    else:
+      g['ok'] += 1
+      g['dev'] = 0
+      if g['bad'] and (g['ok'] - 1) >= need:
+        g['bad'] = False
+    return g['bad']
 
   def _alead_xcp(self, sm, output: list[dict[str, Any]]) -> None:
     """Log-only: fill self.alead_xcp_out per lead slot. Reads nothing the planner uses and does not touch the lead dicts."""
@@ -1342,7 +1372,10 @@ class BoschALeadPolicy:
           self._alead_xcp_state[index] = (key[0], key[1], value)
       if math.isnan(value):
         self._alead_xcp_state[index] = None
+        self._alead_xcp_gate[index] = None
         self.alead_xcp_out[index] = {}
+      elif self._alead_xcp_disagrees(index, (int(lead.get('radarTrackId', -1)), track.xcp_slot_key), value, lead.get('aLeadK', math.nan)):
+        self.alead_xcp_out[index] = {}  # gated: radard leaves the slot valid=False
       else:
         rtid = track.xcp_slot_key[1] if track.xcp_slot_key is not None else None
         self.alead_xcp_out[index] = {'aLeadXcp': float(value), 'radarTrackId': int(lead.get('radarTrackId', -1)),

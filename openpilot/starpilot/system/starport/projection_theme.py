@@ -828,9 +828,9 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   x0, y0 = round(cx - sprite.width / 2), round(ground - sprite.height * SPRITE_GROUND)
   source = rl.Rectangle(0, 0, sprite.width, sprite.height)
   dest = rl.Rectangle(x0, y0, sprite.width, sprite.height)
-  # in a curve the whole car turns about its tyre-contact centre; None (straight road) keeps every call as it always was
-  angle = road_turn_angle(bend, y, car_z) if road is not None else 0.
-  turn = (x0 + sprite.width / 2, y0 + sprite.height * SPRITE_GROUND, angle) if angle else None
+  # in a curve the car is squeezed about its tyre-contact centre to suggest yaw (upright, never rotated); None when straight
+  t = road_turn(bend, y, car_z) if road is not None else 0.
+  turn = (x0 + sprite.width / 2, y0 + sprite.height * SPRITE_GROUND, t) if t else None
   layers = _cue_outline(fonts, sprite_w, x0, y0, cue, now, turn)
   car_dest, origin, rot = _turned(dest, turn)
   rl.draw_texture_pro(sprite, source, car_dest, origin, rot, SPRITE_TINT)
@@ -839,8 +839,7 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
     lit = lead_sprite(fonts, LEAD_SPRITE_BRAKE, sprite_w)
     if lit is not None:
       rl.draw_texture_pro(lit, source, car_dest, origin, rot, _fade(SPRITE_TINT, 255 * pulse))
-  if turn is None:  # the tread scrolls under scissor mode, which cannot rotate: it is skipped while the car is turned
-    _draw_tires(x0, y0, sprite.width, sprite.height, phase)
+  _draw_tires(car_dest.x, y0, car_dest.width, sprite.height, phase)
   if lamps:
     for fx, fy in SPRITE_LAMPS:
       _glow(*_turn_point(x0 + sprite.width * fx, y0 + sprite.height * fy, turn), car_w * .2, _fade(LEAD_RED, 120 * pulse), _fade(LEAD_RED, 0))
@@ -914,22 +913,30 @@ def road_turn_angle(bend, y, z):
   return max(-ROAD_TURN_MAX, min(ROAD_TURN_MAX, math.degrees(math.atan2(dx, -dy if dy < 0 else dy))))
 
 
+ROAD_YAW_SQUASH = .12  # most the car is narrowed (x .88) at full turn
+
+
+def road_turn(bend, y, z):
+  """Signed turn amount -1..1 (left curve negative): the road slope at depth z over ROAD_TURN_MAX; exactly 0. when straight."""
+  return road_turn_angle(bend, y, z) / ROAD_TURN_MAX
+
+
+def _squash(turn):
+  return 1. if turn is None else 1. - ROAD_YAW_SQUASH * abs(turn[2])
+
+
 def _turn_point(x, y, turn):
-  """(x, y) rotated about turn = (pivot_x, pivot_y, degrees); unchanged when turn is None."""
-  if turn is None:
-    return x, y
-  px, py, deg = turn
-  c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
-  return px + (x - px) * c - (y - py) * s, py + (x - px) * s + (y - py) * c
+  """(x, y) squeezed horizontally about the pivot turn = (pivot_x, pivot_y, t); unchanged when turn is None."""
+  return (x, y) if turn is None else (turn[0] + (x - turn[0]) * _squash(turn), y)
 
 
 def _turned(dest, turn):
-  """(dest, origin, rotation) for rl.draw_texture_pro so the texture drawn at `dest` turns about the pivot; the untouched
-  (dest, (0, 0), 0) when turn is None, so a straight road draws exactly as before."""
+  """(dest, origin, rotation) for rl.draw_texture_pro: dest narrowed about the pivot to suggest yaw while the car stays
+  upright (rotation is always 0, a rotated rear view reads as roll). Untouched when turn is None."""
   if turn is None:
     return dest, rl.Vector2(0, 0), 0.
-  px, py, deg = turn
-  return rl.Rectangle(px, py, dest.width, dest.height), rl.Vector2(px - dest.x, py - dest.y), deg
+  sq = _squash(turn)
+  return rl.Rectangle(turn[0] - (turn[0] - dest.x) * sq, dest.y, dest.width * sq, dest.height), rl.Vector2(0, 0), 0.
 
 
 def _cue_outline(fonts, sprite_w, x0, y0, cue, now=None, turn=None):

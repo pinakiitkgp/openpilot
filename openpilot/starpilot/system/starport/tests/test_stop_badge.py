@@ -482,13 +482,18 @@ def test_straight_road_draws_the_sprite_exactly_as_without_a_road(monkeypatch):
   straight_calls, tex = _sprite_calls(monkeypatch, theme.RoadView(0., 1., 1.))
   assert none_calls == straight_calls
   assert all(c.args[4] == 0. for c in tex)
+  assert theme.road_turn(theme.road_bend(theme.RoadView(0., 1., 1.), 60.), _y, 2.5) == 0.
 
 
-def test_curve_turns_the_sprite_about_the_tyre_centre_and_skips_the_tread(monkeypatch):
+def test_curve_squeezes_the_upright_sprite_by_turn_amount(monkeypatch):
   _, flat = _sprite_calls(monkeypatch, None)
-  calls, left = _sprite_calls(monkeypatch, theme.RoadView(.01, 1., 1.))
+  calls, mild = _sprite_calls(monkeypatch, theme.RoadView(.002, 1., 1.))
+  _, full = _sprite_calls(monkeypatch, theme.RoadView(.01, 1., 1.))
   _, right = _sprite_calls(monkeypatch, theme.RoadView(-.01, 1., 1.))
-  assert left[0].args[4] < 0 < right[0].args[4] and abs(left[0].args[4]) <= theme.ROAD_TURN_MAX
-  assert not any('begin_scissor_mode' in c for c in calls)
-  # dest is placed on the pivot, and the origin is that same pivot inside the sprite
-  assert left[0].args[3] == pytest.approx((50., 60 * theme.SPRITE_GROUND))
+  for run in (mild, full, right):
+    assert all(c.args[4] == 0. for c in run)  # never rotated
+    assert run[0].args[3] == (0, 0)
+  w = lambda run: run[0].args[2].width
+  assert w(flat) > w(mild) > w(full) == pytest.approx(w(right))
+  assert w(full) == pytest.approx(w(flat) * (1 - theme.ROAD_YAW_SQUASH))
+  assert any('begin_scissor_mode' in c for c in calls)  # tread animation still drawn

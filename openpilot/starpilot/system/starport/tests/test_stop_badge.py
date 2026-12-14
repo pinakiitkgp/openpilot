@@ -112,7 +112,7 @@ def test_pulse_stays_within_its_bounds_and_hits_both_ends(cue):
 def test_pulse_frequency_and_stopping_is_stronger():
   assert theme.CUE_PULSE[theme.SLOWING][0] == pytest.approx(1.2)
   assert theme.CUE_PULSE[theme.STOPPING][0] == pytest.approx(2.)
-  assert theme.CUE_PULSE[theme.SLOWING][1] == pytest.approx(.45)
+  assert theme.CUE_PULSE[theme.SLOWING][1] == pytest.approx(.6)
   assert theme.CUE_PULSE[theme.STOPPING][1] < theme.CUE_PULSE[theme.SLOWING][1]
   for cue in theme.CUE_PULSE:  # periodic at exactly 1/hz
     hz = theme.CUE_PULSE[cue][0]
@@ -364,3 +364,88 @@ def test_gauge_numeric_value_with_reduction_stays_inside_bounds(cx):
   red_w = Fonts().measure('-12', FontRole.MEDIUM, int(22 * 1.5)).width
   assert out - text_w / 2 >= CONTENT.x - .01
   assert out + text_w / 2 + 9. + red_w <= CONTENT.x + CONTENT.width + .01
+
+
+# --- road-following lane lines -------------------------------------------------------------------------------------------
+
+def _line_calls(monkeypatch, **kw):
+  """Every draw_line_ex call of one 'off'-style lane line, as ((x0, y0), (x1, y1), width, alpha)."""
+  calls = []
+  monkeypatch.setattr(theme.rl, 'draw_line_ex', lambda a, b, w, c: calls.append(((a.x, a.y), (b.x, b.y), w, c.a)))
+  theme._lane_line(100., 1, 60., _y, 3., 'off', **kw)
+  return calls
+
+
+def _badge_calls(monkeypatch, road):
+  from unittest.mock import MagicMock
+  rl = MagicMock()
+  rl.Vector2 = lambda x, y: (x, y)
+  rl.Color = lambda *c: c
+  monkeypatch.setattr(theme, 'rl', rl)
+  theme._tire_state.update(phase=0., last=None)
+  theme.lead_badge(Fonts(), CONTENT, False, None, theme.STEADY, now=1., personality='standard', lane_state='lkas', road=road)
+  return [str(c) for c in rl.mock_calls]
+
+
+def test_no_road_and_a_dead_straight_confident_road_draw_the_same(monkeypatch):
+  assert _line_calls(monkeypatch) == _line_calls(monkeypatch, bend=None, alpha=1.)
+  assert _badge_calls(monkeypatch, None) == _badge_calls(monkeypatch, theme.RoadView(0., 1., 1.))
+
+
+def test_curvature_bends_the_far_end_the_right_way_and_leaves_the_near_end(monkeypatch):
+  left = theme.road_bend(theme.RoadView(.01, 1., 1.), 60.)
+  right = theme.road_bend(theme.RoadView(-.01, 1., 1.), 60.)
+  assert left(1.) == right(1.) == 0.
+  assert left(theme.ROAD_FAR) == pytest.approx(-theme.ROAD_BEND_MAX * 60.)  # left curve: far end shifts left (smaller x)
+  assert right(theme.ROAD_FAR) == pytest.approx(theme.ROAD_BEND_MAX * 60.)
+  assert theme.road_bend(theme.RoadView(.5, 1., 1.), 60.)(theme.ROAD_FAR) == left(theme.ROAD_FAR)  # capped
+  straight = _line_calls(monkeypatch)
+  bent = _line_calls(monkeypatch, bend=left)
+  assert bent[-1][1][0] < straight[-1][1][0] and bent[0][0] == straight[0][0]
+  assert theme.road_bend(None, 60.)(5.) == 0.
+
+
+def test_lane_line_alpha_follows_probability(monkeypatch):
+  assert theme.road_line_alpha(0.) == pytest.approx(theme.ROAD_PROB_MIN_ALPHA)
+  assert theme.road_line_alpha(theme.ROAD_PROB_FULL) == 1. == theme.road_line_alpha(1.)
+  assert theme.road_line_alpha(.2) < theme.road_line_alpha(.4)
+  full, faint = _line_calls(monkeypatch), _line_calls(monkeypatch, alpha=.25)
+  assert [c[3] for c in faint] == [int(c[3] * .25) for c in full] and faint[0][3] < full[0][3]
+
+
+def test_lead_stays_on_the_far_end_of_the_bent_road(monkeypatch):
+  xs = []
+  from unittest.mock import MagicMock
+  monkeypatch.setattr(theme, 'rl', MagicMock())
+  monkeypatch.setattr(theme, '_vector_car', lambda cx, *a: xs.append(cx))
+  monkeypatch.setattr(theme, 'lead_sprite', lambda *a: None)
+  for road in (None, theme.RoadView(.01, 1., 1.)):
+    theme.lead_badge(Fonts(), CONTENT, True, None, theme.STEADY, now=1., personality='standard', road=road)
+  assert xs[1] < xs[0]
+
+
+def _sm(xs, ys, probs):
+  pos = SimpleNamespace(x=xs, y=ys)
+  return {'modelV2': SimpleNamespace(position=pos, laneLineProbs=probs)}
+
+
+def test_road_view_from_model_reads_curvature_and_probs_and_never_raises():
+  xs = [float(i * 5) for i in range(0, 21)]
+  theme._road_state.update(curv=0., last=None)
+  road = theme.road_view_from_model(_sm(xs, [.5 * .004 * x * x for x in xs], [0., .9, .3, 0.]), 10.)
+  assert road.curvature == pytest.approx(.004) and (road.left_prob, road.right_prob) == (.9, .3)
+  assert theme.road_view_from_model(_sm(xs, [-.5 * .05 * x * x for x in xs], [0., 2., -1., 0.]), 10.05).curvature > -.02 - 1e-9
+  for bad in (None, {}, {'modelV2': None}, _sm([], [], [0, 1, 1]), _sm(xs, xs[:3], [0, 1, 1]), _sm(xs, xs, [0, 1]),
+              _sm(xs, [float('nan')] * len(xs), [0, 1, 1]), _sm(xs, xs, [0, float('nan'), 1]), _sm(xs[::-1], xs, [0, 1, 1]),
+              _sm('abc', 'abc', [0, 1, 1]), SimpleNamespace()):
+    assert theme.road_view_from_model(bad, 11.) is None
+
+
+def test_road_curvature_is_low_passed(monkeypatch):
+  xs = [float(i * 5) for i in range(0, 21)]
+  theme._road_state.update(curv=0., last=None)
+  theme.road_view_from_model(_sm(xs, [0.] * len(xs), [0, 1, 1]), 1.)
+  step = theme.road_view_from_model(_sm(xs, [.5 * .01 * x * x for x in xs], [0, 1, 1]), 1.1).curvature
+  assert 0. < step < .01 * .5
+  later = theme.road_view_from_model(_sm(xs, [.5 * .01 * x * x for x in xs], [0, 1, 1]), 3.).curvature
+  assert later == pytest.approx(.01, rel=.01) or later > step

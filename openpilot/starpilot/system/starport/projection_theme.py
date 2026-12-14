@@ -106,13 +106,13 @@ class ModeBadge:
 
 
 def overlay(fonts, content, state, lead_present, lead=None, trend=None, personality=None, lane_state='off', long_label=None,
-            max_text=None, cue=None):
+            max_text=None, cue=None, road=None):
   """What the owner's build draws over the onroad view: the LEAD badge and the long chips."""
   appearance = getattr(state, 'appearance', None)
   if appearance is not None and appearance.show_lead_indicator:
     avoid, anchor = badge_placement(state, content)
     lead_badge(fonts, content, lead_present, lead, trend, personality=personality, avoid=avoid, anchor=anchor,
-               lane_state=lane_state, cue=cue, lead_speed=lead_speed_of(lead))
+               lane_state=lane_state, cue=cue, lead_speed=lead_speed_of(lead), road=road)
   draw_long_chips(fonts, content, state, long_label, max_text)
 
 
@@ -121,7 +121,7 @@ LEAD_RED = rl.Color(255, 64, 56, 255)
 STOPPING, SLOWING = 'stopping', 'slowing'  # lead badge cues, set by the CEM gauge
 CUE_COLORS = {STOPPING: LEAD_RED, SLOWING: LEAD_YELLOW}
 CUE_FADE = .25                 # s: a cue fades in, out and cross-fades over this long
-CUE_PULSE = {SLOWING: (1.2, .45), STOPPING: (2., .25)}  # (Hz, glow alpha at the trough as a share of the peak)
+CUE_PULSE = {SLOWING: (1.2, .6), STOPPING: (2., .45)}  # (Hz, glow alpha at the trough as a share of the peak)
 CUE_LAMP_ALPHA = 150           # peak alpha of the red glow over each tail lamp while stopping
 _cue_state = {'levels': {SLOWING: 0., STOPPING: 0.}, 'last': None}
 CAR_BODY = rl.Color(214, 220, 232, 255)
@@ -370,9 +370,9 @@ def lead_sprite(fonts, name, width):
 
 
 CUE_ALPHA_MIN = .6             # fainter sprite pixels (ground shadow ~.38, rim light) are not the car body
-CUE_STROKE = .045              # solid outline width, as a share of the car's width
-CUE_GLOW = .17                 # how far the soft glow reaches beyond the car, same units
-CUE_GLOW_PEAK = .55            # glow opacity right at the stroke's edge
+CUE_STROKE = .065              # solid outline width, as a share of the car's width
+CUE_GLOW = .22                 # how far the soft glow reaches beyond the car, same units
+CUE_GLOW_PEAK = .75            # glow opacity right at the stroke's edge
 
 
 def _blur(a, sigma):
@@ -655,17 +655,22 @@ LANE_LKAS = rl.Color(240, 242, 245, 255)  # lateral on: filled white dashes
 LANE_ACC = rl.Color(190, 195, 204, 255)  # ACC only: hollow white/grey dashes
 
 
-def _lane_line(cx, side, lane, y, stroke, style, steps=8, phase=0.):
+def _lane_line(cx, side, lane, y, stroke, style, steps=8, phase=0., bend=None, alpha=1.):
   """One lane line as perspective dashes: filled white (lkas), hollow white (acc), filled grey (override), old fade (off).
-  `phase` (0..1 of a dash period) slides the dashes toward the viewer, clipped to the road; 0 is the resting layout."""
+  `phase` (0..1 of a dash period) slides the dashes toward the viewer, clipped to the road; 0 is the resting layout.
+  `bend(z)` is the sideways shift (px) at depth z (None = straight); `alpha` fades the whole line (1 = unchanged)."""
+  bend = bend or (lambda z: 0.)
+  edge_ink = LANE_EDGE if alpha >= 1. else _fade(LANE_EDGE, LANE_EDGE.a * alpha)
   ink = LANE_OVERRIDE if style == 'override' else LANE_LKAS if style == 'lkas' else LANE_ACC if style == 'acc' else BAR_FILL
+  if alpha < 1.:
+    ink = _fade(ink, ink.a * alpha)
   step = (ROAD_FAR - 1) / steps
   for i in range(steps):
     z0 = 1 + step * i
     if style == 'off':
       z1 = z0 + step
-      rl.draw_line_ex(rl.Vector2(cx + side * lane / z0, y(z0)), rl.Vector2(cx + side * lane / z1, y(z1)),
-                      max(1., stroke / z0), _fade(BAR_FILL, 200 - 150 * i / steps))
+      rl.draw_line_ex(rl.Vector2(cx + side * lane / z0 + bend(z0), y(z0)), rl.Vector2(cx + side * lane / z1 + bend(z1), y(z1)),
+                      max(1., stroke / z0), _fade(BAR_FILL, (200 - 150 * i / steps) * alpha))
   if style == 'off':
     return
   for k in range(-1, steps // 2 + 1):  # a dash every other step; the phase moves them down toward z=1 and the next one in at the far end
@@ -675,14 +680,14 @@ def _lane_line(cx, side, lane, y, stroke, style, steps=8, phase=0.):
       continue
     width = 2.9 if style == 'lkas' else 1.6 if style == 'override' else 2.4
     h0, h1 = max(1.5, stroke * width / z0) / 2, max(1.5, stroke * width / z1) / 2
-    a, b = cx + side * lane / z0, cx + side * lane / z1
+    a, b = cx + side * lane / z0 + bend(z0), cx + side * lane / z1 + bend(z1)
     quad = [(a - h0, y(z0)), (a + h0, y(z0)), (b + h1, y(z1)), (b - h1, y(z1))]
     if style != 'acc':
       _fill(quad, lambda _: ink)
     edge = max(1.5, h0 * .5)
     for n in range(4):  # every dash is closed on all four sides, so the hollow ones read as outlines
       p, q = quad[n], quad[(n + 1) % 4]
-      rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge * 2.2, LANE_EDGE)
+      rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge * 2.2, edge_ink)
       rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge, ink)
 
 
@@ -703,12 +708,75 @@ def lead_stopped(lead) -> bool:
 CAR_OUTLINE = _CAR_HALF + [(-fx, fy) for fx, fy in reversed(_CAR_HALF)]
 
 
+ROAD_BEND_CURV = .01        # 1/m at which the far end of the road has shifted ROAD_BEND_MAX lane widths
+ROAD_BEND_MAX = .6          # cap on the far-end shift, in lane widths, so the road never leaves the badge
+ROAD_PROB_FULL = .6         # a lane line at or above this confidence is drawn at full strength
+ROAD_PROB_MIN_ALPHA = .25   # ...and at probability 0 it is still drawn this strongly
+ROAD_LOOKAHEAD = 40.        # m: where the model's path is read to get its curvature
+ROAD_CURV_CLAMP = .02       # 1/m
+ROAD_CURV_TAU = .3          # s: low-pass on the curvature
+_road_state = {'curv': 0., 'last': None}
+
+
+@dataclass(frozen=True)
+class RoadView:
+  """How openpilot sees the road: path curvature (1/m, + = left) and the confidence of the left / right lane lines (0..1)."""
+  curvature: float
+  left_prob: float
+  right_prob: float
+
+
+def road_bend(road, lane):
+  """bend(z): sideways shift in px of the road centreline at depth z (1 = near edge, ROAD_FAR = horizon). Quadratic in the
+  distance walked, so the near end stays put and the far end swings: left curve (+curvature) shifts left (negative x)."""
+  if road is None:
+    return lambda z: 0.
+  frac = max(-1., min(1., road.curvature / ROAD_BEND_CURV)) * ROAD_BEND_MAX
+  return lambda z: -frac * lane * ((z - 1.) / (ROAD_FAR - 1.)) ** 2
+
+
+def road_line_alpha(prob):
+  """Strength of a lane line from its probability: ROAD_PROB_MIN_ALPHA at 0, full from ROAD_PROB_FULL up."""
+  p = max(0., min(1., prob / ROAD_PROB_FULL))
+  return ROAD_PROB_MIN_ALPHA + (1. - ROAD_PROB_MIN_ALPHA) * p
+
+
+def road_view_from_model(sm, now):
+  """RoadView from sm['modelV2'] (curvature from the model path ~ROAD_LOOKAHEAD m ahead, low-passed; lane line probs 1 and 2),
+  or None on anything missing or invalid. Never raises."""
+  try:
+    msg = sm['modelV2']
+    xs, ys = [float(v) for v in msg.position.x], [float(v) for v in msg.position.y]
+    probs = [float(v) for v in msg.laneLineProbs]
+    if len(xs) < 2 or len(xs) != len(ys) or len(probs) < 3 or not all(math.isfinite(v) for v in (*xs, *ys, *probs[1:3])):
+      return None
+    if any(b <= a for a, b in zip(xs, xs[1:], strict=False)) or xs[0] > ROAD_LOOKAHEAD * .5:
+      return None
+    x = min(ROAD_LOOKAHEAD, xs[-1])
+    i = max(1, next((k for k, v in enumerate(xs) if v >= x), len(xs) - 1))
+    t = (x - xs[i - 1]) / (xs[i] - xs[i - 1])
+    lateral = ys[i - 1] + (ys[i] - ys[i - 1]) * t
+    curv = max(-ROAD_CURV_CLAMP, min(ROAD_CURV_CLAMP, 2. * lateral / (x * x)))
+    st = _road_state
+    last, st['last'] = st['last'], now
+    if last is None or not 0. <= now - last <= 1.:
+      st['curv'] = curv
+    else:
+      st['curv'] += (curv - st['curv']) * (1. - math.exp(-(now - last) / ROAD_CURV_TAU))
+    clip = lambda p: max(0., min(1., p))
+    return RoadView(st['curv'], clip(probs[1]), clip(probs[2]))
+  except Exception:
+    return None
+
+
 def lead_badge(fonts, content, present, lead=None, trend=None, now=None, personality=None, avoid=None, anchor=None,
-               lane_state='off', cue=None, lead_speed=None):
+               lane_state='off', cue=None, lead_speed=None, road=None):
   """Lead car on the following-distance bars, like the Honda cluster: the Civic sits closer at 1 bar and further away
   at 3. A soft halo carries the state: yellow while the lead holds speed, red with its brake lamps lit while it brakes
   (pulsing when it brakes hard), teal while it pulls away. `cue` outlines the car itself: 'stopping' red, 'slowing' yellow.
-  `lead_speed` (m/s, None = still) rolls the car's tyres: tread scrolls with the lead's speed and stops when it does."""
+  `lead_speed` (m/s, None = still) rolls the car's tyres: tread scrolls with the lead's speed and stops when it does.
+  `road` (RoadView, None = straight road) bends the lane lines and bars with the model's curvature and fades each line with
+  its confidence; the lead car sits on the far end of that path."""
   state = trend or STEADY if present else STEADY
   braking = state == BRAKING
   accent = LEAD_RED if braking or (present and cue == STOPPING) else LEAD_TEAL if state == PULLING_AWAY else LEAD_YELLOW
@@ -722,6 +790,8 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   g = badge_geometry(content, personality, avoid, anchor)
   cx, y, lane = g['cx'], g['y'], g['lane']
   car_w, ground = g['car_width'], g['car_ground']
+  bend, probs = road_bend(road, lane), (1., 1.) if road is None else (road.left_prob, road.right_prob)
+  cx += bend(1 + len(g['bars']) * GAP_STEP + CAR_CLEAR)  # the lead sits on the far end of the (bent) road
   car_h = car_w * .875  # roof to tyres
 
   if present:
@@ -729,13 +799,17 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
 
   # lane lines from the near edge into the distance; their look carries the lateral / ACC-only / override state
   stroke = max(1.5, g['unit'] * .085)
-  for side in (-1, 1):
-    _lane_line(cx, side, lane, y, stroke, lane_state, phase=phase)
+  for side, prob in zip((-1, 1), probs, strict=True):
+    if road is None:
+      _lane_line(cx, side, lane, y, stroke, lane_state, phase=phase)
+    else:
+      _lane_line(cx, side, lane, y, stroke, lane_state, phase=phase, bend=bend, alpha=road_line_alpha(prob))
 
   # one bar per distance step, drawn on the road in perspective
   for near, far in g['bars']:
     half_near, half_far = lane * .8 / near, lane * .8 / far
-    _fill([(cx - half_far, y(far)), (cx + half_far, y(far)), (cx + half_near, y(near)), (cx - half_near, y(near))],
+    bn, bf = bend(near), bend(far)
+    _fill([(cx - half_far + bf, y(far)), (cx + half_far + bf, y(far)), (cx + half_near + bn, y(near)), (cx - half_near + bn, y(near))],
           lambda _: BAR_FILL)
 
   if not present:  # no lead: the car is an outline, traced from the drawn car's cabin, mirrors, body and tires

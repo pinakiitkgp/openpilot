@@ -137,7 +137,7 @@ def test_failed_owner_rebind_reopens_on_the_owner_thread(monkeypatch):
   owner.open_link.assert_called_once()
 
 
-def test_onroad_port_hold_persists_across_power_loss_and_reboot(monkeypatch):
+def test_port_hold_persists_across_power_loss_and_reboot_until_disabled(monkeypatch):
   from jetlink.comma import port
 
   state = SimpleNamespace(role='none', data=None, attached=False, commands=[])
@@ -149,65 +149,38 @@ def test_onroad_port_hold_persists_across_power_loss_and_reboot(monkeypatch):
   monkeypatch.setattr(port, 'run_script', lambda cmd: state.commands.append(cmd) or True)
 
   p = port.Port(frozenset())
-  p.update(now=0.0, configured=True, offroad=False)
+  p.update(now=0.0, configured=True)
   assert state.commands == ['off']
 
   # Host loses power on USB-C and its dead-battery Rd puts the comma into source/dfp.
   state.role, state.data = 'source', 'dfp'
-  p.update(now=1.0, configured=False, offroad=False)
-  p.update(now=1.0 + port.SWAP_AFTER, configured=False, offroad=False)
+  p.update(now=1.0, configured=False)
+  p.update(now=1.0 + port.SWAP_AFTER, configured=False)
   assert p.held
   assert state.commands == ['off', 'hold']
 
-  # Comma drops source and waits 90 s while the Jetson is off or rebooting: hold stays active onroad.
+  # Comma drops source and waits 90 s while the Jetson is off or rebooting: hold stays active.
   state.role, state.data = 'none', None
-  p.update(now=5.0, configured=False, offroad=False)
-  p.update(now=95.0, configured=False, offroad=False)
+  p.update(now=5.0, configured=False)
+  p.update(now=95.0, configured=False)
   assert p.held
   assert state.commands == ['off', 'hold']
 
   # Power returns and the Jetson attaches as USB-C host (comma is sink/ufp).
   state.role, state.data = 'sink', 'ufp'
-  p.update(now=96.0, configured=False, offroad=False)
+  p.update(now=96.0, configured=False)
   assert p.held and not p.settled
 
-  # After parking with an empty port, the hold releases after RELEASE_AFTER so a Chestnut can enumerate.
+  # Even if the host powers off again, the hold remains active until Jetlink is disabled (port.off()).
   state.role, state.data = 'none', None
-  p.update(now=100.0, configured=False, offroad=True)
+  p.update(now=100.0, configured=False)
+  p.update(now=200.0, configured=False)
   assert p.held
-  p.update(now=100.0 + port.RELEASE_AFTER, configured=False, offroad=True)
+  assert state.commands == ['off', 'hold']
+
+  p.off()
   assert not p.held
   assert state.commands == ['off', 'hold', 'off']
-
-
-def test_offroad_settled_host_rejudges_onroad_transition(monkeypatch):
-  from jetlink.comma import port
-
-  state = SimpleNamespace(role='source', data='dfp', commands=[])
-  monkeypatch.setattr(port, 'power_role', lambda: state.role)
-  monkeypatch.setattr(port, 'data_role', lambda: state.data)
-  monkeypatch.setattr(port, 'chestnut_attached', lambda ids: False)
-  monkeypatch.setattr(gadget, 'host_attached', lambda: False)
-  monkeypatch.setattr(gadget, 'read', lambda path: '')
-  monkeypatch.setattr(port, 'run_script', lambda cmd: state.commands.append(cmd) or True)
-
-  p = port.Port(frozenset())
-  p.update(now=0.0, configured=False, offroad=True)
-  p.update(now=port.SWAP_AFTER, configured=False, offroad=True)
-  assert p.held
-  state.role, state.data = 'none', None
-  p.update(now=4.0, configured=False, offroad=True)
-  p.update(now=4.0 + port.RELEASE_AFTER, configured=False, offroad=True)
-  assert not p.held and p.settled
-
-  # Reattaches as source/dfp offroad; once the drive starts, onroad re-judges and holds sink.
-  state.role, state.data = 'source', 'dfp'
-  p.update(now=10.0, configured=False, offroad=True)
-  assert not p.held
-  p.update(now=20.0, configured=False, offroad=False)
-  p.update(now=20.0 + port.SWAP_AFTER, configured=False, offroad=False)
-  assert p.held
-  assert state.commands == ['off', 'hold', 'off', 'hold']
 
 
 def test_host_present_rebind_skips_source_role_and_retries_after_cooldown(bus):
@@ -269,52 +242,6 @@ def test_loan_bounce_closes_dead_socket(bus, monkeypatch):
   reopened = bus.link.open()
   assert reopened is not first
   assert bus.link.loan is fresh_loan
-
-
-def test_offroad_to_onroad_leaves_active_sink_timers_untouched(monkeypatch):
-  from jetlink.comma import port
-
-  state = SimpleNamespace(role='sink', data='ufp')
-  monkeypatch.setattr(port, 'power_role', lambda: state.role)
-  monkeypatch.setattr(port, 'data_role', lambda: state.data)
-  monkeypatch.setattr(gadget, 'host_attached', lambda: False)
-  monkeypatch.setattr(gadget, 'read', lambda path: '')
-  monkeypatch.setattr(port, 'run_script', lambda cmd: True)
-
-  p = port.Port(frozenset())
-  p.update(now=10.0, configured=True, offroad=True)
-  assert p.roles_since == 10.0
-  p.update(now=25.0, configured=True, offroad=False)
-  assert p.roles_since == 10.0
-
-
-def test_offroad_to_onroad_during_release_gap_rejudges_port(monkeypatch):
-  from jetlink.comma import port
-
-  state = SimpleNamespace(role='source', data='dfp', commands=[])
-  monkeypatch.setattr(port, 'power_role', lambda: state.role)
-  monkeypatch.setattr(port, 'data_role', lambda: state.data)
-  monkeypatch.setattr(port, 'chestnut_attached', lambda ids: False)
-  monkeypatch.setattr(gadget, 'host_attached', lambda: False)
-  monkeypatch.setattr(gadget, 'read', lambda path: '')
-  monkeypatch.setattr(port, 'run_script', lambda cmd: state.commands.append(cmd) or True)
-
-  p = port.Port(frozenset())
-  p.update(now=0.0, configured=False, offroad=True)
-  p.update(now=port.SWAP_AFTER, configured=False, offroad=True)
-  state.role, state.data = 'none', None
-  p.update(now=4.0, configured=False, offroad=True)
-  p.update(now=4.0 + port.RELEASE_AFTER, configured=False, offroad=True)
-  assert not p.held and p.settled
-
-  # Drive starts during the brief disconnect gap right after _release() before Rd reattaches.
-  p.update(now=9.2, configured=False, offroad=False)
-  assert not p.settled
-  state.role, state.data = 'source', 'dfp'
-  p.update(now=9.4, configured=False, offroad=False)
-  p.update(now=9.4 + port.SWAP_AFTER, configured=False, offroad=False)
-  assert p.held
-  assert state.commands == ['off', 'hold', 'off', 'hold']
 
 
 def test_cold_start_recovers_when_host_present_stuck_before_enumeration(bus):

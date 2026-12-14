@@ -77,9 +77,10 @@ while cruise or Always On Lateral is active); stay ready to take control during 
 switch. Set Jetlink to **Off** while parked to stop using the remote connection.
 
 After a working USB connection drops, the comma keeps trying to reconnect
-while Small runs. While driving, a USB-C device hold stays active until a host
-returns or the car parks so an unpowered or rebooting USB-C host is not forced
-back into device mode. If the USB controller stays un-enumerated for 20 seconds,
+while Small runs. While Jetlink is enabled, a USB-C device hold stays active
+both parked and driving until Jetlink is turned off, so an unpowered or
+rebooting USB-C host (such as a Jetson) is never forced back into device mode.
+If the USB controller stays un-enumerated for 20 seconds,
 the comma can present its USB device again once while the host is absent and
 periodically (every 60 seconds) once a host is present as USB-C sink. A new
 handshake resets these limits. Check the route log for `USB reconnect` if Small

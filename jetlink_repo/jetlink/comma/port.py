@@ -229,16 +229,15 @@ class Port:
     self.charge_since = 0.0
     self.said_hot = False
     self.temp: float | None = None
-    self.was_offroad: bool | None = None
 
-  def update(self, now: float | None = None, configured: bool = False, charge: bool = False,
-             offroad: bool = True) -> None:
+  def update(self, now: float | None = None, configured: bool = False, charge: bool = False) -> None:
     """configured: a host had the gadget configured at the last cycle, so the
     device side is on. charge: the link is set to iOS with phone charging on,
     so a host that powers the comma is asked to charge from it instead.
-    offroad: while driving, a sink hold is kept until a host returns or the
-    car parks, so a rebooting or unpowered USB-C host cannot lose the role
-    toss back to the comma after RELEASE_AFTER."""
+    Once held as a device, the hold stays active while Jetlink is enabled
+    (offroad and onroad) until Jetlink is disabled or stops, so an unpowered
+    or booting USB-C host (such as a Jetson) is never forced back into device
+    mode."""
     if not self.cleared:
       # whatever an owner killed mid-hold left behind. Not under a live link:
       # an owner started after one that died can find a borrower still on the
@@ -264,18 +263,6 @@ class Port:
       self.roles, self.roles_since = (role, data), now
     if role != self.role:
       self.role, self.role_since = role, now
-    if self.was_offroad is True and not offroad:
-      # A sink-only/unpowered USB-C host may have exhausted the short offroad
-      # hold before the drive started (including during the brief disconnect
-      # gap right after _release()); re-judge once onroad so the comma does not
-      # stay stuck hosting it for the trip, without disturbing an active sink.
-      if not self.held and self.settled and role != 'sink':
-        self.settled = False
-        self.roles_since = now
-    elif self.was_offroad is False and offroad and self.held and role not in ATTACHED:
-      # Start the parked release window afresh once the trip ends.
-      self.role_since = now
-    self.was_offroad = offroad
     lasted = now - self.role_since
     if role in ATTACHED:
       self.plugged = True
@@ -291,10 +278,6 @@ class Port:
     if self.held:
       if role == 'sink':
         self.settled = False   # a host came back
-      elif offroad and role != 'source' and lasted >= RELEASE_AFTER:
-        self._release()
-        # the accessory reattaches in a moment; time the gap afresh
-        self.role_since, self.plugged = now, True
     elif data == 'dfp' or (role == 'source' and data != 'ufp'):
       # the comma is the host, which only a chestnut should make it. The
       # source is held at sink; a sink is asked over USB PD. A source that is

@@ -346,11 +346,8 @@ class Controls:
       return
     # external receiver (10 Hz) when it is alive, otherwise the internal one (1 Hz); never both
     gps_service = 'gpsLocationExternal' if self.sm.alive['gpsLocationExternal'] else 'gpsLocation'
-    if self.calibrated_pose is not None and self.sm.updated[gps_service]:
-      gps = self.sm[gps_service]
-      self.pitch_offset_learner.update(self.sm.logMonoTime[gps_service] * 1e-9, float(self.calibrated_pose.orientation.xyz[1]),
-                                       float(self.sm['carState'].vEgo), bool(self.sm.valid[gps_service] and gps.hasFix),
-                                       float(gps.altitude), float(gps.verticalAccuracy))
+    pitch = float(self.calibrated_pose.orientation.xyz[1]) if self.calibrated_pose is not None else None
+    self.pitch_offset_learner.update_from_motion(self.sm, gps_service, pitch, self.pose_calibrator.calib_valid)
     self.save_pitch_offset()
 
   def save_pitch_offset(self, force=False):

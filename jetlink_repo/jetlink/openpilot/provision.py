@@ -38,6 +38,7 @@ from jetlink.openpilot import link
 # The owner presented the gadget; a box that is asleep answers the bind in
 # about 8 s, one that is off never does and the next run will find it
 WAKE_TIMEOUT = 20.0
+PROVISION_WAKE_TIMEOUT = 30.0
 
 
 class ProvisioningRun:
@@ -231,7 +232,7 @@ class ProvisioningRun:
     try:
       if not self.open_link():
         raise RuntimeError("could not open the link")
-      if not self.wait_for_jetson():
+      if not self.wait_for_jetson(WAKE_TIMEOUT):
         raise TimeoutError(f"no jetson attached within {WAKE_TIMEOUT:.0f} s")
       # a hello first: the gadget can have stayed bound since the last
       # borrower, and the server's session with it. This client's seqs start
@@ -247,10 +248,10 @@ class ProvisioningRun:
 
   # -- one run --------------------------------------------------------------
 
-  def wait_for_jetson(self) -> bool:
-    """Has a host enumerated within WAKE_TIMEOUT? A sleeping Jetson wakes to the bind."""
-    return gadget.wait_for_host(WAKE_TIMEOUT, bounce=self.bounce, should_stop=lambda: self.stop,
-                                mode=self.parts.settings.mode())
+  def wait_for_jetson(self, timeout: float = PROVISION_WAKE_TIMEOUT) -> bool:
+    """Has a host enumerated within `timeout`? A sleeping Jetson wakes to the bind."""
+    return gadget.wait_for_host(timeout, bounce=self.bounce, should_stop=lambda: self.stop,
+                                mode=self.parts.settings.mode(), recovery={'host absent': 0.0})
 
   def bounce(self) -> bool:
     """Ask the owner to bounce the gadget, over the lease. On a phone's cable
@@ -290,8 +291,8 @@ class ProvisioningRun:
     try:
       if not self.open_link():
         return False
-      if not self.wait_for_jetson():
-        self.log.warning("jetlink: no jetson within %.0f s, leaving it for the next run", WAKE_TIMEOUT)
+      if not self.wait_for_jetson(WAKE_TIMEOUT):
+        self.log.warning("jetlink: no jetson within %.0f s, leaving it for the next run", PROVISION_WAKE_TIMEOUT)
         self.close_link()
         self.without_jetson()
         return False

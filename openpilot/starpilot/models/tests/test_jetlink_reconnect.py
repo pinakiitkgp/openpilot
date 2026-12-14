@@ -1,4 +1,5 @@
 """Exercise modeld's USB wait loop with a simulated controller and gadget owner."""
+import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -218,10 +219,59 @@ def test_refused_bounce_does_not_spend_recovery_budget(bus):
 def test_stale_open_client_closed_when_host_detached(bus):
   client = drop(bus)
   client.dead = False
-  client.t.ep_out = 7
-  reopened = bus.link.open()
-  assert reopened is not client
-  assert client.dead
+  r_fd, w_fd = os.pipe()
+  client.t.ep_out = r_fd
+  try:
+    reopened = bus.link.open()
+    assert reopened is not client
+    assert client.dead
+    assert client.t.ep_out == -1
+  finally:
+    if client.t.ep_out == r_fd:
+      os.close(r_fd)
+    os.close(w_fd)
+
+
+def test_connect_patiently_reopens_immediately_when_bounce_closes_loan(bus, monkeypatch):
+  from jetlink.comma import lending
+
+  conn = Mock()
+  conn.sendall.side_effect = BrokenPipeError('owner gone')
+  loan = lending.Loan(conn, bytearray(), '/unused', 'test-udc')
+  bus.link.loan = loan
+  bus.cc, bus.pr, bus.state = 1, 'sink', 'not attached'
+
+  def fresh_bounce():
+    bus.bounces.append((bus.now, bus.cc))
+    bus.state = 'configured'
+    return True
+
+  fresh_loan = Mock(cable=False, closed=False, mount='/unused', udc='test-udc', bounce=fresh_bounce)
+  monkeypatch.setattr(lending, 'borrow', lambda name, timeout: fresh_loan)
+
+  client = link.connect_patiently(bus.link)
+  assert bus.link.loan is fresh_loan
+  assert bus.state == 'configured'
+  assert not client.dead
+  assert bus.now < link.CONNECT_TIMEOUT
+
+
+def test_provisioning_wait_for_jetson_recovers_stalled_host(bus):
+  from jetlink.openpilot import provision
+
+  run = provision.ProvisioningRun(SimpleNamespace(log=Mock(), settings=SimpleNamespace(mode=lambda: 'usb')))
+  run.client = Mock(rebind=bus.link.loan.bounce)
+
+  # Unplugged while parked: host-absent recovery does not fire when cc == 0.
+  bus.cc, bus.state, bus.recover = 0, 'not attached', True
+  assert run.wait_for_jetson() is False
+  assert not bus.bounces
+
+  # Host present on CC while parked: recovers after STALLED_ENUMERATION within PROVISION_WAKE_TIMEOUT.
+  bus.cc, bus.pr, bus.state, bus.recover = 1, 'sink', 'not attached', True
+  assert run.wait_for_jetson() is True
+  assert len(bus.bounces) == 1
+  assert bus.state == 'configured'
 
 
 def test_loan_bounce_closes_dead_socket(bus, monkeypatch):

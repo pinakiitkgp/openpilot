@@ -220,14 +220,23 @@ def connect_patiently(link: Link, should_stop=None):
     except Exception as e:
       client, last = None, e
     if client is not None:
+      loan = link.loan
       # over a phone's cable wait_for_host returns at once and a TCP client's
       # rebind is a no-op, so its network interface is never bounced
       if gadget.wait_for_host(max(0.0, deadline - time.monotonic()), bounce=client.rebind,
-                              should_stop=should_stop, recovery=link.usb_recovery,
+                              should_stop=lambda: ((should_stop is not None and should_stop())
+                                                   or (loan is not None and loan.closed)),
+                              recovery=link.usb_recovery,
                               report=lambda: link.log.warning("jetlink: gadget up, waiting for the jetson to enumerate")):
         return client
       if should_stop is not None and should_stop():
         raise InterruptedError("stopping the Jetlink join")
+      if loan is not None and loan.closed and time.monotonic() < deadline:
+        link.log.warning("jetlink: loan closed while waiting for the jetson, reopening link")
+        time.sleep(CONNECT_DELAY)
+        if should_stop is not None and should_stop():
+          raise InterruptedError("stopping the Jetlink join")
+        continue
       if link.loan is not None and not link.loan.cable:
         pr = gadget.power_role()
         role_note = f", pr {pr}" if pr else ""

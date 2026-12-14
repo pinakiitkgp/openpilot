@@ -261,7 +261,7 @@ class TestHondaStockAol(unittest.TestCase):
         self.normal_engage(brake=1)
         self.assertEqual(self.safety.aol_get_permission_mask(), 0)
         self.safety.aol_set_host_request(0)
-        self.safety.set_timer(1_300_001)  # no host request within the pending timeout
+        self.safety.set_timer(2_000_001)  # no host request within the pending timeout
         self.stream(cruise=1, request=False)
         self.safety.aol_set_host_request(0)
         self.assertEqual(self.safety.aol_get_permission_mask(), 0)
@@ -501,7 +501,7 @@ class TestHondaStockAol(unittest.TestCase):
           self.assertEqual(self.safety.aol_get_permission_mask(), 0)
           self.safety.aol_set_host_request(0)
           if loss in ("heartbeat_expired", "eps_source", "gear_source", "main_source", "host_expired"):
-            self.safety.set_timer(1_300_001)
+            self.safety.set_timer(2_000_001)
             source = {"eps_source": "STEER_STATUS", "gear_source": case[6],
                       "main_source": "SCM_BUTTONS" if self.alt else "SCM_FEEDBACK"}.get(loss)
             self.stream(cruise=1, omit=source, request=False)
@@ -531,7 +531,7 @@ class TestHondaStockAol(unittest.TestCase):
 
   def test_pending_grant_clock_wrap_and_deadline(self):
     for case in CASES:
-      for delay in (100_000, 300_000, 300_001):
+      for delay in (100_000, 300_000, 1_000_000, 1_000_001):
         with self.subTest(case=case[0], delay=delay):
           self.configure(case)
           self.safety.set_timer(0xffff_0000)
@@ -545,7 +545,38 @@ class TestHondaStockAol(unittest.TestCase):
           self.safety.set_aol_test_heartbeat(True)
           self.safety.aol_set_host_request(1)
           self.assertEqual(self.safety.aol_get_permission_mask(),
-                           int(self.scoped and delay <= 300_000))
+                           int(self.scoped and delay <= 1_000_000))
+
+  def pending_grant_then_request_after(self, case, delay):
+    self.configure(case)
+    self.safety.set_aol_test_heartbeat(False)
+    self.stream(request=False)
+    self.stream(lkas=1, request=False)  # pending grant at 1_000_000
+    self.safety.set_timer(1_000_000 + delay)
+    self.stream(lkas=1, request=False)  # fresh sources, held level, no host request yet
+    self.safety.aol_set_host_request(0)
+    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+    self.safety.set_aol_test_heartbeat(True)
+
+  def test_pending_grant_waits_one_second_for_first_host_request(self):
+    # Issue 274 case 2: the host sends no request while OverrideLockoutHold is active (0.3 s after a hard press).
+    for case in CASES:
+      for delay in (310_000, 500_000, 900_000, 990_000, 1_000_000, 1_000_001):
+        with self.subTest(case=case[0], delay=delay):
+          self.pending_grant_then_request_after(case, delay)
+          self.safety.aol_set_host_request(1)
+          self.assertEqual(self.safety.aol_get_permission_mask(), int(self.scoped and delay <= 1_000_000))
+
+  def test_request_staleness_after_first_request_is_still_300ms(self):
+    for case in CASES:
+      for stale in (300_000, 300_001):
+        with self.subTest(case=case[0], stale=stale):
+          self.pending_grant_then_request_after(case, 900_000)
+          self.safety.aol_set_host_request(1)
+          self.assertEqual(self.safety.aol_get_permission_mask(), 1 if self.scoped else 0)
+          self.safety.set_timer(1_000_000 + 900_000 + stale)
+          self.stream(lkas=1, request=False)
+          self.assertEqual(self.safety.aol_get_permission_mask(), int(self.scoped and stale <= 300_000))
 
   def test_each_eps_status_preserves_only_documented_lateral_states(self):
     for case in CASES:

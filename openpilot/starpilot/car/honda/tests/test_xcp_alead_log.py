@@ -141,6 +141,80 @@ def test_slot_out_carries_track_ids_and_leadtwo_empty():
   assert rig.policy.alead_xcp_out[1] == {}
 
 
+def _gate_run(rig, ax, n, *, a_lead_k=0.0, **kw):
+  """n cycles of constant XCP ax (a_ego 0); returns per-cycle slot validity (non-empty alead_xcp_out) and the last lead dict."""
+  vals = []
+  for _ in range(n):
+    out = rig.step(target(ax, **kw), a_ego=0.0)
+    vals.append(rig.policy.alead_xcp_out[0] != {})
+  return vals, out
+
+
+def _offset_ax(rig, offset):
+  """XCP ax that lands `offset` m/s^2 away from the aLeadK the next cycle will publish (aLeadK is steady for a constant-v lead)."""
+  return rig._a_lead_k + offset
+
+
+def _gate_rig():
+  rig = Rig()
+  for _ in range(5):
+    out = rig.step(target(0.0), a_ego=0.0)
+  rig._a_lead_k = out['aLeadK']
+  return rig
+
+
+def test_gate_agreement_within_1p0_stays_valid():
+  rig = _gate_rig()
+  vals, _ = _gate_run(rig, _offset_ax(rig, 0.9), 60)
+  assert all(vals)
+
+
+def test_gate_steady_offset_goes_invalid_at_exactly_1s():
+  rig = _gate_rig()
+  vals, _ = _gate_run(rig, _offset_ax(rig, 1.5), 40)
+  # cycle 1 is the first deviating cycle (t=0); 1.0 s later = cycle 21 is the first invalid one. (rate limit makes cycle 1 ramp, so
+  # use cycles after the ramp: it reaches 1.5 within 2 cycles at 0.75/step.)
+  first_bad = vals.index(False) + 1
+  assert all(vals[:first_bad - 1]) and not any(vals[first_bad - 1:])
+  assert first_bad == 22  # ramp: first cycle diff 0.75 (agrees), deviation run starts on cycle 2 -> invalid on cycle 22
+
+
+def test_gate_recovers_after_1s_of_agreement():
+  rig = _gate_rig()
+  _gate_run(rig, _offset_ax(rig, 1.5), 40)
+  assert rig.policy.alead_xcp_out[0] == {}
+  vals, _ = _gate_run(rig, _offset_ax(rig, 0.0), 40)
+  first_ok = vals.index(True) + 1
+  # rate limit ramps back at 0.75/step: cycle 1 is already 0.75 away (agrees), so the agreement run starts on cycle 1 -> valid on
+  # cycle 21, exactly 1.0 s later
+  assert first_ok == 21 and all(vals[first_ok - 1:]) and not any(vals[:first_ok - 1])
+
+
+def test_gate_short_spike_stays_valid():
+  rig = _gate_rig()
+  allv = []
+  for _ in range(3):
+    v, _ = _gate_run(rig, _offset_ax(rig, 0.0), 10)
+    allv += v
+    v, _ = _gate_run(rig, _offset_ax(rig, 1.5), 15)  # 0.75 s of disagreement
+    allv += v
+  assert all(allv)
+
+
+def test_gate_track_change_resets_timers():
+  rig = _gate_rig()
+  _gate_run(rig, _offset_ax(rig, 1.5), 40)
+  assert rig.policy.alead_xcp_out[0] == {}
+  # new XCP slot/rtid: state reset, valid at once (value is within 1.0 of aLeadK after the reset: clamped raw, no ramp)
+  vals, _ = _gate_run(rig, _offset_ax(rig, 0.0), 1, slot=34, rtid=404)
+  assert vals == [True]
+  # 15 deviating cycles on the old key then switching key must not carry the deviation count over
+  rig2 = _gate_rig()
+  _gate_run(rig2, _offset_ax(rig2, 1.5), 15)
+  vals, _ = _gate_run(rig2, _offset_ax(rig2, 1.5), 15, slot=34, rtid=404)
+  assert all(vals)
+
+
 def test_custom_capnp_message_roundtrip_and_defaults():
   from openpilot.cereal import log, messaging
   msg = messaging.new_message('starpilotRadarState')

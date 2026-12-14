@@ -367,7 +367,7 @@ def test_gauge_numeric_value_with_reduction_stays_inside_bounds(cx):
   assert out + text_w / 2 + 9. + red_w <= CONTENT.x + CONTENT.width + .01
 
 
-# --- road-following lane lines -------------------------------------------------------------------------------------------
+# --- lane-line confidence -------------------------------------------------------------------------------------------
 
 def _line_calls(monkeypatch, **kw):
   """Every draw_line_ex call of one 'off'-style lane line, as ((x0, y0), (x1, y1), width, alpha)."""
@@ -388,22 +388,9 @@ def _badge_calls(monkeypatch, road):
   return [str(c) for c in rl.mock_calls]
 
 
-def test_no_road_and_a_dead_straight_confident_road_draw_the_same(monkeypatch):
-  assert _line_calls(monkeypatch) == _line_calls(monkeypatch, bend=None, alpha=1.)
-  assert _badge_calls(monkeypatch, None) == _badge_calls(monkeypatch, theme.RoadView(0., 1., 1.))
-
-
-def test_curvature_bends_the_far_end_the_right_way_and_leaves_the_near_end(monkeypatch):
-  left = theme.road_bend(theme.RoadView(.01, 1., 1.), 60.)
-  right = theme.road_bend(theme.RoadView(-.01, 1., 1.), 60.)
-  assert left(1.) == right(1.) == 0.
-  assert left(theme.ROAD_FAR) == pytest.approx(-theme.ROAD_BEND_MAX * 60.)  # left curve: far end shifts left (smaller x)
-  assert right(theme.ROAD_FAR) == pytest.approx(theme.ROAD_BEND_MAX * 60.)
-  assert theme.road_bend(theme.RoadView(.5, 1., 1.), 60.)(theme.ROAD_FAR) == left(theme.ROAD_FAR)  # capped
-  straight = _line_calls(monkeypatch)
-  bent = _line_calls(monkeypatch, bend=left)
-  assert bent[-1][1][0] < straight[-1][1][0] and bent[0][0] == straight[0][0]
-  assert theme.road_bend(None, 60.)(5.) == 0.
+def test_no_road_and_a_fully_confident_road_draw_the_same(monkeypatch):
+  assert _line_calls(monkeypatch) == _line_calls(monkeypatch, alpha=1.)
+  assert _badge_calls(monkeypatch, None) == _badge_calls(monkeypatch, theme.RoadView(1., 1.))
 
 
 def test_lane_line_alpha_follows_probability(monkeypatch):
@@ -414,53 +401,17 @@ def test_lane_line_alpha_follows_probability(monkeypatch):
   assert [c[3] for c in faint] == [int(c[3] * .25) for c in full] and faint[0][3] < full[0][3]
 
 
-def test_lead_stays_on_the_far_end_of_the_bent_road(monkeypatch):
-  xs = []
-  from unittest.mock import MagicMock
-  monkeypatch.setattr(theme, 'rl', MagicMock())
-  monkeypatch.setattr(theme, '_vector_car', lambda cx, *a: xs.append(cx))
-  monkeypatch.setattr(theme, 'lead_sprite', lambda *a: None)
-  for road in (None, theme.RoadView(.01, 1., 1.)):
-    theme.lead_badge(Fonts(), CONTENT, True, None, theme.STEADY, now=1., personality='standard', road=road)
-  assert xs[1] < xs[0]
+def _sm(probs):
+  return {'modelV2': SimpleNamespace(laneLineProbs=probs)}
 
 
-def _sm(xs, ys, probs):
-  pos = SimpleNamespace(x=xs, y=ys)
-  return {'modelV2': SimpleNamespace(position=pos, laneLineProbs=probs)}
-
-
-def test_road_view_from_model_reads_curvature_and_probs_and_never_raises():
-  xs = [float(i * 5) for i in range(0, 21)]
-  theme._road_state.update(curv=0., last=None)
-  road = theme.road_view_from_model(_sm(xs, [.5 * .004 * x * x for x in xs], [0., .9, .3, 0.]), 10.)
-  assert road.curvature == pytest.approx(.004) and (road.left_prob, road.right_prob) == (.9, .3)
-  assert theme.road_view_from_model(_sm(xs, [-.5 * .05 * x * x for x in xs], [0., 2., -1., 0.]), 10.05).curvature > -.02 - 1e-9
-  for bad in (None, {}, {'modelV2': None}, _sm([], [], [0, 1, 1]), _sm(xs, xs[:3], [0, 1, 1]), _sm(xs, xs, [0, 1]),
-              _sm(xs, [float('nan')] * len(xs), [0, 1, 1]), _sm(xs, xs, [0, float('nan'), 1]), _sm(xs[::-1], xs, [0, 1, 1]),
-              _sm('abc', 'abc', [0, 1, 1]), SimpleNamespace()):
-    assert theme.road_view_from_model(bad, 11.) is None
-
-
-def test_road_curvature_is_low_passed(monkeypatch):
-  xs = [float(i * 5) for i in range(0, 21)]
-  theme._road_state.update(curv=0., last=None)
-  theme.road_view_from_model(_sm(xs, [0.] * len(xs), [0, 1, 1]), 1.)
-  step = theme.road_view_from_model(_sm(xs, [.5 * .01 * x * x for x in xs], [0, 1, 1]), 1.1).curvature
-  assert 0. < step < .01 * .5
-  later = theme.road_view_from_model(_sm(xs, [.5 * .01 * x * x for x in xs], [0, 1, 1]), 3.).curvature
-  assert later == pytest.approx(.01, rel=.01) or later > step
-
-
-def test_turn_angle_follows_the_curve_and_is_capped():
-  zc = 2.5
-  left = theme.road_turn_angle(theme.road_bend(theme.RoadView(.004, 1., 1.), 60.), _y, zc)
-  right = theme.road_turn_angle(theme.road_bend(theme.RoadView(-.004, 1., 1.), 60.), _y, zc)
-  assert left < 0 < right and left == pytest.approx(-right)  # raylib: clockwise is positive, a left curve turns the car counter-clockwise
-  big = theme.road_turn_angle(theme.road_bend(theme.RoadView(.5, 1., 1.), 600.), _y, zc)
-  assert big == -theme.ROAD_TURN_MAX
-  assert theme.road_turn_angle(theme.road_bend(theme.RoadView(0., 1., 1.), 60.), _y, zc) == 0.
-  assert theme.road_turn_angle(theme.road_bend(None, 60.), _y, zc) == 0.
+def test_road_view_from_model_reads_lane_probs_and_never_raises():
+  road = theme.road_view_from_model(_sm([0., .9, .3, 0.]))
+  assert (road.left_prob, road.right_prob) == (.9, .3)
+  clipped = theme.road_view_from_model(_sm([0., 2., -1., 0.]))
+  assert (clipped.left_prob, clipped.right_prob) == (1., 0.)
+  for bad in (None, {}, {'modelV2': None}, _sm([0, 1]), _sm([0, float('nan'), 1]), _sm('abc'), SimpleNamespace()):
+    assert theme.road_view_from_model(bad) is None
 
 
 def _sprite_calls(monkeypatch, road):
@@ -477,23 +428,9 @@ def _sprite_calls(monkeypatch, road):
   return [str(c) for c in rl.mock_calls], [c for c in rl.draw_texture_pro.call_args_list]
 
 
-def test_straight_road_draws_the_sprite_exactly_as_without_a_road(monkeypatch):
+def test_confident_road_draws_the_sprite_exactly_as_without_a_road(monkeypatch):
   none_calls, _ = _sprite_calls(monkeypatch, None)
-  straight_calls, tex = _sprite_calls(monkeypatch, theme.RoadView(0., 1., 1.))
-  assert none_calls == straight_calls
-  assert all(c.args[4] == 0. for c in tex)
-  assert theme.road_turn(theme.road_bend(theme.RoadView(0., 1., 1.), 60.), _y, 2.5) == 0.
-
-
-def test_curve_squeezes_the_upright_sprite_by_turn_amount(monkeypatch):
-  _, flat = _sprite_calls(monkeypatch, None)
-  calls, mild = _sprite_calls(monkeypatch, theme.RoadView(.002, 1., 1.))
-  _, full = _sprite_calls(monkeypatch, theme.RoadView(.01, 1., 1.))
-  _, right = _sprite_calls(monkeypatch, theme.RoadView(-.01, 1., 1.))
-  for run in (mild, full, right):
-    assert all(c.args[4] == 0. for c in run)  # never rotated
-    assert run[0].args[3] == (0, 0)
-  w = lambda run: run[0].args[2].width
-  assert w(flat) > w(mild) > w(full) == pytest.approx(w(right))
-  assert w(full) == pytest.approx(w(flat) * (1 - theme.ROAD_YAW_SQUASH))
-  assert any('begin_scissor_mode' in c for c in calls)  # tread animation still drawn
+  full_calls, tex = _sprite_calls(monkeypatch, theme.RoadView(1., 1.))
+  assert none_calls == full_calls
+  assert all(c.args[4] == 0. and c.args[3] == (0, 0) for c in tex)
+  assert any('begin_scissor_mode' in c for c in full_calls)  # tread animation still drawn

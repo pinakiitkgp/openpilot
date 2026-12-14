@@ -392,7 +392,7 @@ class ProjectionOnroad:
     self._theme.overlay(self.fonts, content, state, lead_present, lead=lead, trend=trend, cue=cue,
                         personality=getattr(self.native.ui_state, 'personality', None),
                         lane_state=lane, long_label=long_label, max_text=max_text,
-                        road=self._straight_road(ui.sm))
+                        road=self._theme.road_view_from_model(ui.sm))
 
   PARAMS_REFRESH_S = 1.  # the ICBM toggle is re-read at most this often, not once per frame
 
@@ -402,13 +402,6 @@ class ProjectionOnroad:
     if cached is None or cached[0] is not ui.params or cached[1] is not ui.CP or now - cached[2] >= self.PARAMS_REFRESH_S:
       cached = self._icbm_cache = (ui.params, ui.CP, now, icbm_on(ui.CP, ui.params))
     return cached[3]
-
-  def _straight_road(self, sm):
-    """The model's lane-line confidence for the badge, with the road kept straight: bending the road and turning the
-    lead car read as driving off the lane (owner, 2026-12-13)."""
-    import dataclasses
-    road = self._theme.road_view_from_model(sm, time.monotonic())
-    return None if road is None else dataclasses.replace(road, curvature=0.)
 
   def _long_chips(self, ui, state):
     """('Alpha Long' | 'Stock Long + ICBM' | 'Stock Long' | None, ICBM MAX text or None) for the overlay."""

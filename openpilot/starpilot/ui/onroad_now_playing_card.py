@@ -373,8 +373,11 @@ def nfc(text):
 
 
 class NowPlayingWidget:
-  def __init__(self, fonts, clock=time.time, ticks=time.monotonic):  # noqa: TID251 epoch-ms track anchors
+  def __init__(self, fonts, clock=time.time, ticks=time.monotonic, *, headless_context=False):  # noqa: TID251 epoch-ms track anchors
     self.fonts = fonts
+    # A headless EGL context never sets raylib's window-ready flag, but its textures are valid.
+    self._headless_context = headless_context
+    self._metrics = None  # ((title, artist, font scale), (title_width, artist_width)): measured once per song
     self.text = TrackText(fonts)
     self.clock = clock
     self.ticks = ticks
@@ -392,6 +395,9 @@ class NowPlayingWidget:
     # frame flushed the GPU batch twice and cost about 12% of the car view's frame time while driving (10-26 profile).
     self._line_texture = None  # (key, render texture)
     self._line_wanted = None  # key the last frame scrolled; prepare() draws it before the next frame
+
+  def _ready(self):
+    return rl.is_window_ready() or self._headless_context
 
   def press(self, name):
     """The finger went down on a button."""
@@ -464,7 +470,7 @@ class NowPlayingWidget:
   def prepare(self):
     """Before the frame's render target is bound: draws the line the last frame scrolled into its texture."""
     wanted, self._line_wanted = self._line_wanted, None
-    if wanted is None or not rl.is_window_ready():
+    if wanted is None or not self._ready():
       self._drop_line()
       return
     if self._line_texture is not None and self._line_texture[0] == wanted:
@@ -490,17 +496,17 @@ class NowPlayingWidget:
     self._line_texture = (wanted, texture)
 
   def _drop_line(self):
-    if self._line_texture is not None and rl.is_window_ready():
+    if self._line_texture is not None and self._ready():
       rl.unload_render_texture(self._line_texture[1])
     self._line_texture = None
 
   def _drop_cover(self):
-    if self._cover is not None and self._cover[1] is not None and rl.is_window_ready():
+    if self._cover is not None and self._cover[1] is not None and self._ready():
       rl.unload_texture(self._cover[1])
     self._cover = None
 
   def _drop_old_cover(self):
-    if self._old_cover is not None and rl.is_window_ready():
+    if self._old_cover is not None and self._ready():
       rl.unload_texture(self._old_cover[0])
     self._old_cover = None
 
@@ -561,8 +567,11 @@ class NowPlayingWidget:
     fade = _ease((now - self._line[1]) / TITLE_FADE)
     color = _faded(TEXT, fade)
     size, dot = 28, 34
-    title_width = self.text.measure(title, FontRole.SEMI_BOLD, size, 'title').width
-    artist_width = self.text.measure(artist, FontRole.SEMI_BOLD, size, 'artist').width if artist else 0
+    metrics_key = (title, artist, self.fonts.profile.font_scale)
+    if self._metrics is None or self._metrics[0] != metrics_key:
+      self._metrics = (metrics_key, (self.text.measure(title, FontRole.SEMI_BOLD, size, 'title').width,
+                                     self.text.measure(artist, FontRole.SEMI_BOLD, size, 'artist').width if artist else 0))
+    title_width, artist_width = self._metrics[1]
     line_width = title_width + (dot + artist_width if artist else 0)
     width = rect.width - 2 * PAD
     top = rect.y + LINE_Y - 18

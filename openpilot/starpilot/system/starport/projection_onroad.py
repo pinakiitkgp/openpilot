@@ -259,6 +259,7 @@ class ProjectionOnroad:
         self.onroad.pip_layer = self._pip_layer
       self.map = None
       self.map_feed = None
+      self._map_navigating = False  # the map card shows only while navigation is active (set by prepare)
       self._map_lease = MapLeaseWriter()
       self._resources.callback(self._release_map)
       self._ensure_map()
@@ -271,7 +272,7 @@ class ProjectionOnroad:
         self.favorites = native.favorites(lambda: native.ui_state.started)
         self.favorites.bookmark = lambda: self.bookmark()
         self.favorites.card_bounds = getattr(getattr(self.onroad, 'navigation', None), 'bounds', None)
-        self.favorites.map_rect = lambda: self._map_placement() if self.map is not None else None
+        self.favorites.map_rect = lambda: self._map_placement() if self.map is not None and self._map_navigating else None
         self._resources.callback(self.favorites.close)
     except BaseException:
       self._resources.close()
@@ -297,8 +298,9 @@ class ProjectionOnroad:
     if shared is None:
       return
     shared.close()
-    self.onroad.now_playing = NowPlayingWidget(self.fonts)
+    self.onroad.now_playing = NowPlayingWidget(self.fonts, headless_context=True)
 
+  XCP_RETRY_S = 5.  # s between SubMaster creation attempts after a failure
   XCP_MAX_AGE, XCP_MATCH_M = .25, 4.  # s since the last xcpRadar; m between the XCP lead slot and radarState's dRel
 
   def _xcp_lead_speed(self, d_rel: float) -> float:
@@ -306,8 +308,15 @@ class ProjectionOnroad:
     radarState follows (op_lead, measured, within XCP_MATCH_M). NaN otherwise, so LeadTrend falls back to vEgo + vRel."""
     try:
       if getattr(self, '_xcp_sm', None) is None:
-        import cereal.messaging as messaging
-        self._xcp_sm = messaging.SubMaster(['xcpRadar'])
+        now = time.monotonic()
+        if now < getattr(self, '_xcp_retry_at', 0.):  # a failed import / SubMaster is retried every XCP_RETRY_S, not every frame
+          return math.nan
+        try:
+          import cereal.messaging as messaging
+          self._xcp_sm = messaging.SubMaster(['xcpRadar'])
+        except Exception:
+          self._xcp_retry_at = now + self.XCP_RETRY_S
+          return math.nan
       sm = self._xcp_sm
       sm.update(0)
       if sm.recv_frame['xcpRadar'] == 0 or time.monotonic() - sm.recv_time['xcpRadar'] > self.XCP_MAX_AGE:
@@ -385,10 +394,19 @@ class ProjectionOnroad:
                         lane_state=lane, long_label=long_label, max_text=max_text,
                         road=self._theme.road_view_from_model(ui.sm, time.monotonic()))
 
+  PARAMS_REFRESH_S = 1.  # the ICBM toggle is re-read at most this often, not once per frame
+
+  def _icbm_on(self, ui) -> bool:
+    now = time.monotonic()
+    cached = getattr(self, '_icbm_cache', None)
+    if cached is None or cached[0] is not ui.params or cached[1] is not ui.CP or now - cached[2] >= self.PARAMS_REFRESH_S:
+      cached = self._icbm_cache = (ui.params, ui.CP, now, icbm_on(ui.CP, ui.params))
+    return cached[3]
+
   def _long_chips(self, ui, state):
     """('Alpha Long' | 'Stock Long + ICBM' | 'Stock Long' | None, ICBM MAX text or None) for the overlay."""
     engaged = bool(state.engaged or state.stock_cruise_active)
-    on = icbm_on(ui.CP, ui.params) if ui.CP is not None else False
+    on = self._icbm_on(ui) if ui.CP is not None else False
     kind = long_state(ui.CP, engaged, on) if ui.CP is not None else None
     cruise = state.cruise_kph
     max_text = None
@@ -496,6 +514,7 @@ class ProjectionOnroad:
     if self.map is not None:
       self.map.close()
     self.map = self.map_feed = None
+    self._map_navigating = False
     self.onroad.map_layer = None
     self._map_lease.release()
 
@@ -559,11 +578,15 @@ class ProjectionOnroad:
     from openpilot.starpilot.system.starport.projection_favorites import destination_label
     data = self.map_feed.read(self.native.ui_state.sm, navigation_requested=requested,
                               destination=destination_label(document) if document is not None else None)
+    # No route, no destination, or an ended / cancelled navigation: the card is hidden and does no work.
+    self._map_navigating = bool(getattr(data, 'navigation_active', False))
+    if not self._map_navigating:
+      return
     self.map.prepare(data, placed['width'], placed['height'])
 
   def _map_layer(self, rect, state):
     placed = self._map_placement()
-    if placed is not None and self.map is not None:
+    if placed is not None and self.map is not None and self._map_navigating:
       self.map.draw(self.native.rl.Rectangle(placed['x'], placed['y'], placed['width'], placed['height']),
                     placed['opacity'] / 100.0)
       if state is not None and self.favorites is not None:

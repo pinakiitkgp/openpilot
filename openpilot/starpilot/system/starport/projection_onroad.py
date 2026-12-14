@@ -298,7 +298,7 @@ class ProjectionOnroad:
     if shared is None:
       return
     shared.close()
-    self.onroad.now_playing = NowPlayingWidget(self.fonts)
+    self.onroad.now_playing = NowPlayingWidget(self.fonts, headless_context=True)
 
   XCP_RETRY_S = 5.  # s between SubMaster creation attempts after a failure
   XCP_MAX_AGE, XCP_MATCH_M = .25, 4.  # s since the last xcpRadar; m between the XCP lead slot and radarState's dRel

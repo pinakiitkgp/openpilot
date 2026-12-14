@@ -118,11 +118,13 @@ CUE_HOLD_S = 1.0  # the gauge keeps stepping aside this long after its cue drops
 
 
 def merged_cue(state, data) -> str | None:
-  """The lead-car outline this gauge reading maps to: 'stopping' for the stop indicator, 'slowing' for the planner's lead-vehicle
-  and generic slowdown reasons (the same e2e_slowdown states the gauge already reads). Curves keep their own gauge."""
-  if data.indicator_type == IndicatorType.STOP_LIGHT:
+  """The lead-car outline this gauge reading maps to: 'stopping' for any stopping reading, 'slowing' for the lead-vehicle and
+  any slowing reading, whatever its indicator type (the generic e2e slowdown reading carries the curve road and chevrons).
+  Curve readings with other text (a speed number) keep their own gauge."""
+  text = data.text.upper()
+  if data.indicator_type == IndicatorType.STOP_LIGHT or text == 'STOPPING' or state.e2e_slowdown == 'Stopping':
     return 'stopping'
-  if data.indicator_type == IndicatorType.LEAD or (state.e2e_slowdown == 'Slowing' and data.text == 'SLOWING'):
+  if data.indicator_type == IndicatorType.LEAD or text == 'SLOWING' or state.e2e_slowdown == 'Slowing':
     return 'slowing'
   return None
 

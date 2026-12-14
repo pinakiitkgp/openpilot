@@ -137,3 +137,44 @@ def test_comma_screen_without_a_badge_is_unchanged():
   assert gauge.merged_cue is None
   clock.t += .1
   assert _render(gauge, cem_state(), None).called
+
+
+def _render_data(gauge, sample, data):
+  with patch.object(cem, 'gauge_data', return_value=data), patch.object(gauge, '_render_unified_road') as draw:
+    gauge.render(sample)
+  return draw
+
+
+def test_curve_type_slowing_reading_steps_aside_with_the_badge_and_draws_without_it():
+  slowing = cem.AetherGaugeData('SLOWING', color=cem.COLOR_REDUCTION, indicator_type=IndicatorType.ROAD_CURVE, indicator_value=.01)
+  gauge = _gauge(Clock())
+  draw = _render_data(gauge, cem_state(), slowing)
+  assert not draw.called and gauge.merged_cue == 'slowing'
+  gauge = _gauge(Clock(), badge=False)
+  assert _render_data(gauge, cem_state(), slowing).called and gauge.merged_cue is None
+  gauge = _gauge(Clock(), badge=None)
+  assert _render_data(gauge, cem_state(), slowing).called and gauge.merged_cue is None  # comma screen unchanged
+
+
+def test_stopping_text_and_e2e_states_map_whatever_the_indicator_type():
+  curve = lambda text: cem.AetherGaugeData(text, indicator_type=IndicatorType.ROAD_CURVE)
+  assert cem.merged_cue(cem_state(), curve('STOPPING')) == 'stopping'
+  assert cem.merged_cue(replace(cem_state(), e2e_slowdown='Stopping'), curve('X')) == 'stopping'
+  assert cem.merged_cue(replace(cem_state(), e2e_slowdown='Slowing'), curve('X')) == 'slowing'
+  assert cem.merged_cue(cem_state(), curve('SLOWING')) == 'slowing'
+  assert cem.merged_cue(cem_state(), cem.AetherGaugeData('STOP', indicator_type=IndicatorType.STOP_LIGHT)) == 'stopping'
+
+
+def test_generic_e2e_slowing_reading_from_gauge_data_is_merged():
+  sample = replace(cem_state('scene_unavailable'), e2e_slowdown='Slowing')
+  data = cem.gauge_data(sample)
+  assert data is not None and data.text == 'SLOWING' and data.indicator_type == IndicatorType.ROAD_CURVE
+  assert cem.merged_cue(sample, data) == 'slowing'
+
+
+def test_curve_number_reading_and_boost_still_draw_with_the_badge():
+  number = cem.AetherGaugeData('45', unit='mph', indicator_type=IndicatorType.ROAD_CURVE, indicator_value=.01, is_numeric=True)
+  gauge = _gauge(Clock())
+  assert _render_data(gauge, cem_state(), number).called and gauge.merged_cue is None
+  boost = cem.AetherGaugeData('BOOST', indicator_type=IndicatorType.BOOST)
+  assert cem.merged_cue(cem_state(), boost) is None  # boost has its own draw path and is never merged

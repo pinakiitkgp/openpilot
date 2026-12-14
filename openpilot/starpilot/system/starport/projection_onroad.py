@@ -393,10 +393,19 @@ class ProjectionOnroad:
                         personality=getattr(self.native.ui_state, 'personality', None),
                         lane_state=lane, long_label=long_label, max_text=max_text)
 
+  PARAMS_REFRESH_S = 1.  # the ICBM toggle is re-read at most this often, not once per frame
+
+  def _icbm_on(self, ui) -> bool:
+    now = time.monotonic()
+    cached = getattr(self, '_icbm_cache', None)
+    if cached is None or cached[0] is not ui.params or cached[1] is not ui.CP or now - cached[2] >= self.PARAMS_REFRESH_S:
+      cached = self._icbm_cache = (ui.params, ui.CP, now, icbm_on(ui.CP, ui.params))
+    return cached[3]
+
   def _long_chips(self, ui, state):
     """('Alpha Long' | 'Stock Long + ICBM' | 'Stock Long' | None, ICBM MAX text or None) for the overlay."""
     engaged = bool(state.engaged or state.stock_cruise_active)
-    on = icbm_on(ui.CP, ui.params) if ui.CP is not None else False
+    on = self._icbm_on(ui) if ui.CP is not None else False
     kind = long_state(ui.CP, engaged, on) if ui.CP is not None else None
     cruise = state.cruise_kph
     max_text = None

@@ -1,6 +1,7 @@
 """The map overlay is created only when the AA layout enables it, prepared outside the frame, drawn at its placement."""
 import copy
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from openpilot.starpilot.system.starport import projection_onroad as projection
@@ -181,3 +182,29 @@ class TestMapOnlyWhileNavigating(TestProjectionMap):
     view._map_layer(None, None)
     self.assertEqual(len(view.map.prepared), 1)
     self.assertEqual(len(view.map.drawn), 1)
+
+
+class TestIcbmReadCache(unittest.TestCase):
+  def test_toggle_is_read_once_a_second_not_every_frame(self):
+    class Params:
+      reads = 0
+      value = True
+
+      def get_bool(self, key):
+        Params.reads += 1
+        return Params.value
+
+    from opendbc.car.honda.values import HondaFlags
+    cp = SimpleNamespace(brand='honda', flags=int(HondaFlags.BOSCH), pcmCruise=True, openpilotLongitudinalControl=False)
+
+    view = object.__new__(projection.ProjectionOnroad)
+    ui = SimpleNamespace(CP=cp, params=Params())
+    clock = [100.0]
+    with patch.object(projection.time, 'monotonic', lambda: clock[0]):
+      for _ in range(50):
+        self.assertTrue(view._icbm_on(ui))
+      self.assertEqual(Params.reads, 1)
+      Params.value = False
+      clock[0] += 1.01
+      self.assertFalse(view._icbm_on(ui))
+      self.assertEqual(Params.reads, 2)

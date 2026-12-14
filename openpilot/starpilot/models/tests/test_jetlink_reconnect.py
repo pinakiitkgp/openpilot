@@ -286,3 +286,41 @@ def test_offroad_to_onroad_leaves_active_sink_timers_untouched(monkeypatch):
   assert p.roles_since == 10.0
   p.update(now=25.0, configured=True, offroad=False)
   assert p.roles_since == 10.0
+
+
+def test_offroad_to_onroad_during_release_gap_rejudges_port(monkeypatch):
+  from jetlink.comma import port
+
+  state = SimpleNamespace(role='source', data='dfp', commands=[])
+  monkeypatch.setattr(port, 'power_role', lambda: state.role)
+  monkeypatch.setattr(port, 'data_role', lambda: state.data)
+  monkeypatch.setattr(port, 'chestnut_attached', lambda ids: False)
+  monkeypatch.setattr(gadget, 'host_attached', lambda: False)
+  monkeypatch.setattr(gadget, 'read', lambda path: '')
+  monkeypatch.setattr(port, 'run_script', lambda cmd: state.commands.append(cmd) or True)
+
+  p = port.Port(frozenset())
+  p.update(now=0.0, configured=False, offroad=True)
+  p.update(now=port.SWAP_AFTER, configured=False, offroad=True)
+  state.role, state.data = 'none', None
+  p.update(now=4.0, configured=False, offroad=True)
+  p.update(now=4.0 + port.RELEASE_AFTER, configured=False, offroad=True)
+  assert not p.held and p.settled
+
+  # Drive starts during the brief disconnect gap right after _release() before Rd reattaches.
+  p.update(now=9.2, configured=False, offroad=False)
+  assert not p.settled
+  state.role, state.data = 'source', 'dfp'
+  p.update(now=9.4, configured=False, offroad=False)
+  p.update(now=9.4 + port.SWAP_AFTER, configured=False, offroad=False)
+  assert p.held
+  assert state.commands == ['off', 'hold', 'off', 'hold']
+
+
+def test_cold_start_recovers_when_host_present_stuck_before_enumeration(bus):
+  # Driving started before any Jetlink handshake; host is present as sink but UDC never started enumeration.
+  bus.cc, bus.pr, bus.state, bus.recover = 1, 'sink', 'not attached', True
+  client = link.connect_patiently(bus.link)
+  assert not client.dead
+  assert bus.state == 'configured'
+  assert len(bus.bounces) == 1

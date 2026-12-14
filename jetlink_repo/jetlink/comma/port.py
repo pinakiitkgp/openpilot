@@ -266,9 +266,10 @@ class Port:
       self.role, self.role_since = role, now
     if self.was_offroad is True and not offroad:
       # A sink-only/unpowered USB-C host may have exhausted the short offroad
-      # hold before the drive started; re-judge once onroad so the comma does
-      # not stay stuck hosting it for the trip.
-      if not self.held and self.settled and role == 'source':
+      # hold before the drive started (including during the brief disconnect
+      # gap right after _release()); re-judge once onroad so the comma does not
+      # stay stuck hosting it for the trip, without disturbing an active sink.
+      if not self.held and self.settled and role != 'sink':
         self.settled = False
         self.roles_since = now
     elif self.was_offroad is False and offroad and self.held and role not in ATTACHED:

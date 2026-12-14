@@ -103,9 +103,11 @@ class Link:
     self.loan = None
     self._lock = threading.Lock()
     self._abandoned = False
-    # None on cold start. Reconnect attempts share this budget until another
-    # USB handshake succeeds, even across 45 s timeouts and client changes.
-    self.usb_recovery: dict[str, float] | None = None
+    # Pre-mark host-absent on cold start so we never bounce an empty port
+    # before a link has existed, while still allowing cooldown-gated recovery
+    # if a host is already present on CC (not USB-C source) and fails to
+    # enumerate after driving starts. A successful USB handshake resets both.
+    self.usb_recovery: dict[str, float] = {'host absent': 0.0}
 
   def open(self, deadline: float | None = None):
     """The client, opening one if we have not got one yet, or if the one held
@@ -226,7 +228,7 @@ def connect_patiently(link: Link, should_stop=None):
         return client
       if should_stop is not None and should_stop():
         raise InterruptedError("stopping the Jetlink join")
-      if link.usb_recovery is not None:
+      if link.loan is not None and not link.loan.cable:
         pr = gadget.power_role()
         role_note = f", pr {pr}" if pr else ""
         link.log.warning("jetlink: USB reconnect still waiting (udc %s, cc %s%s)",

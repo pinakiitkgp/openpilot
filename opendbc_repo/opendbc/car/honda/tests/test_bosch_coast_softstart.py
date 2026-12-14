@@ -26,7 +26,6 @@ def make(identity=CAR.HONDA_CIVIC_BOSCH, coast=True, pitch=0.0):
   if controller.coast_learner is not None:  # coast is off until the learner is trusted and covers a bin
     from opendbc.car.honda import bosch_coast_learner as BCL
     controller.coast_learner.load(BCL.DEFAULT_C0, BCL.DEFAULT_C2, BCL.TRUST_SAMPLES)
-    controller.coast_learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
     controller.coast_learner.update = lambda *a, **k: False  # pin the fit: these tests isolate the soft start and the guard
   controller.brake_onset = None      # isolate the coast band from the onset relief
   controller.low_speed_brake = None
@@ -50,7 +49,7 @@ def start_ramp(controller, request, hill=0.0):
   assert not controller.update(cc, cs, COAST_ACCEL - hill)[3]
   assert controller.coast_active
   accel, _, force, braking = controller.update(cc, cs, request)
-  start = get_honda_bosch_coast_force(V, controller.civic_learner.windfactor) - (force - request)
+  start = get_honda_bosch_coast_force(V, controller.civic_learner.windfactor, controller._coast_decel(V)) - (force - request)
   return accel, braking, start
 
 
@@ -310,3 +309,5 @@ def test_set_coast_off_clears_the_soft_start_and_guard_state():
   controller.set_coast(False)
   assert (controller.soft_start_s, controller.coast_guard_s, controller.coast_guard_hold_s) == (0.0, 0.0, 0.0)
   assert controller.coast_a_ego is None and not controller.coast_active
+
+

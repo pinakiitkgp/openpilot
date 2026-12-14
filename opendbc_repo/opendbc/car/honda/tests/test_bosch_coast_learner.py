@@ -158,31 +158,56 @@ def test_clamping_one_anchor_does_not_move_the_other():
 def test_the_brake_edge_never_sees_a_decel_outside_the_clamp_and_brake_on_never_rises_above_stock():
   controller = make()
   learner = controller.coast_learner
-  for c0, c2 in ((0.6, 1e-4), (0.01, 0.0), (0.7, -5e-4)):
+  for c0, c2 in ((0.20, 1e-4), (0.12, 0.0), (0.12, 1.6e-4)):  # plausible fits only; implausible ones give no coast (own test)
     learner.load(c0, c2, 5000)
-    assert learner.trusted
-    learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS  # every speed covered, so the fit (not the table) is what is clamped
+    assert learner.trusted and learner.fit_plausible()
     for v in np.linspace(8.0, 40.0, 33):
       v = float(v)
       d = controller._coast_decel(v)
-      assert BCL.DECEL_MIN <= d <= BCL.DECEL_MAX
+      assert BCL.DECEL_MIN <= d <= BCL.decel_max(v)
       wind = get_honda_bosch_wind_brake_mps2(v) * controller.civic_learner.windfactor
       assert get_honda_bosch_coast_force(v, controller.civic_learner.windfactor, d) == pytest.approx(-d + wind)
       brake_on = min(BOSCH_A_BRAKE_FORCE_ON, -d + wind - BOSCH_A_COAST_BRAKE_MARGIN)
       assert brake_on <= BOSCH_A_BRAKE_FORCE_ON  # never earlier than stock
-      assert brake_on >= -BCL.DECEL_MAX - BOSCH_A_COAST_BRAKE_MARGIN  # and bounded below by the clamp (wind term >= 0)
+      assert brake_on >= -BCL.decel_max(v) - BOSCH_A_COAST_BRAKE_MARGIN  # and bounded below by the clamp (wind term >= 0)
 
 
-def test_the_table_is_used_until_200_samples_then_the_fit_takes_over():
+def test_trusted_and_plausible_fit_gives_coast_across_the_whole_span_without_any_coverage():
   controller = make()
   learner = controller.coast_learner
   learner.load(0.30, 2e-4, BCL.TRUST_SAMPLES - 1)
-  assert controller._coast_decel(20.0) is None  # coast off
-  learner.load(0.30, 2e-4, BCL.TRUST_SAMPLES)
-  assert controller._coast_decel(20.0) is None  # trusted, but this drive has covered no speed bin yet: coast off
-  learner._bins[int((20.0 - BCL.MIN_V) // BCL.BIN_W)] = BCL.COVER_SAMPLES
-  assert controller._coast_decel(20.0) == pytest.approx(clamp_decel(0.30 + 2e-4 * 400))
-  assert controller._coast_decel(35.0) == pytest.approx(clamp_decel(0.30 + 2e-4 * 21.0 ** 2))  # held at the bin's upper edge
+  assert controller._coast_decel(20.0) is None  # untrusted: coast off
+  learner.load(0.12, 5e-5, BCL.TRUST_SAMPLES)
+  assert learner.trusted and learner.fit_plausible()
+  for v in (BCL.MIN_V, 12.0, 20.0, 30.0, BCL.COAST_MAX_V):
+    assert controller._coast_decel(v) == pytest.approx(clamp_decel(learner.model_decel(v), v))
+  assert controller._coast_decel(40.0) == pytest.approx(clamp_decel(learner.model_decel(BCL.COAST_MAX_V), 40.0))  # held at the span edge
+  assert controller._coast_decel(5.0) == pytest.approx(clamp_decel(learner.model_decel(BCL.MIN_V), 5.0))
+
+
+@pytest.mark.parametrize("c0,c2", [
+  (0.3773, -1.9342e-4),  # route 166 end state: strongly negative c2
+  (0.40, 5e-5),          # T(8) = 0.403 > DECEL_MAX
+  (0.02, 5e-5),          # T(8) = 0.023 < PLAUSIBLE_T_MIN
+  (0.30, -1e-4),         # c2 below PLAUSIBLE_C2_MIN
+  (0.20, 4e-4),          # T(32) = 0.61 > decel_max(32) = 0.55
+])
+def test_an_implausible_trusted_fit_gives_no_coast(c0, c2):
+  controller = make()
+  learner = controller.coast_learner
+  learner.load(c0, c2, 1700)
+  if learner.samples:  # load() itself may refuse an out-of-range pair; either way coast is off
+    assert learner.trusted
+  assert not learner.fit_plausible() and not learner.active
+  assert learner.coast_decel(20.0) is None and controller._coast_decel(20.0) is None
+
+
+def test_plausibility_is_checked_at_both_edges_of_the_span():
+  learner = CivicCoastLearner(DT)
+  learner.load(0.10, 5.0e-4, 900)  # T(8) = 0.132, T(32) = 0.612 > decel_max(32) = 0.55 at the top edge
+  assert not learner.fit_plausible()
+  learner.load(0.10, 2.0e-4, 900)  # T(32) = 0.305
+  assert learner.fit_plausible() and learner.coast_decel(20.0) == pytest.approx(learner.model_decel(20.0))
 
 
 @pytest.mark.parametrize("c0,c2,n", [(math.nan, 5e-5, 500), (0.2, math.inf, 500), (-0.1, 5e-5, 500), (0.9, 5e-5, 500),
@@ -202,26 +227,6 @@ def test_load_accepts_a_negative_c2_and_the_clamp_edges():
   assert learner.model_decel(10.0) == pytest.approx(0.29) and learner.model_decel(30.0) == pytest.approx(0.21)
   learner.load(BCL.T_FIT_MAX, 0.0, 900)
   assert learner.samples == 900 and learner.model_decel(20.0) == pytest.approx(BCL.T_FIT_MAX)
-
-
-def test_coverage_is_in_memory_only_and_gaps_count_as_inside():
-  learner = CivicCoastLearner(DT)
-  assert learner.coast_decel(20.0) is None
-  for b in (1, 5):  # bins 10..12 and 18..20 m/s
-    learner._bins[b] = BCL.COVER_SAMPLES - 1
-  assert learner.coast_decel(11.0) is None
-  learner._bins[1] += 1
-  learner._bins[5] += 1
-  assert learner.covered_range() == (10.0, 20.0)
-  assert learner.coast_decel(15.0) is None  # covered but not trusted (no samples): coast off
-  learner.samples = BCL.TRUST_SAMPLES
-  assert learner.coast_decel(15.0) == learner.model_decel(15.0)  # gap between covered bins
-  assert learner.coast_decel(5.0) == learner.model_decel(10.0) and learner.coast_decel(35.0) == learner.model_decel(20.0)
-  learner.load(0.2, 5e-5, 900)
-  assert learner.trusted and learner.coast_decel(15.0) is None  # load() keeps trust but not coverage
-  learner._bins[1] = BCL.COVER_SAMPLES
-  learner.reset()
-  assert learner.covered_range() is None
 
 
 class FakeParams:
@@ -356,17 +361,15 @@ def test_each_car_gets_its_own_prior_and_an_unknown_car_gets_the_default():
   assert make(CAR.HONDA_CIVIC_BOSCH, trusted=False).coast_learner.prior == (0.0870, 1.32e-4)
 
 
-def test_coast_is_off_until_trusted_even_with_a_covered_bin_then_on():
+def test_coast_is_off_until_trusted_then_on_when_plausible():
   learner = CivicCoastLearner(DT, coast_prior(CAR.HONDA_CIVIC_BOSCH))
-  learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
-  assert learner.covered_range() is not None and not learner.trusted and not learner.active
-  assert learner.coast_decel(20.0) is None
+  assert not learner.trusted and not learner.active and learner.coast_decel(20.0) is None
   learner.samples = BCL.TRUST_SAMPLES - 1
   assert learner.coast_decel(20.0) is None
   learner.samples = BCL.TRUST_SAMPLES
-  assert learner.trusted and learner.active and learner.coast_decel(20.0) == pytest.approx(learner.model_decel(20.0))
-  learner._bins = [0] * BCL.N_BINS  # trusted but nothing covered: still off
-  assert learner.trusted and not learner.active and learner.coast_decel(20.0) is None
+  assert learner.trusted and not learner.active  # the plausibility decision is frozen at load()/set_coast(), not re-read per tick
+  learner.load(0.2653, 1.2235e-4, BCL.TRUST_SAMPLES)  # a plausible stored fit (the prior's own T(8) sits below DECEL_MIN)
+  assert learner.active and learner.coast_decel(20.0) == pytest.approx(learner.model_decel(20.0))
 
 
 def test_untrusted_controller_applies_no_coast_force_and_still_learns():
@@ -397,9 +400,21 @@ def test_stored_state_seed_only_when_samples_zero_and_trusted_state_restores_tru
   assert is_state(learner.state(), 0.19, 8e-5, 640) and learner.trusted
   learner.load(0.19, 8e-5, 50)
   assert is_state(learner.state(), 0.19, 8e-5, 50) and not learner.trusted
-  # the owner's Civic: 1269 samples stays trusted after a restore; coast applies once this drive covers a bin
+  # the owner's Civic: 1460 samples stays trusted after a restore and coast applies at once (fit plausible)
   civic = CivicCoastLearner(DT, coast_prior(CAR.HONDA_CIVIC_BOSCH))
-  civic.load(0.0870, 1.32e-4, 1269)
-  assert civic.trusted and civic.samples == 1269 and civic.coast_decel(20.0) is None
-  civic._bins[int((20.0 - BCL.MIN_V) // BCL.BIN_W)] = BCL.COVER_SAMPLES
+  civic.load(0.2653, 1.2235e-4, 1460)  # route 163's initData fit (T(8) 0.273, T(32) 0.391)
+  assert civic.trusted and civic.samples == 1460
   assert civic.active and civic.coast_decel(20.0) == pytest.approx(civic.model_decel(20.0))
+
+
+def test_decel_max_is_speed_dependent_and_the_band_uses_it():
+  assert BCL.decel_max(8.0) == pytest.approx(0.35) and BCL.decel_max(32.0) == pytest.approx(0.55)
+  assert BCL.decel_max(20.0) == pytest.approx(0.45) and BCL.decel_max(5.0) == 0.35 and BCL.decel_max(40.0) == pytest.approx(0.55)
+  assert clamp_decel(0.9) == BCL.DECEL_MAX and clamp_decel(0.9, 32.0) == pytest.approx(0.55)  # table keeps the flat 0.35
+  controller = make()
+  learner = controller.coast_learner
+  learner.load(0.20, 2.6e-4, 5000)  # T(8) = 0.217, T(32) = 0.466: refused by the old flat 0.35, plausible now
+  assert learner.fit_plausible()
+  assert controller._coast_decel(32.0) == pytest.approx(0.466, abs=1e-3)  # not clamped to 0.35
+  learner.load(0.20, 3.5e-4, 5000)  # T(32) = 0.558 > 0.55
+  assert not learner.fit_plausible() and controller._coast_decel(32.0) is None

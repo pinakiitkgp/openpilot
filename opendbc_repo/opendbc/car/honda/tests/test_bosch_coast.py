@@ -26,10 +26,9 @@ def make(identity=CAR.HONDA_CIVIC_BOSCH, coast=True, trusted=True):
   cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
   controller = BoschLongitudinal(cp, CarControllerParams(cp))
   controller.set_coast(coast)
-  if trusted and controller.coast_learner is not None:  # coast is off until the car's own learner is trusted and has covered a bin
+  if trusted and controller.coast_learner is not None:  # coast is off until the car's own learner is trusted
     from opendbc.car.honda import bosch_coast_learner as BCL
     controller.coast_learner.load(BCL.DEFAULT_C0, BCL.DEFAULT_C2, BCL.TRUST_SAMPLES)
-    controller.coast_learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
   return controller
 
 
@@ -160,7 +159,9 @@ def test_coast_force_matches_the_frozen_table():
 
 
 @pytest.mark.parametrize("v", (8.5, 15.0, 27.0))
-def test_coast_entry_and_exit_at_the_exact_thresholds(v):
+def test_coast_entry_and_exit_at_the_exact_thresholds(v, monkeypatch):
+  # the post-dwell exit thresholds; the dwell itself (2026-12-13) is tested in test_bosch_coast_dwell.py
+  monkeypatch.setattr(BL, "BOSCH_A_COAST_DWELL_S", 0.0)
   controller = make()
   c = cforce(controller, v)
   # gas on (force above the table floor): no coast
@@ -184,7 +185,7 @@ def test_coast_entry_and_exit_at_the_exact_thresholds(v):
 
 def test_zero_gas_value_also_starts_coast_and_braking_ends_it():
   controller = make()
-  step(controller, 0.5, 15.0, gas=0.0)
+  step(controller, -0.3, 15.0, gas=0.0)
   assert controller.coast_in and not controller.coast_withhold
   step(controller, MIN_GAS + 0.01, 15.0)
   assert controller.coast_in and controller.coast_withhold
@@ -247,7 +248,7 @@ def test_full_update_invariants_over_a_swept_request():
       _, _, f, braking = controller.update(cc, cs, float(accel))
       if controller.coast_withhold:
         seen_withhold = True
-        assert controller.coast_in and not braking and MIN_GAS < f <= c + BOSCH_A_COAST_RESUME_MARGIN
+        assert controller.coast_in and not braking and MIN_GAS < f <= c + BL.BOSCH_A_COAST_DWELL_OVERRIDE_MARGIN  # dwell widens the band to the override margin
       if controller.coast_in and not braking:
         seen_coast = True
   assert seen_coast and seen_withhold
@@ -304,3 +305,5 @@ def test_civic_learner_is_frozen_while_coasting_and_resumes_after():
     controller.update(cc, cs, 0.3)
   assert learner.learning
   assert (learner.raw_gasfactor, learner.raw_windfactor) != before
+
+

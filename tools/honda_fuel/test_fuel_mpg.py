@@ -78,3 +78,56 @@ def test_corrupt_cache_file_is_named(tmp_path, monkeypatch):
   with pytest.raises(SystemExit) as e:
     _run(monkeypatch, tmp_path)
   assert 'R_1.pkl' in str(e.value) and 'delete' in str(e.value)
+
+
+def _msgs(k, size=3):
+  """k fake capnp messages: 1 segment of `size` words, header 8 bytes."""
+  one = (0).to_bytes(4, 'little') + size.to_bytes(4, 'little') + bytes(size * 8)
+  return one * k
+
+
+def test_truncated_tail_is_accepted_only_at_the_end():
+  raw = _msgs(3)
+  one = len(raw) // 3
+  assert fuel_mpg.complete_prefix(raw) == (3 * one, 0)
+  for cut in (1, 3, 6, 12, one - 1):  # inside a size word, header, body
+    assert fuel_mpg.complete_prefix(raw[:-cut]) == (2 * one, one - cut)
+  assert fuel_mpg.complete_prefix(raw[:2 * one] + raw[2 * one:2 * one + 2]) == (2 * one, 2)
+
+
+def test_corrupt_framing_is_fatal():
+  import pytest
+  raw = _msgs(1) + (5000).to_bytes(4, 'little') + bytes(40) + _msgs(2)
+  with pytest.raises(fuel_mpg.CorruptLog):
+    fuel_mpg.complete_prefix(raw)
+  huge = (0).to_bytes(4, 'little') + (1 << 30).to_bytes(4, 'little')
+  with pytest.raises(fuel_mpg.CorruptLog):
+    fuel_mpg.complete_prefix(_msgs(1) + huge)
+
+
+def test_real_capnp_truncated_rlog_yields_all_complete_events():
+  """Run in a subprocess: loading log.capnp twice in one process aborts (duplicate schema ids)."""
+  import subprocess
+  import sys
+  code = f"""
+import sys
+sys.path.insert(0, {fuel_mpg.REPO!r})
+import capnp
+from tools.honda_fuel import fuel_mpg
+capnp.remove_import_hook()
+op = fuel_mpg.OPENPILOT
+log = capnp.load(op + '/cereal/log.capnp', imports=[op + '/cereal', op, fuel_mpg.OPENDBC_CAR])
+evs = []
+for t in (1, 2, 3):
+  e = log.Event.new_message(logMonoTime=t)
+  e.init('can', 1)
+  evs.append(e.to_bytes())
+raw = b''.join(evs)
+end, tail = fuel_mpg.complete_prefix(raw[:-7])
+assert tail > 0
+assert [e.logMonoTime for e in log.Event.read_multiple_bytes(raw[:-7][:end])] == [1, 2]
+assert fuel_mpg.complete_prefix(raw) == (len(raw), 0)
+print('OK')
+"""
+  r = subprocess.run([sys.executable, '-I', '-c', code], capture_output=True, text=True)
+  assert r.returncode == 0 and 'OK' in r.stdout, r.stderr[-500:]

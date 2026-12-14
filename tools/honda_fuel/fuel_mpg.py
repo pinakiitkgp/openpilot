@@ -68,6 +68,38 @@ def route_counts(segs):
     return int(inc.sum()), int((d < 0).sum()), int(inc[rpm[1:] == 0].sum())
 
 
+MAX_SEGMENTS_PER_MESSAGE = 64
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+
+class CorruptLog(Exception):
+    pass
+
+
+def complete_prefix(raw):
+    """Walk the capnp stream framing (segment table, then segment words) -> (end of the last complete message,
+    bytes of a truncated final message). A message whose header or body runs past the end of the data is
+    a truncated tail and is only accepted as the very last one. An implausible header (more than
+    MAX_SEGMENTS_PER_MESSAGE segments or MAX_MESSAGE_BYTES) is corruption: CorruptLog."""
+    pos, n = 0, len(raw)
+    while pos < n:
+        if n - pos < 4:
+            return pos, n - pos
+        nseg = int.from_bytes(raw[pos:pos + 4], 'little') + 1
+        if nseg > MAX_SEGMENTS_PER_MESSAGE:
+            raise CorruptLog(f'implausible segment count {nseg} at byte {pos}')
+        header = (4 * (1 + nseg) + 7) // 8 * 8
+        if n - pos < header:
+            return pos, n - pos
+        words = sum(int.from_bytes(raw[pos + 4 + 4 * i:pos + 8 + 4 * i], 'little') for i in range(nseg))
+        if words * 8 > MAX_MESSAGE_BYTES:
+            raise CorruptLog(f'implausible message size {words * 8} bytes at byte {pos}')
+        if pos + header + words * 8 > n:
+            return pos, n - pos
+        pos += header + words * 8
+    return pos, 0
+
+
 def fetch_segments(route, a):
     """Stream the missing rlog segments from Konik, reduce them, write the cache."""
     import capnp
@@ -98,7 +130,14 @@ def fetch_segments(route, a):
             sys.exit(f'segment {s}: {e}')
         except Exception as e:  # noqa: BLE001  any other transport error: plain message, no traceback
             sys.exit(f'segment {s}: download error {type(e).__name__}: {str(e)[:200]}')
-        raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)).read()
+        try:
+            raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)).read()  # a truncated frame returns what it has
+            end, tail = complete_prefix(raw)
+        except (zstandard.ZstdError, CorruptLog) as e:
+            sys.exit(f'segment {s}: corrupt rlog ({type(e).__name__}: {str(e)[:200]}); nothing cached for this segment')
+        if tail:
+            print(f'  note: segment {s}: truncated final message ({tail} bytes) dropped; the last frames of the segment are missing')
+        raw = raw[:end]
         rows = {0x324: [], 0x158: []}
         it = iter(log.Event.read_multiple_bytes(raw))
         while True:
@@ -106,8 +145,8 @@ def fetch_segments(route, a):
                 ev = next(it)
             except StopIteration:
                 break
-            except Exception as e:  # noqa: BLE001  a mid-stream parse error cannot be told from a truncated tail
-                sys.exit(f'segment {s}: rlog parse error after {len(rows[0x324])} 0x324 frames '
+            except Exception as e:  # noqa: BLE001  the truncated tail is already cut off, so this is corruption
+                sys.exit(f'segment {s}: corrupt rlog, parse error after {len(rows[0x324])} 0x324 frames '
                          f'({type(e).__name__}: {str(e)[:200]}); nothing cached for this segment')
             if ev.which() != 'can':
                 continue

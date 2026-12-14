@@ -7,7 +7,7 @@ Per-segment features are cached as small pickles (no rlog is kept on disk):
   python -I tools/honda_fuel/fuel_mpg.py ROUTE --cache DIR
 reads DIR/<route>_<seg>.pkl. Missing segments are streamed from Konik and reduced when --fetch is
 given; that needs pycapnp + zstandard, the dongle id (--dongle or env FUEL_DONGLE) and a Konik token
-(env KONIK_TOKEN, or your existing ~/.comma/auth-konik.json). The Konik helpers (tools/konik) and
+(env KONIK_TOKEN, or your existing ~/.comma/auth-konik.json; the comma token is never used). The Konik helpers (tools/konik) and
 cereal/log.capnp (openpilot/cereal, opendbc_repo/opendbc/car) are in this repo.
 """
 import argparse
@@ -17,9 +17,9 @@ import pickle
 import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+sys.path.insert(0, REPO)  # so `from tools.konik import client` works however the script is started
 OPENPILOT = os.path.join(REPO, 'openpilot')
 OPENDBC_CAR = os.path.join(REPO, 'opendbc_repo', 'opendbc', 'car')  # car.capnp, imported by log.capnp
-KONIK_TOOLS = os.path.join(REPO, 'tools', 'konik')
 
 # Calibration: gallons = K * counts (through the origin). Pooled over 6 full Fuelio fill intervals
 # 2026-10-31..12-12 matched against CAN-integrated distance: 6 intervals, per-interval spread
@@ -27,6 +27,7 @@ KONIK_TOOLS = os.path.join(REPO, 'tools', 'konik')
 # changes K by -5%/+0.5%. 1 count = 0.104 mL. See docs/HONDA_FUEL_ECONOMY.md.
 K_GAL_PER_COUNT = 2.7584e-05
 KM_PER_MI = 1.609344
+COUNTER_MOD = 65536  # the counter is 16 bits (bytes 2-3)
 MAX_STEP = 3000  # counts per 10 Hz frame; larger jumps are ignored (never seen in 4905 segments)
 
 
@@ -52,30 +53,37 @@ def reduce_segment(a158, a324):
 
 
 def route_counts(segs):
-    """Segment dicts in order -> (counts, resets, counts_rpm0). A negative step is a counter reset."""
+    """Segment dicts in order -> (counts, wraps_or_resets, counts_rpm0).
+
+    A negative step is either a 16-bit wrap (previous value within MAX_STEP of 65536 and the new value
+    below MAX_STEP: the step is new + 65536 - previous) or a counter reset to the new value. Steps above
+    MAX_STEP are ignored. The step between two segments is counted like any other step."""
     import numpy as np
     c = np.concatenate([s['c324'][1] for s in segs if 'c324' in s]).astype(np.int64)
     rpm = np.concatenate([s.get('rpm_at', np.zeros(len(s['c324'][1]), np.int32)) for s in segs if 'c324' in s])
     d = np.diff(c)
-    inc = np.where(d < 0, c[1:], d)
+    wrap = (d < 0) & (c[:-1] >= COUNTER_MOD - MAX_STEP) & (c[1:] < MAX_STEP)
+    inc = np.where(d < 0, np.where(wrap, d + COUNTER_MOD, c[1:]), d)
     inc = np.where(inc > MAX_STEP, 0, inc)
     return int(inc.sum()), int((d < 0).sum()), int(inc[rpm[1:] == 0].sum())
 
 
 def fetch_segments(route, a):
     """Stream the missing rlog segments from Konik, reduce them, write the cache."""
-    sys.path.insert(0, a.konik_tools)
     import capnp
     import zstandard
     import numpy as np
-    import client
+    from tools.konik import client, plain_http
     dongle = a.dongle or os.environ.get('FUEL_DONGLE')
     if not dongle:
         sys.exit('--fetch needs --dongle or FUEL_DONGLE')
     tok = client.token()
     if not tok:
         sys.exit('no Konik token: set KONIK_TOKEN or log in so ~/.comma/auth-konik.json exists')
-    urls = client.segment_urls(route, dongle, tok)
+    try:
+        urls = client.segment_urls(route, dongle, tok)
+    except plain_http.HttpError as e:
+        sys.exit(f'Konik request failed ({str(e)[:200]}); if this is a 401/403, run the Konik login again')
     if not urls:
         sys.exit(f'no rlog segments listed for {route}')
     capnp.remove_import_hook()
@@ -88,14 +96,19 @@ def fetch_segments(route, a):
             data = client.download(u, tok)
         except RuntimeError as e:
             sys.exit(f'segment {s}: {e}')
+        except Exception as e:  # noqa: BLE001  any other transport error: plain message, no traceback
+            sys.exit(f'segment {s}: download error {type(e).__name__}: {str(e)[:200]}')
         raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)).read()
         rows = {0x324: [], 0x158: []}
         it = iter(log.Event.read_multiple_bytes(raw))
         while True:
             try:
                 ev = next(it)
-            except Exception:  # StopIteration or a truncated final message
+            except StopIteration:
                 break
+            except Exception as e:  # noqa: BLE001  a mid-stream parse error cannot be told from a truncated tail
+                sys.exit(f'segment {s}: rlog parse error after {len(rows[0x324])} 0x324 frames '
+                         f'({type(e).__name__}: {str(e)[:200]}); nothing cached for this segment')
             if ev.which() != 'can':
                 continue
             for m in ev.can:
@@ -105,8 +118,17 @@ def fetch_segments(route, a):
         for addr, l in rows.items():
             feats[addr] = ({'t': np.array([x[0] for x in l], dtype=np.int64),
                             'd': np.frombuffer(b''.join(x[1] for x in l), dtype=np.uint8).reshape(-1, 8)} if l else None)
-        with open(f, 'wb') as fh:
+        with open(f + '.tmp', 'wb') as fh:
             pickle.dump(reduce_segment(feats[0x158], feats[0x324]), fh)
+        os.replace(f + '.tmp', f)
+    missing = [s for s in urls if not os.path.exists(f'{a.cache}/{route}_{s}.pkl')]
+    if missing:
+        sys.exit(f'segments listed by Konik but not fetched: {sorted(missing)}')
+
+
+def cached_names(cache, route):
+    return sorted((f for f in os.listdir(cache) if f.startswith(route + '_') and f.endswith('.pkl')
+                   and f[len(route) + 1:-4].isdigit()), key=lambda f: int(f[:-4].rsplit('_', 1)[1]))
 
 
 def main():
@@ -116,25 +138,35 @@ def main():
     p.add_argument('--fetch', action='store_true', help='download and reduce segments missing from the cache')
     p.add_argument('--dongle', help='Konik dongle id (or env FUEL_DONGLE), only for --fetch')
     p.add_argument('--openpilot', default=OPENPILOT, help='dir holding cereal/log.capnp (default: in-repo %(default)s)')
-    p.add_argument('--konik-tools', default=KONIK_TOOLS, help='override dir with client.py (default: in-repo tools/konik)')
+    p.add_argument('--allow-gaps', action='store_true', help='print mpg even when segment numbers are not contiguous')
     p.add_argument('--k', type=float, default=K_GAL_PER_COUNT, help='gal per count (default: calibrated %(default)s)')
     a = p.parse_args()
     os.makedirs(a.cache, exist_ok=True)
     if a.fetch:
         fetch_segments(a.route, a)
-    names = sorted((f for f in os.listdir(a.cache) if f.startswith(a.route + '_') and f.endswith('.pkl')),
-                   key=lambda f: int(f[:-4].rsplit('_', 1)[1]))
+    names = cached_names(a.cache, a.route)
     if not names:
         sys.exit(f'no cached segments for {a.route} in {a.cache} (use --fetch)')
+    nums = [int(n[:-4].rsplit('_', 1)[1]) for n in names]
+    gaps = sorted(set(range(nums[0], nums[-1] + 1)) - set(nums))
+    if gaps and not a.allow_gaps:
+        sys.exit(f'WARNING: segments {gaps} are missing between {nums[0]} and {nums[-1]}; mpg would be wrong. '
+                 'Fetch them (--fetch) or pass --allow-gaps.')
+    if gaps:
+        print(f'  WARNING: segments {gaps} missing; distance and fuel of those segments are both missing')
     segs = []
     for n in names:
-        with open(os.path.join(a.cache, n), 'rb') as fh:
-            segs.append(pickle.load(fh))
+        path = os.path.join(a.cache, n)
+        try:
+            with open(path, 'rb') as fh:
+                segs.append(pickle.load(fh))
+        except Exception as e:  # noqa: BLE001
+            sys.exit(f'unreadable cache file {path} ({type(e).__name__}); delete it and rerun (with --fetch to refetch)')
     counts, resets, c_rpm0 = route_counts(segs)
     km = sum(s.get('dist_km', 0.0) for s in segs)
     mi = km / KM_PER_MI
     gal = a.k * counts
-    print(f'{a.route}: segments {len(segs)}  distance {mi:.2f} mi ({km:.2f} km, speed integral)  counts {counts}  resets {resets}')
+    print(f'{a.route}: segments {len(segs)}  distance {mi:.2f} mi ({km:.2f} km, speed integral)  counts {counts}  wraps/resets {resets}')
     mpg = mi / gal if gal > 0 else float('nan')
     print(f'  fuel {gal:.3f} gal   mpg {mpg:.1f}   (about +-2% calibration, +-5% fill-cut sensitivity; '
           f'rpm=0 counts {c_rpm0} = {100 * c_rpm0 / max(counts, 1):.0f}%)')

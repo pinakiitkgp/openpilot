@@ -6,7 +6,7 @@ Dongle id masked as `<D>`.
 ## The signal
 
 - `0x324` (CRUISE), bytes 2-3 big-endian = `TRIP_FUEL_CONSUMED`. 10 Hz, PT bus only.
-- Monotone non-decreasing within a drive, no wrap, starts near 0 at trip start. About 56% of frames step up (bursts).
+- Starts near 0 at trip start and rises in bursts (about 56% of frames step up). It is a 16-bit field, so it wraps at 65536 counts: about 1.8 gal, about 55 mi at 30 mpg. Whether any logged drive wrapped was not re-checked after the audit (the two drives below reach about 10k counts), so "no wrap" is not claimed. `fuel_mpg.py` handles a wrap (step = new + 65536 - previous) and a reset to a low value (step = new value), and reports them as "wraps/resets".
 - Fuel-cut looks real: the rate is exactly 0 for 142 s (route 166) and 92 s (route 167) of windows with rpm > 600 at about 56 kph (decel fuel cut). Peaks 20-26 counts/s on acceleration.
 - Odd: the counter keeps rising at speed 0 with `0x158` rpm = 0 (3.9 counts/s on 166, 3.0 on 167, 14% of all counts). A fuel counter should not run with the engine off. Either `0x158` rpm = 0 does not mean engine off, or there is a time term. UNRESOLVED.
 - Ruled out as fuel: `0x1B9` (wheel-speed accumulator), `0x158` byte 6 (odometer), `src 128` timers. No average-MPG or range counter found.
@@ -37,7 +37,7 @@ Six full Fuelio fills, 10-31 to 12-12, giving 6 intervals. Distance per interval
 - 136 calibration-period routes of 3 mi or more (of 249 through 12-12; the 113 shorter routes are warm-up/idle dominated and excluded): mpg percentiles 5/25/50/75/95 = 21.4 / 27.0 / 29.8 / 32.3 / 36.5, min 17.5, max 44.7; mileage-weighted 31.8 mpg.
 - By route length (median mpg): 3-8 mi 27.6 (n=53), 8-20 mi 30.7 (n=71), 20 mi or more 35.4 (n=12).
 - By moving-average speed: under 40 kph 23.5 (n=6), 40-70 kph 29.7 (n=120), over 70 kph 38.3 (n=10).
-- Whole period (Fuelio): 1966 mi / 63.5 gal = 31.0 mpg over the 6 intervals.
+- Whole period (Fuelio): 1966 mi / 62.87 gal = 31.3 mpg over the 6 intervals (sums of the table's mi and gal columns; an earlier line said 63.5 gal / 31.0 mpg, which does not match the table).
 
 ## Caveats
 

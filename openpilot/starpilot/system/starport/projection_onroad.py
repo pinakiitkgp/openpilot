@@ -259,6 +259,7 @@ class ProjectionOnroad:
         self.onroad.pip_layer = self._pip_layer
       self.map = None
       self.map_feed = None
+      self._map_navigating = False  # the map card shows only while navigation is active (set by prepare)
       self._map_lease = MapLeaseWriter()
       self._resources.callback(self._release_map)
       self._ensure_map()
@@ -271,7 +272,7 @@ class ProjectionOnroad:
         self.favorites = native.favorites(lambda: native.ui_state.started)
         self.favorites.bookmark = lambda: self.bookmark()
         self.favorites.card_bounds = getattr(getattr(self.onroad, 'navigation', None), 'bounds', None)
-        self.favorites.map_rect = lambda: self._map_placement() if self.map is not None else None
+        self.favorites.map_rect = lambda: self._map_placement() if self.map is not None and self._map_navigating else None
         self._resources.callback(self.favorites.close)
     except BaseException:
       self._resources.close()
@@ -495,6 +496,7 @@ class ProjectionOnroad:
     if self.map is not None:
       self.map.close()
     self.map = self.map_feed = None
+    self._map_navigating = False
     self.onroad.map_layer = None
     self._map_lease.release()
 
@@ -558,11 +560,15 @@ class ProjectionOnroad:
     from openpilot.starpilot.system.starport.projection_favorites import destination_label
     data = self.map_feed.read(self.native.ui_state.sm, navigation_requested=requested,
                               destination=destination_label(document) if document is not None else None)
+    # No route, no destination, or an ended / cancelled navigation: the card is hidden and does no work.
+    self._map_navigating = bool(getattr(data, 'navigation_active', False))
+    if not self._map_navigating:
+      return
     self.map.prepare(data, placed['width'], placed['height'])
 
   def _map_layer(self, rect, state):
     placed = self._map_placement()
-    if placed is not None and self.map is not None:
+    if placed is not None and self.map is not None and self._map_navigating:
       self.map.draw(self.native.rl.Rectangle(placed['x'], placed['y'], placed['width'], placed['height']),
                     placed['opacity'] / 100.0)
       if state is not None and self.favorites is not None:

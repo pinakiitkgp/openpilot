@@ -1,6 +1,10 @@
 """Plausibility is frozen per drive (review 2026-12-14, issue 1) and the brake still comes in time with a wrong-high learned
 decel (issue 2). Static tests only (no road evidence)."""
+import math
+
 import pytest
+
+from opendbc.car import ACCELERATION_DUE_TO_GRAVITY
 
 from opendbc.car.honda import bosch_coast_learner as BCL
 from opendbc.car.honda import bosch_longitudinal as BL
@@ -137,7 +141,129 @@ def test_worst_case_brake_on_force_is_above_minus_0_55_so_a_steady_minus_0_6_nev
 
 @pytest.mark.parametrize("coast_force", [-0.2, -0.45, -0.55, -0.8])
 def test_brake_on_never_below_the_floor_and_release_stays_above_on(coast_force):
-  edge = BL.BoschABrakeEdge(0.02)
-  # a steady request just past the floor brakes, whatever the coast force says
-  braked = [edge.update(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR - 0.01, False, True, v_ego=30.0, coast_force=coast_force) for _ in range(5)]
-  assert any(braked)
+  # first tick of a fresh edge: a request just past the floor brakes whatever the coast force says (force == request here)
+  assert BL.BoschABrakeEdge(0.02).update(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR - 0.01, False, True, v_ego=30.0, coast_force=coast_force)
+  # and a request above the floor does not brake when the coast force is at or below it
+  if coast_force <= BL.BOSCH_A_COAST_BRAKE_ON_FLOOR:
+    assert not BL.BoschABrakeEdge(0.02).update(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR + 0.01, False, True, v_ego=30.0, coast_force=coast_force)
+  # release > on is asserted over a grid in test_release_above_on_and_never_above_the_stock_release
+
+
+def _first_tick(request, force_offset=0.0, hill=0.0, coast_force=-0.8, v=30.0):
+  """One fresh edge, one tick; the force is built the way the controller builds it (request + hill + offset)."""
+  return BL.BoschABrakeEdge(0.02).update(request + hill + force_offset, False, True, v_ego=v, accel=request, coast_force=coast_force,
+                                         force_offset=force_offset, hill_brake=hill)
+
+
+def test_floor_is_in_request_space_with_the_flat_coast_shift():
+  shift = BL.CIVIC_FLAT_COAST_SHIFT
+  assert _first_tick(-0.501, shift)          # a request past -0.50 brakes on the first tick
+  assert not _first_tick(-0.49, shift)       # -0.49 never does
+  assert not _first_tick(-0.499, shift)
+  assert not any(_first_tick(r / 1000.0, shift) for r in range(-499, 0))
+
+
+def test_floor_is_in_request_space_with_hill():
+  assert _first_tick(-0.501, 0.0, 0.1) and not _first_tick(-0.49, 0.0, 0.1)
+  assert not any(_first_tick(r / 1000.0, 0.0, 0.1) for r in range(-499, 0))
+
+
+def test_downhill_brakes_by_minus_0_40():
+  assert _first_tick(-0.401, 0.0, -0.1) and not _first_tick(-0.399, 0.0, -0.1)
+
+
+def test_steep_uphill_never_brakes_later_than_the_stock_threshold():
+  hill = 0.4
+  floor_cap = BL.BOSCH_A_BRAKE_FORCE_ON
+  e = BL.BoschABrakeEdge(0.02)
+  # force just below stock brake_on brakes, force at stock brake_on does not: the floor is capped, never higher than stock
+  assert e.update(floor_cap - 0.001, False, True, v_ego=30.0, accel=-0.6, coast_force=-0.8, force_offset=0.037, hill_brake=hill)
+  e = BL.BoschABrakeEdge(0.02)
+  assert not e.update(floor_cap, False, True, v_ego=30.0, accel=-0.6, coast_force=-0.8, force_offset=0.037, hill_brake=hill)
+  # stock edge (no coast force) agrees on the very same force
+  for f in (floor_cap - 0.001, floor_cap):
+    assert BL.BoschABrakeEdge(0.02).update(f, False, True, v_ego=30.0) == \
+      BL.BoschABrakeEdge(0.02).update(f, False, True, v_ego=30.0, coast_force=-0.8, force_offset=0.037, hill_brake=hill)
+
+
+@pytest.mark.parametrize("hill", (0.0, 0.1, 0.4, -0.1))
+@pytest.mark.parametrize("coast_force", (-0.2, -0.45, -0.8))
+def test_release_above_on_and_never_above_the_stock_release(hill, coast_force):
+  """release > on always, release <= BOSCH_BRAKE_FORCE_RELEASE, on <= BOSCH_A_BRAKE_FORCE_ON: probed by first-tick on and a
+  held brake past its minimum hold."""
+  def on_point():
+    return max((f for f in (x / 1000.0 for x in range(-1000, 100)) if BL.BoschABrakeEdge(0.02).update(
+      f, False, True, v_ego=30.0, coast_force=coast_force, force_offset=0.037, hill_brake=hill)), default=None)
+  on = on_point()
+  assert on is not None and on < BL.BOSCH_A_BRAKE_FORCE_ON + 1e-9
+
+  def release_point():
+    for f in (x / 1000.0 for x in range(-1000, 100)):
+      e = BL.BoschABrakeEdge(0.02)
+      for _ in range(int(BL.BOSCH_A_BRAKE_MIN_HOLD_S / 0.02) + 5):
+        e.update(-2.0, False, True, v_ego=30.0, coast_force=coast_force, force_offset=0.037, hill_brake=hill)
+      if not e.update(f, False, True, v_ego=30.0, coast_force=coast_force, force_offset=0.037, hill_brake=hill):
+        return f
+  release = release_point()
+  assert release is not None and release > on and release <= BL.BOSCH_BRAKE_FORCE_RELEASE + 1e-9
+
+
+@pytest.mark.parametrize("force", (-0.9, -0.5, -0.3, -0.19, 0.0))
+def test_coast_force_none_ignores_force_offset_and_hill(force):
+  base = BL.BoschABrakeEdge(0.02)
+  other = BL.BoschABrakeEdge(0.02)
+  for f in (force, force + 0.05, -0.01, force):
+    assert base.update(f, False, True, v_ego=30.0) == other.update(f, False, True, v_ego=30.0, force_offset=0.5, hill_brake=0.9)
+    assert (base.braking, base.hold_s, base.release_s) == (other.braking, other.hold_s, other.release_s)
+
+
+# --- wiring through BoschLongitudinal ---
+def _wrong_high(controller):
+  """A fit far above the real decel (0.9 against ~0.25), past what the plausibility clamp allows: the coast force then sits well
+  below the floor, so the floor is what decides (the fit pinned in make() is replaced, not learned)."""
+  controller._coast_decel = lambda v: 0.9
+
+
+def _spy(monkeypatch):
+  calls = []
+  real = BL.BoschABrakeEdge.update
+
+  def spy(self, *a, **k):
+    calls.append((a, k))
+    return real(self, *a, **k)
+  monkeypatch.setattr(BL.BoschABrakeEdge, "update", spy)
+  return calls
+
+
+def test_civic_flat_25ms_brakes_on_the_first_tick_with_request_at_minus_0_5(monkeypatch):
+  calls = _spy(monkeypatch)
+  results = {}
+  for request in (-0.49, -0.499, -0.501, -0.6):
+    controller = make(coast=True)
+    _wrong_high(controller)
+    cc, cs = frame(v=25.0, a_ego=-REAL_DECEL)
+    results[request] = controller.update(cc, cs, request)[3]
+  assert results == {-0.49: False, -0.499: False, -0.501: True, -0.6: True}
+  assert len(calls) == 4
+  for a, _ in calls:  # the values passed are the terms of gas_pedal_force: offset = the Civic shift (wind zeroed), hill 0
+    assert a[6] == BL.CIVIC_FLAT_COAST_SHIFT and a[7] == 0.0
+
+
+@pytest.mark.parametrize("identity", (BL.CAR.HONDA_CIVIC_BOSCH, BL.CAR.HONDA_CRV_5G))
+@pytest.mark.parametrize("pitch", (0.0, 0.03, -0.03))
+def test_values_passed_to_the_edge_are_the_terms_of_gas_pedal_force(monkeypatch, identity, pitch):
+  calls = _spy(monkeypatch)
+  controller = make(identity=identity, coast=True, pitch=pitch)
+  cc, cs = frame(v=25.0, a_ego=-0.3)
+  accel, _, force, _ = controller.update(cc, cs, -0.6)
+  assert len(calls) == 1
+  a, k = calls[0]
+  assert not k
+  edge_force, offset, hill = a[0], a[6], a[7]
+  assert edge_force == force
+  assert hill == math.sin(pitch) * ACCELERATION_DUE_TO_GRAVITY
+  assert force == accel + hill + offset
+  if identity == BL.CAR.HONDA_CIVIC_BOSCH:
+    assert offset == BL.CIVIC_FLAT_COAST_SHIFT  # wind term zeroed at v >= 8
+  else:  # CR-V 5G: its own wind term, no flat-coast shift
+    assert offset == BL.get_honda_bosch_wind_brake_mps2(25.0) * controller.civic_learner.windfactor and offset > 0.0

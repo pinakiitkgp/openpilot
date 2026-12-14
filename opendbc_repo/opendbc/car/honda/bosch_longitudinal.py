@@ -645,7 +645,7 @@ class BoschLongitudinal:
       self.gas_cap_fast = False
     target = self.gas_cap_hi if (econ_off_known and self.gas_cap_fast) else base
     step = (self.gas_cap_hi - base) * 2 * DT_CTRL / BOSCH_GAS_CAP_RAMP_S  # update() runs every other control frame
-    self.gas_cap = min(self.gas_cap + step, target) if target > self.gas_cap else max(self.gas_cap - step, target)
+    self.gas_cap = min(self.gas_cap + step, target) if target > self.gas_cap else target  # ramp up only; drops to the target at once
     if lookup > bp[-1] and self.gas_cap > base:
       slope = (v[-1] - v[0]) / (bp[-1] - bp[0])
       gas = min(base + slope * (lookup - bp[-1]), self.gas_cap)

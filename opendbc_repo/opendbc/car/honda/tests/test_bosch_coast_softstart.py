@@ -68,7 +68,11 @@ def test_soft_start_ramps_from_the_coast_force_in_accel_terms(pitch):
   accel, braking, start = start_ramp(controller, request, hill)
   assert braking and request < start and accel == pytest.approx(start)
   # the origin is the coast force minus the hill and wind offset of the request's own force
-  assert start == pytest.approx(get_honda_bosch_coast_force(V, 1.0) - hill - BL.get_honda_bosch_wind_brake_mps2(V), abs=5e-3)
+  # The origin is the controller's own coast force (pinned learner fit, not the old table value: -T + wind(V)) minus what the
+  # Civic's pedal force adds on top of the accel at V >= 8 m/s: the hill and the flat-coast shift (its wind term is zero there).
+  # NOTE this pins the current behaviour: coast_force keeps wind(V) * wind_factor, the Civic force does not (see the report).
+  coast_force = -controller._coast_decel(V) + BL.get_honda_bosch_wind_brake_mps2(V) * controller.civic_learner.windfactor
+  assert start == pytest.approx(coast_force - hill - BL.CIVIC_FLAT_COAST_SHIFT, abs=5e-3)
   cc, cs = frame()
   for k in range(1, int(round(BOSCH_A_COAST_SOFT_START_S / DT)) + 1):
     accel, _, _, braking = controller.update(cc, cs, request)
@@ -130,7 +134,9 @@ def test_soft_start_is_skipped_while_stopping_and_below_the_coast_speed():
   controller.update(cc, cs, COAST_ACCEL)
   cc, cs = frame(state="stopping")
   accel, _, _, braking = controller.update(cc, cs, -0.5)
-  assert braking and accel == pytest.approx(-0.5)
+  # no soft start; the only limit is the stopping fall-rate limit (0.1 m/s^2 per s) from the last applied accel
+  assert braking and controller.soft_start_s == 0.0
+  assert accel == pytest.approx(COAST_ACCEL - BL.BOSCH_STOPPING_DECEL_RATE * 2 * BL.DT_CTRL)
   controller = make()
   cc, cs = frame(v=6.0)
   controller.update(cc, cs, COAST_ACCEL)

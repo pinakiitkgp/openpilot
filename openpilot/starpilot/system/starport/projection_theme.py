@@ -122,8 +122,6 @@ STOPPING, SLOWING = 'stopping', 'slowing'  # lead badge cues, set by the CEM gau
 CUE_COLORS = {STOPPING: LEAD_RED, SLOWING: LEAD_YELLOW}
 CUE_FADE = .25                 # s: a cue fades in, out and cross-fades over this long
 CUE_PULSE = {SLOWING: (1.2, .45), STOPPING: (2., .25)}  # (Hz, glow alpha at the trough as a share of the peak)
-CUE_BODY_ALPHA = 110           # peak alpha (of 255) of the cue-colour tint over the car's rear; lamps and shape stay visible
-CUE_BODY_PULSE_FLOOR = .6      # the tint breathes between this share of its peak and the peak
 CUE_LAMP_ALPHA = 150           # peak alpha of the red glow over each tail lamp while stopping
 _cue_state = {'levels': {SLOWING: 0., STOPPING: 0.}, 'last': None}
 CAR_BODY = rl.Color(214, 220, 232, 255)
@@ -411,19 +409,6 @@ def cue_silhouette_parts(alpha, width):
   return edge, glow, pad
 
 
-def cue_body_mask(alpha, pad):
-  """Float 0..1 mask of the car body (alpha >= CUE_ALPHA_MIN, the stroke's source mask, 1 px anti-aliased), padded all
-  round by `pad` px so it shares the outline textures' geometry. Faint pixels (ground shadow, rim light) stay out."""
-  import numpy as np
-  h, w = alpha.shape
-  mask = np.zeros((h + 2 * pad, w + 2 * pad), np.float32)
-  mask[pad:pad + h, pad:pad + w] = alpha >= CUE_ALPHA_MIN * 255
-  near = mask.copy()  # 1 px dilation: the anti-aliasing may spill one pixel past the car, no further
-  for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-    np.maximum(near, np.roll(np.roll(mask, dy, 0), dx, 1), out=near)
-  return np.clip(_blur(mask, .7) * 1.15, 0., 1.) * near
-
-
 def _white(a):
   import numpy as np
   out = np.empty(a.shape + (4,), np.uint8)
@@ -456,16 +441,14 @@ def _upload(arr):
 
 
 def _load_silhouette(path, width):
-  """(glow texture, pad, stroke texture, body texture) for the cue outline of the sprite at `width` px, or None when it
-  cannot be built. The body texture (tint over the car itself) is None if only that part failed; the outline survives."""
+  """(glow texture, pad, stroke texture) for the cue outline of the sprite at `width` px, or None when it cannot be built."""
   from PIL import Image
   if not path.is_file():
     return None
   import numpy as np
   im = Image.open(path).convert('RGBA')
   im = im.resize((width, max(1, round(im.height * width / im.width))), Image.BILINEAR)
-  sprite_alpha = np.asarray(im)[..., 3]
-  edge, glow, pad = cue_silhouette_parts(sprite_alpha, width * SPRITE_CAR_WIDTH)
+  edge, glow, pad = cue_silhouette_parts(np.asarray(im)[..., 3], width * SPRITE_CAR_WIDTH)
   glow_tex = _upload(_white(glow))
   if glow_tex is None:
     return None
@@ -473,15 +456,11 @@ def _load_silhouette(path, width):
   if stroke_tex is None:
     rl.unload_texture(glow_tex)
     return None
-  try:
-    body_tex = _upload(_white(cue_body_mask(sprite_alpha, pad)))
-  except Exception:
-    body_tex = None
-  return glow_tex, pad, stroke_tex, body_tex
+  return glow_tex, pad, stroke_tex
 
 
 def lead_silhouette(fonts, name, width):
-  """Cached (glow texture, pad, stroke texture, body texture or None) for the lead sprite, or None (no outline) if it cannot be built."""
+  """Cached (glow texture, pad, stroke texture) for the lead sprite, or None (no outline) if it cannot be built."""
   try:
     cache = _sprites.setdefault(fonts, {})
     key = ('cue', name, int(width))
@@ -489,9 +468,8 @@ def lead_silhouette(fonts, name, width):
       if len(cache) >= SPRITE_CACHE * 2:
         old = cache.pop(next(iter(cache)))
         if old is not None:
-          for tex in (old if isinstance(old, tuple) else (old,)):
-            if tex is not None and not isinstance(tex, int):  # the tuple also holds `pad`
-              rl.unload_texture(tex)
+          for tex in ((old[0], old[2]) if isinstance(old, tuple) else (old,)):
+            rl.unload_texture(tex)
       cache[key] = None  # a failed build is not retried every frame
       if key[2] > 0:
         cache[key] = _load_silhouette(LEAD_SPRITE_DIR / name, key[2])
@@ -782,7 +760,6 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
     lit = lead_sprite(fonts, LEAD_SPRITE_BRAKE, sprite_w)
     if lit is not None:
       rl.draw_texture_pro(lit, source, dest, rl.Vector2(0, 0), 0., _fade(SPRITE_TINT, 255 * pulse))
-  _cue_body(fonts, sprite_w, x0, y0, layers)
   _draw_tires(x0, y0, sprite.width, sprite.height, phase)
   if lamps:
     for fx, fy in SPRITE_LAMPS:
@@ -855,30 +832,13 @@ def _cue_outline(fonts, sprite_w, x0, y0, cue, now=None):
   built = lead_silhouette(fonts, LEAD_SPRITE, sprite_w)
   if built is None:
     return []
-  glow, pad, stroke = built[:3]
+  glow, pad, stroke = built
   src, dest = rl.Rectangle(0, 0, glow.width, glow.height), rl.Rectangle(x0 - pad, y0 - pad, glow.width, glow.height)
   for name, level, pulse in layers:
     rl.draw_texture_pro(glow, src, dest, rl.Vector2(0, 0), 0., _fade(CUE_COLORS[name], 235 * level * pulse))
   for name, level, _ in layers:
     rl.draw_texture_pro(stroke, src, dest, rl.Vector2(0, 0), 0., _fade(CUE_COLORS[name], 235 * level))
   return layers
-
-
-def _cue_body(fonts, sprite_w, x0, y0, layers):
-  """Tint the car's rear (the sprite body) in the cue colour, over the sprite and its brake lamps, so the whole rear view
-  reads red / yellow and not just its edge. Plain alpha blend: the sprite is dark but not black, and a tint at 110/255
-  over it reads clearly as the cue colour while additive would wash the lamps to white at overlap. Cached texture only."""
-  if not layers:
-    return
-  built = lead_silhouette(fonts, LEAD_SPRITE, sprite_w)
-  body = built[3] if built is not None and len(built) > 3 else None
-  if body is None:
-    return
-  pad = built[1]
-  src, dest = rl.Rectangle(0, 0, body.width, body.height), rl.Rectangle(x0 - pad, y0 - pad, body.width, body.height)
-  for name, level, pulse in layers:
-    alpha = CUE_BODY_ALPHA * level * (CUE_BODY_PULSE_FLOOR + (1. - CUE_BODY_PULSE_FLOOR) * pulse)
-    rl.draw_texture_pro(body, src, dest, rl.Vector2(0, 0), 0., _fade(CUE_COLORS[name], alpha))
 
 
 def _cue_lamps(layers, x0, y0, sprite_w, sprite_h, car_w):

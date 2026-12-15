@@ -544,6 +544,10 @@ class LayoutPreviewRenderer:
       # Widget art is cropped from the saved 1860px road, as the editor places each sprite itself.
       document = fit_to_road(document, ROAD_BASE_WIDTH if payload.get('art') is True else width)
     state = sample_state(scene, document)
+    if profile == Profile.COMPACT and payload.get('art') is not True:
+      from openpilot.starpilot.models.jetlink_status import JetlinkStatus
+      link = JetlinkStatus('Computer', 'active', port='connected', model='Cinque v3')
+      state = replace(state, running_model=(True, link.model), jetlink=link)
     if profile == Profile.LARGE and viewport is None:
       state = replace(state, viewport_width=width, appearance=replace(state.appearance, show_developer_sidebar=sidebar))
     elif viewport is not None:

@@ -369,3 +369,20 @@ def test_compact_jetlink_clears_visible_torque_arc(demand, shift):
     y = pill.call_args.args[0].y
     gap = cy - radius - half - (y + onroad_jetlink.COMPACT_MODEL_HEIGHT)
     assert 4 <= gap < 5
+
+
+@pytest.mark.parametrize('show_name', [False, True])
+@pytest.mark.parametrize('show_icons', [False, True])
+def test_compact_model_and_link_visibility_are_independent(show_name, show_icons):
+  from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
+  state = OnroadState(True, True, 15., 80., SpeedLimitObservation(), running_model=(True, 'Light Speed 2'),
+                      jetlink=JetlinkStatus('Computer', 'active', port='connected'))
+  state.customization.update(showDrivingModelName=show_name, showJetlinkIcons=show_icons)
+  fonts = _fake_fonts()
+  fonts.vertical_ink.return_value = (1, 13)
+  with patch.object(onroad_jetlink, '_compact_link_icons') as icons, patch.object(onroad_jetlink.rl, 'draw_rectangle_rounded'):
+    onroad_jetlink.render_compact_model(fonts, state)
+  assert [c.args[0] for c in fonts.draw.call_args_list] == (['BIG', 'Light Speed 2'] if show_name else [])
+  assert icons.called is show_icons
+  if show_icons:
+    assert icons.call_args.args[:2] == (state.jetlink, True)

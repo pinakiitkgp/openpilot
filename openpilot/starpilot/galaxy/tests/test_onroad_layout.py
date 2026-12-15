@@ -43,6 +43,26 @@ class TestOnroadLayoutOwner(unittest.TestCase):
     self.assertEqual(self.params.get(PARAM_KEY), compact['document'])
     self.assertNotEqual(initial['revision'], result['revision'])
 
+  def test_compact_model_switches_upgrade_and_save_independently(self):
+    old = default_document()
+    for key in ('showDrivingModelName', 'showJetlinkIcons'):
+      self.assertIs(old.pop(key), True)
+    old['layouts']['compact']['torque_bar']['x'] += 12
+    old['layouts']['large']['jetlink_status']['enabled'] = True
+    self.params.put(PARAM_KEY, old, block=True)
+    snapshot = self.owner.snapshot()
+    self.assertTrue(snapshot['valid'])
+    self.assertEqual(self.params.get(PARAM_KEY), old)
+    for key in ('showDrivingModelName', 'showJetlinkIcons'):
+      self.assertIs(snapshot['document'][key], True)
+      with self.assertRaises(ValueError):
+        self.owner.save({'revision': snapshot['revision'], 'document': {**snapshot['document'], key: 0}}, session_valid=lambda: True)
+    for name, icons in ((False, True), (True, False), (False, False), (True, True)):
+      document = {**snapshot['document'], 'showDrivingModelName': name, 'showJetlinkIcons': icons}
+      self.owner.save({'revision': snapshot['revision'], 'document': document}, session_valid=lambda: True)
+      snapshot = self.owner.snapshot()
+      self.assertEqual(snapshot['document'], {**old, 'showDrivingModelName': name, 'showJetlinkIcons': icons})
+
   def test_disable_map_turns_only_the_big_screen_map_off_and_only_when_it_was_on(self):
     self.assertFalse(self.owner.disable_map(lambda: True), 'nothing saved yet')
     payload = self.changed()

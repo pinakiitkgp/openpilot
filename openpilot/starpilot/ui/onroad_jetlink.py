@@ -280,7 +280,7 @@ def render_compact_model(fonts, state: OnroadState, *, torque_top: float | None 
   """Keep the name at the top and align the Jetlink icons with the torque dot on comma 4."""
   if state.alert.size != AlertSize.NONE or state.reversing or state.quick_select_open or state.slc_prompt_open:
     return
-  if state.jetlink is not None:
+  if state.jetlink is not None and state.customization.get('showJetlinkIcons', True):
     # The saved torque footprint reserves the maximum arc. Use the current edge
     # so the icons can stay low when steering demand is small.
     bar = state.customization['layouts']['compact']['torque_bar']
@@ -293,7 +293,7 @@ def render_compact_model(fonts, state: OnroadState, *, torque_top: float | None 
         y = min(y, int(top) - COMPACT_MODEL_HEIGHT - 4)
     if y >= 120 and _compact_model_fits(state, x, y, COMPACT_LINK_WIDTH, torque_top=torque_top):
       _compact_link_icons(state.jetlink, state.running_model is not None and state.running_model[0], x, y)
-  if state.running_model is None:
+  if state.running_model is None or not state.customization.get('showDrivingModelName', True):
     return
   big, name = state.running_model
   tier = 'BIG' if big else 'SMALL'

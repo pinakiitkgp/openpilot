@@ -49,6 +49,11 @@ export const ONROAD_LAYOUT_TEMPLATE = `
           <p v-if="!state.data.valid" class="gx-note" role="status">{{ projection ? 'Default StarPort positions are shown. Save to keep your separate layout.' : 'The saved customization is invalid. Default colors and positions are shown; save your edits to replace it.' }}</p>
           <GalaxySettingRow feedback="draft" v-if="!projection && state.profile === 'large'" :row="switchRow('Reduce Quick Select motion', state.draft.reduceMotion === true)" :index="0"
             :disabled="!editAvailable || !!state.drag || !!state.layerDrag" :save-value="(index, value) => setReduceMotion(value === 'On')" />
+          <template v-if="!projection && state.profile === 'compact'">
+            <GalaxySettingRow v-for="(label, key, index) in compactDisplaySwitches" :key="key" feedback="draft"
+              :row="switchRow(label, state.draft[key] !== false)" :index="index" :disabled="!editable || !!state.drag || !!state.layerDrag"
+              :save-value="(_, value) => setCompactDisplay(key, value)" />
+          </template>
           <p v-if="quickSelectBlocked" class="gx-note" role="status">Quick Select needs space. Move a speed widget clear of either shelf area. Show tap areas to see them.</p>
           <div class="gx-layout__workspace" :inert="busy">
             <section ref="pinned" class="gx-card gx-layout__preview-card" :class="{'is-stuck': state.stuck.pinned}" aria-label="Driving screen preview" :style="{'--layout-ratio': profile.width / profile.height}">

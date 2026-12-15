@@ -14,7 +14,7 @@ import { GalaxySettingRow, switchRow } from "./galaxy-setting-row.js"
 import { showDraftChange } from "./save-feedback.js"
 import { snapTargets, snapMove, snapResize, snapThreshold } from "./layout-snap.js"
 
-import { PROFILES, ROAD_COLORS, PATH_MODES, HEX, PROJECTION_DISPLAY_SWITCHES, layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot, wheelRotationAvailable } from "./onroad-layout-document.js"
+import { PROFILES, ROAD_COLORS, PATH_MODES, HEX, COMPACT_DISPLAY_SWITCHES, PROJECTION_DISPLAY_SWITCHES, layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot, wheelRotationAvailable } from "./onroad-layout-document.js"
 export { layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot } from "./onroad-layout-document.js"
 
 const previewVisibilityKey = projection => "gx-layout-preview-visibility-v2:" + (projection ? "starport" : "comma")
@@ -46,9 +46,9 @@ const aidsPreferenceKey = "gx-layout-aids-v1"
 function loadAidsPreference() {
   try { return localStorage.getItem(aidsPreferenceKey) !== "0" } catch { return true }
 }
-// The backdrop hides every movable widget, so only the set of placed widgets, not their positions, changes it.
-const backdropKey = (document) => ({ ...document, widgetOrder: undefined,
-  layouts: Object.fromEntries(Object.entries(document.layouts).map(([profile, widgets]) => [profile, Object.keys(widgets).sort()])) })
+// The fixed model overlays avoid compact widgets and follow the torque bar, so their preview needs those positions.
+const backdropKey = (document, profile) => ({ ...document, widgetOrder: undefined,
+  layouts: Object.fromEntries(Object.entries(document.layouts).map(([id, widgets]) => [id, id === "compact" && profile === id ? widgets : Object.keys(widgets).sort()])) })
 
 // Open maker pages; a route switch briefly mounts the next editor before the last one leaves.
 let makerPagesOpen = 0
@@ -537,7 +537,8 @@ export const OnroadLayoutPage = {
       artFeed.update(document, props.projection ? "projection" : state.profile, state.scene, !!state.drag || !!state.layerDrag)
     }, {flush: "sync"})
     // The real screen behind the arrangement: status border, road, alerts and sidebar, without the movable widgets.
-    watch(() => [state.draft && JSON.stringify(backdropKey(state.draft)), state.profile, state.scene,
+    watch(() => [state.draft && JSON.stringify(backdropKey(state.draft, state.profile)), state.profile, state.scene,
+                 state.profile === "compact" && !!state.drag,
                  state.data?.revision, state.data?.editable], () => {
       if (props.mode !== "local" || !state.data?.editable || !state.draft) {
         backdropFeed.stop()
@@ -545,7 +546,8 @@ export const OnroadLayoutPage = {
       }
       if (!backdropFeed.active) backdropFeed.start()
       const document = props.projection ? projectionPayload({document: state.draft}, state.data.metadata).document : previewDocument(state.draft)
-      backdropFeed.update(document, props.projection ? "projection" : state.profile, state.scene, false, backdropKey(state.draft))
+      backdropFeed.update(document, props.projection ? "projection" : state.profile, state.scene,
+                            state.profile === "compact" && !!state.drag, backdropKey(state.draft, state.profile))
     }, {flush: "sync"})
     watch(() => props.mode, (mode) => {
       if (mode !== "local") { backdropFeed.stop(); artFeed.stop() }
@@ -560,7 +562,8 @@ export const OnroadLayoutPage = {
         nextTick(() => window.scrollTo(0, y))
       }
     }, { flush: "sync" })
-    return { state, feed, backdropFeed, artFeed, scenes: PREVIEW_SCENES, projectionWordmark: PROJECTION_WORDMARK }
+    return { state, feed, backdropFeed, artFeed, scenes: PREVIEW_SCENES, projectionWordmark: PROJECTION_WORDMARK,
+      compactDisplaySwitches: COMPACT_DISPLAY_SWITCHES }
   },
   computed: {
     busy() { return ["loading", "saving"].includes(this.state.status) },
@@ -1215,6 +1218,14 @@ export const OnroadLayoutPage = {
       this.recordChange(before)
       this.state.notice = ""
       showDraftChange()
+    },
+    setCompactDisplay(key, value) {
+      if (this.projection || this.state.profile !== "compact" || !this.editable || this.state.drag || this.state.layerDrag ||
+          !Object.hasOwn(COMPACT_DISPLAY_SWITCHES, key) || !["On", "Off"].includes(value)) return false
+      const before = clone(this.state.draft)
+      this.state.draft[key] = value === "On"
+      this.recordChange(before)
+      this.state.notice = ""
     },
     setReduceMotion(value) {
       if (this.state.profile !== 'large' || !this.editable || this.projection || this.state.drag || this.state.layerDrag || typeof value !== 'boolean') return

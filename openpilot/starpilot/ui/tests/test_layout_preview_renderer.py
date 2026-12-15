@@ -225,6 +225,8 @@ class LayoutPreviewRendererTests(unittest.TestCase):
     self.assertEqual(canvas.render.call_args.kwargs, {})
     # An order naming no widget keeps the ordered path, so no movable widget is drawn.
     self.assertEqual(state.customization["widgetOrder"]["compact"], ["backdrop"])
+    self.assertEqual(state.running_model, (True, state.jetlink.model))
+    self.assertEqual((state.jetlink.state, state.jetlink.port), ('active', 'connected'))
     self.assertEqual(state.customization["layouts"], document["layouts"])
     with self.assertRaises(ValueError):
       renderer({"document": document, "profile": "compact", "scene": "braking", "art": "widgets"})

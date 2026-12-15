@@ -313,14 +313,17 @@ def test_compact_jetlink_shows_gpu_and_usb_independently(phase, port, model, gpu
                       jetlink=JetlinkStatus('Computer', phase, port=port))
   fonts = _fake_fonts()
   fonts.vertical_ink.return_value = (1, 13)
-  with patch('openpilot.system.ui.lib.application.gui_app.texture', side_effect=lambda path, *_: path), \
+  with patch('openpilot.system.ui.lib.application.gui_app.texture', side_effect=lambda path, w, h: NS(path=path, width=w, height=h)), \
        patch.object(onroad_jetlink.rl, 'draw_rectangle_rounded') as pill, \
        patch.object(onroad_jetlink.rl, 'draw_texture_ex') as draw:
     onroad_jetlink.render_compact_model(fonts, state)
-    assert [(c.args[0], c.args[-1]) for c in draw.call_args_list] == [
+    assert [(c.args[0].path, c.args[-1]) for c in draw.call_args_list] == [
       ('icons_mici/chestnut.png', gpu), ('icons_mici/usb.png', usb)]
     icons = pill.call_args_list[0].args[0]
-    assert icons.x + icons.width / 2 == 536 / 2
+    assert icons.x + icons.width / 2 == 246
+    gpu_draw, usb_draw = draw.call_args_list
+    assert gpu_draw.args[1].x + gpu_draw.args[0].width == 246 - 3
+    assert usb_draw.args[1].x == 246 + 3
     assert icons.y + icons.height == 240 - 12
     if model:
       assert pill.call_args_list[1].args[0].y == 12
@@ -343,19 +346,26 @@ def test_compact_jetlink_yields_to_prompts_alerts_and_custom_widgets():
 
 
 @pytest.mark.parametrize('demand', [0., .5, -.75, 1.])
-def test_compact_jetlink_clears_visible_torque_arc(demand):
+@pytest.mark.parametrize('shift', [0, -24, 30])
+def test_compact_jetlink_clears_visible_torque_arc(demand, shift):
   from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
   from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
   from openpilot.starpilot.ui.tests.test_onroad_torque_draw import record_gpu
   state = OnroadState(True, True, 15., 80., SpeedLimitObservation(), lateral_active=True, torque_utilization=demand,
                       jetlink=JetlinkStatus('Computer', 'active', port='connected'))
+  state.customization['layouts']['compact']['torque_bar']['x'] += shift
   bar = TorqueBarWidget()
   with patch.object(bar._torque_filter, 'update', return_value=demand), record_gpu() as gpu:
     bar.render(onroad_jetlink.rl.Rectangle(0, 0, 476, 240), state, 536)
   _, cy, radius, half = gpu.frames[0].uniforms['geometry']
-  with patch.object(onroad_jetlink, '_compact_link_icons') as icons:
+  dot_x = gpu.frames[0].uniforms['dotGeometry'][0]
+  with patch('openpilot.system.ui.lib.application.gui_app.texture', side_effect=lambda path, w, h: NS(width=w - 1)), \
+       patch.object(onroad_jetlink.rl, 'draw_rectangle_rounded') as pill, \
+       patch.object(onroad_jetlink.rl, 'draw_texture_ex') as draw:
     onroad_jetlink.render_compact_model(_fake_fonts(), state, torque_top=bar.visible_top)
-    _, _, x, y = icons.call_args.args
-    assert x + onroad_jetlink.COMPACT_LINK_WIDTH / 2 == 268
+    gpu_draw, usb_draw = draw.call_args_list
+    gpu_right = gpu_draw.args[1].x + gpu_draw.args[0].width
+    assert (gpu_right + usb_draw.args[1].x) / 2 == dot_x
+    y = pill.call_args.args[0].y
     gap = cy - radius - half - (y + onroad_jetlink.COMPACT_MODEL_HEIGHT)
     assert 4 <= gap < 5

@@ -225,7 +225,7 @@ class JetlinkStatusWidget:
 COMPACT_MODEL_HEIGHT = 28
 COMPACT_MODEL_ROWS = (12, 48)
 COMPACT_LINK_WIDTH = 80
-COMPACT_LINK_X = (Profile.COMPACT.size[0] - COMPACT_LINK_WIDTH) // 2
+COMPACT_LINK_HALF_GAP = 3
 COMPACT_LINK_Y = Profile.COMPACT.size[1] - 12 - COMPACT_MODEL_HEIGHT
 COMPACT_MODEL_MAX_WIDTH = 164
 COMPACT_MODEL_CENTER = 233  # midway between the set speed (ends at 146) and speed limit (starts at 320)
@@ -268,25 +268,31 @@ def _compact_link_icons(link: JetlinkStatus, big: bool, x: int, y: int) -> None:
     gpu = ACCENT
   usb = GREEN if link.port == 'connected' else ACCENT if link.port == 'device' else GRAY
   rl.draw_rectangle_rounded(rl.Rectangle(x, y, COMPACT_LINK_WIDTH, COMPACT_MODEL_HEIGHT), 0.7, 8, COMPACT_BACKGROUND)
-  rl.draw_texture_ex(gui_app.texture('icons_mici/chestnut.png', 27, 20), rl.Vector2(x + 8, y + 4), 0, 1, gpu)
-  rl.draw_texture_ex(gui_app.texture('icons_mici/usb.png', 31, 20), rl.Vector2(x + 41, y + 4), 0, 1, usb)
+  # Align the inner edges around the dot even when the texture widths differ.
+  center = x + COMPACT_LINK_WIDTH // 2
+  gpu_icon = gui_app.texture('icons_mici/chestnut.png', 27, 20)
+  usb_icon = gui_app.texture('icons_mici/usb.png', 31, 20)
+  rl.draw_texture_ex(gpu_icon, rl.Vector2(center - COMPACT_LINK_HALF_GAP - gpu_icon.width, y + 4), 0, 1, gpu)
+  rl.draw_texture_ex(usb_icon, rl.Vector2(center + COMPACT_LINK_HALF_GAP, y + 4), 0, 1, usb)
 
 
 def render_compact_model(fonts, state: OnroadState, *, torque_top: float | None = None) -> None:
-  """Keep the name at the top and center the Jetlink icons along the bottom of the comma 4 screen."""
+  """Keep the name at the top and align the Jetlink icons with the torque dot on comma 4."""
   if state.alert.size != AlertSize.NONE or state.reversing or state.quick_select_open or state.slc_prompt_open:
     return
   if state.jetlink is not None:
     # The saved torque footprint reserves the maximum arc. Use the current edge
     # so the icons can stay low when steering demand is small.
     bar = state.customization['layouts']['compact']['torque_bar']
+    bar_width, bar_height = widget_size(state.customization, Profile.COMPACT, 'torque_bar')
+    x = int(bar['x'] + bar_width / 2) - COMPACT_LINK_WIDTH // 2
     y = COMPACT_LINK_Y
     if bar['enabled'] and state.lateral_active and state.torque_source_available:
       top = torque_top if torque_top is not None else bar['y']
-      if bar['y'] + widget_size(state.customization, Profile.COMPACT, 'torque_bar')[1] > y:
+      if bar['y'] + bar_height > y:
         y = min(y, int(top) - COMPACT_MODEL_HEIGHT - 4)
-    if y >= 120 and _compact_model_fits(state, COMPACT_LINK_X, y, COMPACT_LINK_WIDTH, torque_top=torque_top):
-      _compact_link_icons(state.jetlink, state.running_model is not None and state.running_model[0], COMPACT_LINK_X, y)
+    if y >= 120 and _compact_model_fits(state, x, y, COMPACT_LINK_WIDTH, torque_top=torque_top):
+      _compact_link_icons(state.jetlink, state.running_model is not None and state.running_model[0], x, y)
   if state.running_model is None:
     return
   big, name = state.running_model

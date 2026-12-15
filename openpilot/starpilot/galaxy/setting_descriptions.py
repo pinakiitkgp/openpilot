@@ -144,8 +144,6 @@ DESCRIPTIONS = {
   'HondaAngleUndersteerCorrection': 'Uses the steering-angle table from the EPS firmware in place of the measured map on an angle-loop Accord. ' +
                                     'Only needed if the car turns less than openpilot asks above about 300° of wheel angle; ' +
                                     'racks differ and most cars do not need it.',
-  'HondaBoschCoast': ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
-                      "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay."),
   'HondaBoschLaunchTune': 'Stops the gas from building up while the brakes are still letting go at a launch from a stop, then uses a ' +
                           'fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested ' +
                           'acceleration more closely. Takes effect the next time the car is started.',

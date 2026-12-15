@@ -90,10 +90,6 @@ from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_c
 
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
                                     "DisengageOnAccelerator"))
-HONDA_BOSCH_COAST_REASON = ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
-                            "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay. " +
-                            "It starts after the car has learned its own coasting from your driving. " +
-                            "Applies after the next startup.")
 
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
 LONGITUDINAL_PERSONALITY_KEY = "LongitudinalPersonality"
@@ -127,7 +123,6 @@ BOOL_DEFAULTS = {
   "ShowCSCStatus": False,
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   "HondaBoschLaunchTune": False,
-  "HondaBoschCoast": True,
 }
 BOOST_CONTROL_KEYS = (*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"])
 FLOAT_SPECS = {
@@ -556,28 +551,6 @@ class FeatureSettingsOwner:
               self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
     return commit_exact(self.params, key="HondaBoschLaunchTune", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-launch-tune-").verified
-
-  def _honda_bosch_coast_capability(self):
-    """Honda Bosch-A harness car with openpilot longitudinal: the cars whose brake edge the coast logic changes."""
-    from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
-    cp = self.vehicle_params()
-    try:
-      if cp is None or cp.brand != "honda" or not bosch_a_harness(cp) or not cp.openpilotLongitudinalControl:
-        return None
-      return (str(cp.carFingerprint), int(cp.flags),
-              tuple((str(config.safetyModel), int(config.safetyParam)) for config in cp.safetyConfigs))
-    except (AttributeError, TypeError, ValueError):
-      return None
-
-  def _apply_honda_bosch_coast(self, request):
-    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
-      return False
-    def authorized():
-      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
-              request.capability is not None and request.capability == self._honda_bosch_coast_capability() and
-              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
-    return commit_exact(self.params, key="HondaBoschCoast", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
-                        expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-coast-").verified
 
   def _toyota_sng_capability(self):
     from opendbc.car.toyota.sng import eligible
@@ -1062,7 +1035,6 @@ class FeatureSettingsOwner:
           self._honda_bcan_turn_signals_capability() is not None or
           self._honda_angle_understeer_capability() is not None or
           self._honda_bosch_launch_tune_capability() is not None or
-          self._honda_bosch_coast_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
@@ -1121,11 +1093,6 @@ class FeatureSettingsOwner:
                              "fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested " +
                              "acceleration more closely. Takes effect the next time the car is started.")
         rows.append(replace(row, available=row.available and self._readable("HondaBoschLaunchTune"), capability=launch_tune_capability))
-      coast_capability = self._honda_bosch_coast_capability()
-      if coast_capability is not None:
-        row = self._bool_row("HondaBoschCoast", "Coast Before Braking",
-                             configurable and parked and self.authority("parked_preferences"), HONDA_BOSCH_COAST_REASON)
-        rows.append(replace(row, available=row.available and self._readable("HondaBoschCoast"), capability=coast_capability))
       rows.extend(self.tesla_screen.rows(parked))
       rows.extend(self.tesla_coop.rows(parked))
       rows.extend(self.gm_cancel_remap.rows(parked))
@@ -1728,8 +1695,6 @@ class FeatureSettingsOwner:
       return self._apply_honda_angle_understeer(request)
     if key == "HondaBoschLaunchTune":
       return self._apply_honda_bosch_launch_tune(request)
-    if key == "HondaBoschCoast":
-      return self._apply_honda_bosch_coast(request)
     if key == PLANNER_SELECTION_KEY:
       if request.value not in ("Off", "On") or not self.authority("preferences"):
         return False

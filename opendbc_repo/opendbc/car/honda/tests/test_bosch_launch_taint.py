@@ -15,11 +15,9 @@ GRID = [(d, a) for d in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.5) for a
 CARS = [CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_ACCORD, CAR.HONDA_CRV_5G]
 
 
-def launch_outputs(module, identity, delay_s, accel_of_car, req=1.0, ticks=150, stop_ticks=30, coast=False):
+def launch_outputs(module, identity, delay_s, accel_of_car, req=1.0, ticks=150, stop_ticks=30):
   c = make(module, identity)
   c.observe_orientation((0.0, 0.0, 0.0))
-  if coast:
-    c.set_coast(True)
   for _ in range(stop_ticks):
     c.update(*cc_cs("stopping", 0.0), -0.5)
   v, out = 0.0, []

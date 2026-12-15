@@ -400,8 +400,7 @@ class CarController(CarControllerBase):
             stopping = self.bosch_longitudinal.stopping_flag(actuators.longControlState)  # MVL 770d31735: accel <= 0
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
           can_sends.extend(hondacan.create_acc_commands(self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas,
-                                                        self.stopping_counter, self.CP, gas_force=gas_force, braking=braking,
-                                                        coast_hold=bool(self.bosch_longitudinal is not None and self.bosch_longitudinal.coast_withhold)))
+                                                        self.stopping_counter, self.CP, gas_force=gas_force, braking=braking))
         else:
           brake_fraction = np.clip(self.brake_last - wind_brake, 0.0, 1.0)
           if self.CP.flags & HondaFlags.HYBRID:

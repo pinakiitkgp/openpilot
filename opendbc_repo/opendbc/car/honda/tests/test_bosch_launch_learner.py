@@ -6,9 +6,28 @@ Static / synthetic tests. Nothing here is road evidence.
 import pytest
 
 from opendbc.car.honda.bosch_launch import GAIN_MAX, GAIN_MIN, GAIN_STEP, LAUNCH_FACTOR, LaunchGainLearner, clamp_gain
-from opendbc.car.honda.tests.test_bosch_coast_learner import FakeParams
 from opendbc.car.honda.tests.test_bosch_launch import cc_cs, make
 from opendbc.car.honda import bosch_longitudinal as BL
+
+
+class FakeParams:
+  def __init__(self, values=None):
+    self.store = dict(values or {})
+    self.writes = []
+
+  def get(self, key, return_default=False):
+    if key in self.store:
+      return self.store[key]
+    if return_default:
+      if key in ("HondaGasFactorParams", "HondaWindFactorParams"):
+        return 1.0
+      if key == "HondaLaunchGain":
+        return LAUNCH_FACTOR
+    raise RuntimeError(f"missing {key}")
+
+  def put(self, key, value):
+    self.store[key] = value
+    self.writes.append((key, value))
 
 
 def run_launch(controller, req, a_ego, ticks=75, gas_at=None, cancel_at=None, brake_at=None, stop_at=None, standstill_ticks=5):
@@ -123,9 +142,7 @@ def test_persistence_slot_400_one_write_skip_unchanged_and_only_the_launch_key()
   # the existing factor persistence keeps its own slot (frame % 6000 == 0) and never carries the launch gain
   other = [(f, k, v) for f, k, v in writes_at if k != "HondaLaunchGain"]
   assert all(f % 6000 == 0 for f, _, _ in other)
-  assert not any(k.startswith("HondaCoast") for _, k, _ in other)
-  # 400 is one second clear of the last coast slot (300) and not on the factor write (0)
-  assert 400 - 300 >= 100 and 400 % 6000 != 0
+  assert 400 % 6000 != 0
 
 
 def test_persistence_round_trip_and_bad_stored_values():
@@ -143,20 +160,15 @@ def test_persistence_round_trip_and_bad_stored_values():
   assert loaded({}) == 1.1  # unregistered key (stale artifact)
 
 
-def test_the_gain_never_touches_the_gas_wind_or_coast_state():
+def test_the_gain_never_touches_the_gas_or_wind_state():
   c = launch_controller()
-  c.set_coast(True)
-  before_coast = c.coast_learner.state()
   run_launch(c, req=1.2, a_ego=0.6)
   assert c.launch_learner.gain != 1.1
-  assert c.coast_learner.state() == before_coast
   # the gas learner's factors are its own: they are not the launch gain and moved only through its own update
   assert c.civic_learner.raw_gasfactor != c.launch_learner.gain
   c2 = launch_controller()
-  c2.set_coast(True)
   c2.launch_learner.gain = 1.4  # a different launch gain must not change what the gas learner learns afterwards
   c3 = launch_controller()
-  c3.set_coast(True)
   c3.launch_learner.gain = 0.9
   for ctl in (c2, c3):
     ctl.launch_learner.update = lambda *a, **k: False  # hold the gain: isolate the gas learner

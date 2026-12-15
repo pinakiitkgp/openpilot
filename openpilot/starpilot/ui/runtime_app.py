@@ -199,7 +199,12 @@ class StarShellSession:
       if profile == Profile.COMPACT:
         self.view.onroad.stock_confidence_layer = lambda rect, state: render_stock_confidence(camera_owner, rect, state)
         self.view.onroad.stock_confidence_reset = camera_owner.reset_stock_confidence_layer
-        self.view.onroad.extra_overlays = lambda rect, state: camera_owner.render_model_source_layer(rect, show_long_indicator=None)
+        def compact_model_source(rect, state):
+          # Jetlink has persistent indicators beside the model label. Keep the native animation for Chestnut.
+          if state.jetlink is None:
+            camera_owner.render_model_source_layer(rect, show_long_indicator=None)
+
+        self.view.onroad.extra_overlays = compact_model_source
       else:
         from openpilot.starpilot.ui.onroad_large_widgets import model_source_box
         self.view.onroad.extra_overlays = lambda rect, state: camera_owner.render_model_source_layer(rect, model_source_box(rect, state))

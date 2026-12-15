@@ -261,6 +261,7 @@ def test_widget_shows_driving_model_only_when_jetlink_and_chestnut_are_off():
   ((False, 'Polaris Vega 2'), ['SMALL', 'Polaris Vega 2']),
   ((True, 'Light Speed 2 (November 04, 2026)'), ['BIG', 'Light Speed 2']),
   ((True, ''), ['BIG']),
+  ((False, 'NovaSpark'), ['SMALL', 'NovaSpark']),
 ])
 def test_compact_model_label(model, expected):
   from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
@@ -270,6 +271,9 @@ def test_compact_model_label(model, expected):
   with patch.object(onroad_jetlink.rl, 'draw_rectangle_rounded') as pill:
     onroad_jetlink.render_compact_model(fonts, state)
     assert [call.args[0] for call in fonts.draw.call_args_list] == expected
+    assert fonts.draw.call_args_list[0].args[2] == 14
+    if model[1] == 'NovaSpark':
+      assert fonts.draw.call_args_list[1].args[2] == 16
     bounds = pill.call_args.args[0]
     assert 146 < bounds.x and bounds.x + bounds.width < 320 and bounds.y == 12
 
@@ -291,3 +295,48 @@ def test_compact_model_moves_for_custom_widgets_and_yields_to_alerts():
     state.customization['layouts']['compact']['speed_limit'].update(enabled=True, x=220, y=48)
     onroad_jetlink.render_compact_model(fonts, replace(state, ford_rear_fog_on=True))
     pill.assert_called_once()
+
+
+@pytest.mark.parametrize('phase,port,model,gpu,usb', [
+  ('active', 'connected', (True, 'Light Speed 2'), GREEN, GREEN),
+  ('active', 'connected', (False, 'NovaSpark'), ORANGE, GREEN),
+  ('active', 'connected', None, ORANGE, GREEN),
+  ('ready', 'connected', (False, 'NovaSpark'), ACCENT, GREEN),
+  ('connecting', 'connected', (False, 'NovaSpark'), ACCENT, GREEN),
+  ('disconnected', 'device', (False, 'NovaSpark'), GRAY, ACCENT),
+  ('disconnected', None, None, GRAY, GRAY),
+  ('unavailable', None, (True, ''), ORANGE, GRAY),
+])
+def test_compact_jetlink_shows_gpu_and_usb_independently(phase, port, model, gpu, usb):
+  from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
+  state = OnroadState(True, True, 15., 80., SpeedLimitObservation(), running_model=model,
+                      jetlink=JetlinkStatus('Computer', phase, port=port))
+  fonts = _fake_fonts()
+  fonts.vertical_ink.return_value = (1, 13)
+  with patch('openpilot.system.ui.lib.application.gui_app.texture', side_effect=lambda path, *_: path), \
+       patch.object(onroad_jetlink.rl, 'draw_rectangle_rounded') as pill, \
+       patch.object(onroad_jetlink.rl, 'draw_texture_ex') as draw:
+    onroad_jetlink.render_compact_model(fonts, state)
+    assert [(c.args[0], c.args[-1]) for c in draw.call_args_list] == [
+      ('icons_mici/chestnut.png', gpu), ('icons_mici/usb.png', usb)]
+    icons = pill.call_args.args[0]
+    assert icons.x > 146 and icons.x + icons.width < 320
+    if model:
+      label = pill.call_args_list[0].args[0]
+      assert label.y + label.height < icons.y
+
+
+def test_compact_jetlink_yields_to_prompts_alerts_and_custom_widgets():
+  from dataclasses import replace
+  from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, SpeedLimitObservation
+  state = OnroadState(True, True, 15., 80., SpeedLimitObservation(), running_model=(True, 'Light Speed 2'),
+                      jetlink=JetlinkStatus('Computer', 'active', port='connected'))
+  fonts = _fake_fonts()
+  fonts.vertical_ink.return_value = (1, 13)
+  with patch.object(onroad_jetlink, '_compact_link_icons') as icons, patch.object(onroad_jetlink.rl, 'draw_rectangle_rounded'):
+    for blocked in (replace(state, alert=OnroadAlert(size=AlertSize.SMALL)), replace(state, quick_select_open=True),
+                    replace(state, slc_prompt_open=True), replace(state, reversing=True), replace(state, jetlink=None)):
+      onroad_jetlink.render_compact_model(fonts, blocked)
+    state.customization['layouts']['compact']['speed_limit'].update(enabled=True, x=220, y=48)
+    onroad_jetlink.render_compact_model(fonts, state)
+    icons.assert_not_called()

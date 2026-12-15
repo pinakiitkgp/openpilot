@@ -12,6 +12,7 @@ from enum import StrEnum
 import math
 from typing import Protocol
 
+from openpilot.starpilot.models.jetlink_status import JetlinkStatus
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.weather import WeatherReading
 from openpilot.starpilot.ui.large_speed_geometry import LIMIT_RECTS, confirmation_bounds, confirmation_buttons
@@ -246,6 +247,7 @@ class OnroadState:
   slc_offset_schedule: OffsetSchedule | None = None
   speed_display_offset_percent: float = 0.0
   running_model: tuple[bool, str] | None = None  # fresh modelV2.big and the matching runtime name
+  jetlink: JetlinkStatus | None = None  # live link only, independent of model frame freshness
 
   @property
   def display_speed_mps(self) -> float | None:

@@ -40,7 +40,7 @@ from openpilot.tools.replay.display_clock import BOOT_TIME_SERVICES
 from opendbc.car.structs import car as car_schema
 from openpilot.starpilot.ui.device_state import DeviceRequest, DeviceState
 from openpilot.starpilot.ui.home_state import DriveStatsData, HomeMode, HomeState
-from openpilot.starpilot.models.jetlink_status import JetlinkStatusFeed
+from openpilot.starpilot.models.jetlink_status import JetlinkStatus, JetlinkStatusFeed
 from openpilot.starpilot.ui.onroad_state import conditional_lead_from_message
 from openpilot.starpilot.ui.onroad_state import (AlertSize, BorderSignals, ObservationKind, OnroadAlert,
                                                 OnroadState, SpeedLimitObservation, is_personality_notice, speed_limit_from_message)
@@ -179,7 +179,7 @@ def _display_speed(value: Any) -> float | None:
   return max(0.0, speed) if math.isfinite(speed) else None
 
 
-def _running_model(ui: Any, model: Any | None) -> tuple[bool, str] | None:
+def _running_model(ui: Any, model: Any | None, status: JetlinkStatus | None) -> tuple[bool, str] | None:
   # The status feed polls slower than modelV2. Follow the actual frame across
   # a handover, showing only the tier until its name has caught up.
   big = getattr(model, "big", None)
@@ -190,8 +190,6 @@ def _running_model(ui: Any, model: Any | None) -> tuple[bool, str] | None:
   small_name, big_name = getattr(ui, "driving_model_names", ("", ""))
   if not big:
     return False, small_name
-  feed = getattr(ui, "jetlink_status_feed", None)
-  status = feed.snapshot() if feed is not None else None
   if status is not None and status.state == "active":
     return True, status.model
   return True, big_name
@@ -757,6 +755,9 @@ class RuntimeSnapshotAdapter:
         if gps is not None and gps.hasFix and valid_location((gps.latitude, gps.longitude)):
           weather_location = (gps.latitude, gps.longitude)
           break
+    feed = getattr(ui, "jetlink_status_feed", None)
+    # Use one observation for the model name and both icons, even on cached shell frames.
+    link = feed.snapshot() if feed is not None and getattr(ui, "replay_clock", None) is None else None
     onroad = OnroadState(weather_location=weather_location, developer_metrics=developer_metrics, stop_sign_observed_ns=stop_observed_ns,
                          engaged=display_lat_active or display_long_active or longitudinal_overridden, camera_available=started,
                          speed_mps=raw_speed, cruise_kph=cruise, speed_limit=observation,
@@ -802,7 +803,8 @@ class RuntimeSnapshotAdapter:
                          stock_confidence_source_stamp_ns=int(sm.logMonoTime["modelV2"]) if display_model is not None else None,
                          stock_confidence_drive_frame=after if started else None,
                          model_confidence=_model_confidence(display_model),
-                         running_model=_running_model(ui, display_model),
+                         running_model=_running_model(ui, display_model, link),
+                         jetlink=link if link is not None and link.state != "off" else None,
                          lead_indicator_source_fresh=display_model is not None and display_radar is not None)
 
     ancillary_key = (bool(ui.started), int(ui.started_frame), confirmed_offroad)
@@ -827,9 +829,8 @@ class RuntimeSnapshotAdapter:
       bluetooth = value if value in ("off", "on", "connected") else "on" if value is True else "off" if value is False else ""
     except (OSError, RuntimeError, ValueError):
       bluetooth = ""
-    feed = getattr(ui, "jetlink_status_feed", None)
     self._jetlink.set_enabled(feed is None and mode == ShellMode.HOME)
-    jetlink_status = (feed if feed is not None else self._jetlink).snapshot()
+    jetlink_status = link if link is not None else self._jetlink.snapshot()
     jetlink_port = jetlink_status.port
     jetlink = "connected" if jetlink_port == "connected" else "plugged" if jetlink_port == "device" else "off"
     gpu_present = bool((device is not None and getattr(device, "chestnutPresent", False) and

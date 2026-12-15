@@ -541,7 +541,7 @@ class OnroadView:
       if not ordered and not driver_camera and state.appearance.camera_view != CameraViewChoice.NONE and \
          (pip_layer := self._legacy_pip_layer(state)) is not None:
         pip_layer(frame, state)
-      if not driver_camera and state.running_model is not None:
+      if not driver_camera and (state.running_model is not None or state.jetlink is not None):
         from openpilot.starpilot.ui.onroad_jetlink import render_compact_model
         render_compact_model(self.fonts, state)
       self.alert.render(frame, state.alert, signal_direction=direction)

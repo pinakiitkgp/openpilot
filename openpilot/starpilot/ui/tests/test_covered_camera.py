@@ -50,7 +50,7 @@ def test_only_settled_opaque_settings_cover_the_camera(lifecycle, monkeypatch, o
 
 
 @pytest.mark.parametrize('hardware', [False, True])
-def test_camera_keeps_receive_disconnect_and_latest_frame_while_covered(monkeypatch, hardware):
+def test_camera_keeps_receive_disconnect_and_latest_frame_while_covered(hardware):
   class Camera(cameraview.CameraView):
     def close(self):
       pass
@@ -68,7 +68,9 @@ def test_camera_keeps_receive_disconnect_and_latest_frame_while_covered(monkeypa
   camera._calc_frame_matrix = Mock(return_value=np.eye(3))
   camera._stream_type = cameraview.VisionStreamType.VISION_STREAM_NARROW_ROAD
   camera._render_egl, camera._render_textures = Mock(), Mock()
-  monkeypatch.setattr(cameraview, 'COMMA_HARDWARE', hardware)
+  # __new__ skips the camera constructor that normally selects the renderer.
+  camera._software_renderer = False
+  camera._use_egl = hardware
   rect = rl.Rectangle(0, 0, 476, 240)
   camera._render(rect, paint=False)
   assert camera.frame is frames[0] and camera._texture_needs_update
@@ -266,10 +268,14 @@ def test_shell_wires_native_gpu_status_layer(monkeypatch, request, profile):
   # Night Star: the 3X shell fits the GPU icon under the steering wheel (onroad_large_widgets.model_source_box)
   monkeypatch.setattr('openpilot.starpilot.ui.onroad_large_widgets.model_source_box', lambda _rect, _state: box)
   session = make_session(monkeypatch, request, profile, camera)
-  rect, state = rl.Rectangle(30, 30, 2100, 1020), Mock()
+  rect, state = rl.Rectangle(30, 30, 2100, 1020), Mock(jetlink=None)
   session.view.onroad.extra_overlays(rect, state)
   if profile == runtime_app.Profile.COMPACT:
     camera.render_model_source_layer.assert_called_once_with(rect, show_long_indicator=None)
+    camera.reset_mock()
+    state.jetlink = object()
+    session.view.onroad.extra_overlays(rect, state)
+    camera.render_model_source_layer.assert_not_called()
   else:
     camera.render_model_source_layer.assert_called_once_with(rect, box)
 

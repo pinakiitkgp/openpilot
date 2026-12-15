@@ -1251,3 +1251,17 @@ def test_running_model_follows_fresh_frames_through_jetlink_handover_and_fallbac
   ui.sm.put('modelV2', NS(big=False))
   assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.running_model == (False, 'Polaris Vega 2')
   assert adapter.build(ShellMode.ONROAD, now_ns=NOW + 201_000_000).onroad.running_model is None
+
+
+def test_onroad_jetlink_tracks_disconnect_and_off_even_without_model_frames():
+  from openpilot.starpilot.models.jetlink_status import JetlinkStatus
+  ui = ui_fake()
+  ui.jetlink_status_feed = Mock()
+  adapter = RuntimeSnapshotAdapter(ui)
+  for i, link in enumerate((JetlinkStatus('Computer', 'active', port='connected'),
+                            JetlinkStatus('Computer', 'disconnected', port='device'), JetlinkStatus())):
+    ui.jetlink_status_feed.snapshot.return_value = link
+    state = adapter.build(ShellMode.ONROAD, now_ns=NOW + i * 50_000_000).onroad
+    assert state.running_model is None
+    assert state.jetlink == (link if link.state != 'off' else None)
+    assert ui.jetlink_status_feed.snapshot.call_count == i + 1

@@ -222,8 +222,13 @@ class JetlinkStatusWidget:
       clip.end_scissor_mode()
 
 
-COMPACT_MODEL_HEIGHT = 26
-COMPACT_MODEL_MAX_WIDTH = 156
+COMPACT_MODEL_HEIGHT = 28
+COMPACT_MODEL_ROWS = (12, 48)
+COMPACT_LINK_WIDTH = 80
+COMPACT_MODEL_MAX_WIDTH = 164
+COMPACT_MODEL_CENTER = 233  # midway between the set speed (ends at 146) and speed limit (starts at 320)
+COMPACT_TIER_SIZE = 14
+COMPACT_BACKGROUND = rl.Color(15, 13, 23, 220)
 
 
 def _compact_model_fits(state: OnroadState, x: int, y: int, width: float) -> bool:
@@ -243,31 +248,62 @@ def _compact_model_fits(state: OnroadState, x: int, y: int, width: float) -> boo
   return True
 
 
+def _compact_link_icons(link: JetlinkStatus, big: bool, x: int, y: int) -> None:
+  from openpilot.system.ui.lib.application import gui_app
+
+  # The USB host can be up while the local model still drives. Never show a
+  # green GPU from the slower Jetlink feed alone, including during fallback.
+  if link.state == 'active' and big:
+    gpu = GREEN
+  elif link.state in ('active', 'unavailable'):
+    gpu = ORANGE
+  elif link.state == 'disconnected':
+    gpu = GRAY
+  else:
+    gpu = ACCENT
+  usb = GREEN if link.port == 'connected' else ACCENT if link.port == 'device' else GRAY
+  rl.draw_rectangle_rounded(rl.Rectangle(x, y, COMPACT_LINK_WIDTH, COMPACT_MODEL_HEIGHT), 0.7, 8, COMPACT_BACKGROUND)
+  rl.draw_texture_ex(gui_app.texture('icons_mici/chestnut.png', 27, 20), rl.Vector2(x + 8, y + 4), 0, 1, gpu)
+  rl.draw_texture_ex(gui_app.texture('icons_mici/usb.png', 31, 20), rl.Vector2(x + 41, y + 4), 0, 1, usb)
+
+
 def render_compact_model(fonts, state: OnroadState) -> None:
-  """Keep the active model in the gap between MAX and the speed limit on comma 4."""
-  if (state.running_model is None or state.alert.size != AlertSize.NONE or state.reversing or
-      state.quick_select_open or state.slc_prompt_open):
+  """Keep the active model and Jetlink indicators between MAX and the speed limit on comma 4."""
+  if state.alert.size != AlertSize.NONE or state.reversing or state.quick_select_open or state.slc_prompt_open:
     return
+  label_y = _compact_model_label(fonts, state)
+  if state.jetlink is not None:
+    x = COMPACT_MODEL_CENTER - COMPACT_LINK_WIDTH // 2
+    for y in reversed(COMPACT_MODEL_ROWS):
+      if y != label_y and _compact_model_fits(state, x, y, COMPACT_LINK_WIDTH):
+        _compact_link_icons(state.jetlink, state.running_model is not None and state.running_model[0], x, y)
+        break
+
+
+def _compact_model_label(fonts, state: OnroadState) -> int | None:
+  if state.running_model is None:
+    return None
   big, name = state.running_model
   tier = 'BIG' if big else 'SMALL'
   role = FontRole.SEMI_BOLD
-  tier_width = fonts.measure(tier, role, 13).width
+  tier_width = fonts.measure(tier, role, COMPACT_TIER_SIZE).width
   name = abbreviate_model_name(name)
-  name_width = COMPACT_MODEL_MAX_WIDTH - tier_width - 26
-  size = 15
-  while name and size > 12 and fonts.measure(name, role, size).width > name_width:
+  name_width = COMPACT_MODEL_MAX_WIDTH - tier_width - 22
+  size = 16
+  while name and size > 13 and fonts.measure(name, role, size).width > name_width:
     size -= 1
   name = elide_text(fonts, name, role, size, name_width) if name else ''
-  width = tier_width + 18 + (8 + fonts.measure(name, role, size).width if name else 0)
-  x = round(238 - width / 2)
+  width = tier_width + 16 + (6 + fonts.measure(name, role, size).width if name else 0)
+  x = round(COMPACT_MODEL_CENTER - width / 2)
   height = COMPACT_MODEL_HEIGHT
-  for y in (12, 48):
+  for y in COMPACT_MODEL_ROWS:
     if _compact_model_fits(state, x, y, width):
       break
   else:
-    return
-  rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), 0.7, 8, rl.Color(15, 13, 23, 220))
-  for text, left, font_size, tint in ((tier, x + 9, 13, GREEN if big else ACCENT), (name, x + 17 + tier_width, size, TEXT)):
+    return None
+  rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), 0.7, 8, COMPACT_BACKGROUND)
+  for text, left, font_size, tint in ((tier, x + 8, COMPACT_TIER_SIZE, GREEN if big else ACCENT), (name, x + 14 + tier_width, size, TEXT)):
     if text:
       top, bottom = fonts.vertical_ink(text, role, font_size)
       fonts.draw(text, role, font_size, left, round(y + (height - top - bottom) / 2), tint)
+  return y

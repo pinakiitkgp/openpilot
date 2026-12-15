@@ -47,14 +47,23 @@ def runtime_supported(CP) -> bool:
   return os.getenv('LANE_CENTERING_REPLAY_RUNTIME') == '1' or lateral_supported(CP)
 
 
-def blendful_preferred(params) -> bool:
-  """Blendful's half of the mutual exclusion with starpilot Lane Centering.
+BLENDFUL_MAX_AGE_NS = 500_000_000
 
-  Read on the host's refresh cadence; the file read matches read_settings.
+
+def blendful_running(sm, now_ns: int) -> bool:
+  """Whether Blendful is actually applying, per modeld's starpilotBlendfulState.enabled.
+
+  modeld turns Blendful off whenever the LaneCentering param is on, so the two never drive together.
+  A missing, invalid, future or stale message means Blendful is not running, so Lane Centering is allowed.
   """
   try:
-    return Path(params.get_param_path('Blendful')).read_bytes() == b'1'
-  except (FileNotFoundError, OSError, UnknownKeyName):
+    if not sm.valid['starpilotBlendfulState']:
+      return False
+    stamp = int(sm.logMonoTime['starpilotBlendfulState'])
+    if stamp <= 0 or not 0 <= now_ns - stamp <= BLENDFUL_MAX_AGE_NS:
+      return False
+    return bool(sm['starpilotBlendfulState'].enabled)
+  except Exception:
     return False
 
 
@@ -90,8 +99,8 @@ class LaneCenteringHost:
       return None
     if self.last_refresh_ns is None or now_ns < self.last_refresh_ns or now_ns - self.last_refresh_ns >= self.REFRESH_NS:
       self.settings = read_settings(self.params)
-      self.blendful_active = blendful_preferred(self.params)
       self.last_refresh_ns = now_ns
+    self.blendful_active = blendful_running(sm, now_ns)
     if self.blendful_active:
       self.last_refusal = 'blendful_active'
       return None

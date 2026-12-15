@@ -109,7 +109,8 @@ class Controls:
     ] + (['aolAxisState', 'aolSafetyWire'] if self.aol_replay or self.ordinary_axis_ack_required else [])
     optional = list(
       dict.fromkeys(
-        self.longitudinal_inputs.optional_services + ['starpilotCarState', 'deviceState', 'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates']
+        self.longitudinal_inputs.optional_services + ['starpilotCarState', 'starpilotBlendfulState', 'deviceState',
+                                                      'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates']
       )
     )
     if optional:

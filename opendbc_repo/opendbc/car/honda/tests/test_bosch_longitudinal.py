@@ -50,9 +50,9 @@ def test_disabled_update_preserves_original_gas_ramp_without_requesting_brakes()
                                          (CAR.ACURA_RDX_3G, 300.0), (CAR.ACURA_RDX_3G_MMR, 300.0)))
 def test_learning_uses_actual_vehicle_rate_and_driver_gas_override(identity, rate):
   controller = owner(identity)
-  cc, cs = inputs(measured=0.5)
-  controller.update(cc, cs, 1.0)
-  assert controller.bosch_gas_factor == pytest.approx(1.0 + 0.5 / rate)
+  cc, cs = inputs(speed=5.0, measured=0.5)  # moving: at standstill the Smooth Launch window would freeze the gas learner
+  force = controller.update(cc, cs, 1.0)[2]  # at 5 m/s the wind term is part of the force the error is scaled by
+  assert controller.bosch_gas_factor == pytest.approx(1.0 + 0.5 / rate * force)
   previous = controller.bosch_gas_factor
   cs.out.gasPressed = True
   controller.update(cc, cs, 1.0)
@@ -349,6 +349,9 @@ def test_launch_tune_off_is_bit_identical_over_two_launches():
   cp = CarInterface.get_params(CAR.HONDA_ACCORD, gen_empty_fingerprint(), [], True, False, False)
   params = CarControllerParams(cp)
   controller = BoschLongitudinal(cp, params)
+  # Smooth Launch is always on and changes the launch gas by design (see test_bosch_launch.py); this test pins the rest of the
+  # path, so the Smooth Launch window is removed here.
+  controller.launch_window = controller.launch_learner = None
   ref = Before(params)
   assert not controller.launch_tune_enabled
   controller._learn_gas_alpha = lambda *args: None  # the reference has no zero-gas offset learner

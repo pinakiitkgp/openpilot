@@ -21,7 +21,7 @@ PRODUCER_SOURCE_HASHES = (
   # Night Star port: our modeld.py (Blendful, lane change abort, prediction time; lagd's delay since the HondaEPS delay
   # schedule was removed; reprojectd's camera source and the lateral-source param are gone, 2026-12-03; Chronos light_transform
   # warp after calibration, 2026-12-07); same frame clock path
-  ('openpilot', 'selfdrive/modeld/modeld.py', '7e08b196c0cd9e8ec236dcf2bc5e247b86e595e461aa63e065a8f65b989e48d8'),
+  ('openpilot', 'selfdrive/modeld/modeld.py', '93934c8a8e5ac1916f2bbeb4968f1b2328e0b2b55d4cad6e0944b1a5d7755b53'),
   ('openpilot', 'selfdrive/modeld/fill_model_msg.py', 'b3916c34d1073d0c26a7a8adc51e7b148f63a1ac68b388226170fd0f8b8b56b4'),
   ('openpilot', 'system/sensord/sensord.py', '7c79ab07d775622a43001e5a9b9ccc9a7bafb065940185849b33eefc2fd26420'),
   ('openpilot', 'system/sensord/sensors/lsm6ds3_gyro.py', '3e561f3d8572e1477c9b4b810c7570837d51e81c5672fe21ec67a68cae00dd92'),

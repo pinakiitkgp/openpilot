@@ -247,7 +247,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"StandardPersonalityBoostStrength", {PERSISTENT, FLOAT, "50"}},
     {"RelaxedPersonalityBoostStrength", {PERSISTENT, FLOAT, "0"}},
     {"SetSpeedAssist", {PERSISTENT, BOOL, "0"}},
-    {"ExperimentalEngage66Mph", {PERSISTENT, BOOL, "1"}},
+    {"ExperimentalEngageAtSetSpeed", {PERSISTENT, BOOL, "0"}},
+    {"ExperimentalEngageSpeedMph", {PERSISTENT, INT, "66"}},
     {"FirmwareQueryDone", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, BOOL}},
     {"ForcePowerDown", {PERSISTENT, BOOL}},
     {"GitBranch", {PERSISTENT, STRING}},
@@ -426,4 +427,12 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaAngleUndersteerCorrection", {PERSISTENT, BOOL, "0"}},
     // Launch tune for the Bosch-A Accord gas request (opendbc/car/honda/bosch_longitudinal.py)
     {"HondaBoschLaunchTune", {PERSISTENT, BOOL, "0"}},
+    // Coast Before Braking on Honda Bosch-A longitudinal (opendbc/car/honda/bosch_longitudinal.py); read once at car start.
+    // Default on. Requires a plausible fit from at least 200 samples at startup.
+    {"HondaBoschCoast", {PERSISTENT, BOOL, "1"}},
+    {"HondaCoastC0", {PERSISTENT, FLOAT, "0.21"}},
+    {"HondaCoastC2", {PERSISTENT, FLOAT, "5.6e-05"}},
+    {"HondaCoastSamples", {PERSISTENT, INT, "0"}},
+    // Smooth Launch gain on Honda Bosch-A cars without the custom CR-V ramp (opendbc/car/honda/bosch_launch.py); always on, learned per launch
+    {"HondaLaunchGain", {PERSISTENT, FLOAT, "1.1"}},
 };

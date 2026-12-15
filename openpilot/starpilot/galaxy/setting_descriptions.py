@@ -69,9 +69,11 @@ DESCRIPTIONS = {
   'ForceStops': 'Improves stopping behavior at traffic lights and enables automatic stopping at detected stop signs. Press the accelerator to continue.',
   'ForceStopDistanceOffset': 'Moves the planned stopping point. Positive values stop farther forward; negative values stop earlier.',
   'LeadApproachBuffer': 'Gradually adds following distance when approaching a slower or braking lead vehicle.',
-  'ExperimentalEngage66Mph': ('With the upstream planner in Experimental mode, engaging sets 66 mph or the current speed if faster. ' +
-                              'Off uses the saved initial cruise speed. ' +
-                              'With Set Speed Assist on, engaging sets the current speed instead.'),
+  'ExperimentalEngageAtSetSpeed': ('With the upstream planner in Experimental mode, engaging sets the engage speed below ' +
+                                   '(30-66 mph) or the current speed if faster. Off keeps the current speed, as in Chill. ' +
+                                   'Applies with Set Speed Assist on too.'),
+  'ExperimentalEngageSpeedMph': ('The speed a fresh engage sets with the upstream planner in Experimental mode, 30 to 66 mph, ' +
+                                 'or the current speed if faster. Shown when Engage at set speed in Experimental is on.'),
   'StandardPersonalityBoostStrength': 'Sets the strength of Experimental acceleration assistance for Standard.',
   'AggressivePersonalityBoostStrength': 'Sets the strength of Experimental acceleration assistance for Aggressive.',
   'RelaxedPersonalityBoostStrength': 'Sets the strength of Add Extra Boost for Relaxed.',
@@ -142,6 +144,8 @@ DESCRIPTIONS = {
   'HondaAngleUndersteerCorrection': 'Uses the steering-angle table from the EPS firmware in place of the measured map on an angle-loop Accord. ' +
                                     'Only needed if the car turns less than openpilot asks above about 300° of wheel angle; ' +
                                     'racks differ and most cars do not need it.',
+  'HondaBoschCoast': ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
+                      "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay."),
   'HondaBoschLaunchTune': 'Stops the gas from building up while the brakes are still letting go at a launch from a stop, then uses a ' +
                           'fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested ' +
                           'acceleration more closely. Takes effect the next time the car is started.',

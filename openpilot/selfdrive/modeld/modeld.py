@@ -45,7 +45,7 @@ from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePo
 from openpilot.starpilot.lateral.auto_lane_change import (
   ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
-from openpilot.starpilot.lateral.blendful import Blendful
+from openpilot.starpilot.lateral.blendful import Blendful, custom_model_driving
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
@@ -539,8 +539,9 @@ def main(demo=False):
 
   # Blendful lateral policy (sunnypilot PR #2073): a curvature correction blended on top of the model's own
   # steering. Mutual exclusion with starpilot Lane Centering: enabled only for a custom (non-default) model
-  # while the Blendful param is on and the LaneCentering param is off; the lane centering host refuses in the
-  # opposite state, so the two never apply at the same time.
+  # while the Blendful param is on and the LaneCentering param is off (Lane Centering wins when both are on). That
+  # runtime state is published as starpilotBlendfulState.enabled; the lane centering host refuses only while it is
+  # true, so the two never apply at the same time and a Blendful toggle that is not running never blocks Lane Centering.
   blendful = Blendful()
   blendful_enabled = False
   params_ticks = 0
@@ -589,8 +590,7 @@ def main(demo=False):
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
     if params_ticks % 60 == 0:
-      model_id = getattr(model, "model_id", None)
-      custom_model = isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
+      custom_model = custom_model_driving(model, jetlink_model, (DEFAULT_SMALL, BUNDLED_CURRENT))
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
     params_ticks += 1
     lateral_delay = sm["lateralDelay"].lateralDelay
@@ -747,7 +747,8 @@ def main(demo=False):
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
-      blendful_send = feedback_message(blendful, model_valid=bool(modelv2_send.valid), model_mono_time=modelv2_send.logMonoTime)
+      blendful_send = feedback_message(blendful, model_valid=bool(modelv2_send.valid), model_mono_time=modelv2_send.logMonoTime,
+                                       enabled=blendful_enabled)
       receipt_owner.publish(pm, time.monotonic_ns())
       pm.send('modelV2', modelv2_send)
       pm.send('starpilotBlendfulState', blendful_send)

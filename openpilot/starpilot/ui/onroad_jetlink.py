@@ -225,18 +225,23 @@ class JetlinkStatusWidget:
 COMPACT_MODEL_HEIGHT = 28
 COMPACT_MODEL_ROWS = (12, 48)
 COMPACT_LINK_WIDTH = 80
+COMPACT_LINK_X = (Profile.COMPACT.size[0] - COMPACT_LINK_WIDTH) // 2
+COMPACT_LINK_Y = Profile.COMPACT.size[1] - 12 - COMPACT_MODEL_HEIGHT
 COMPACT_MODEL_MAX_WIDTH = 164
 COMPACT_MODEL_CENTER = 233  # midway between the set speed (ends at 146) and speed limit (starts at 320)
 COMPACT_TIER_SIZE = 14
 COMPACT_BACKGROUND = rl.Color(15, 13, 23, 220)
 
 
-def _compact_model_fits(state: OnroadState, x: int, y: int, width: float) -> bool:
+def _compact_model_fits(state: OnroadState, x: int, y: int, width: float, *, torque_top: float | None = None) -> bool:
   right, bottom = x + width, y + COMPACT_MODEL_HEIGHT
   if slc_action_occludes(Profile.COMPACT, state, (x, y, right, bottom)):
     return False
   for key, pos in state.customization['layouts']['compact'].items():
     if not pos['enabled'] or pos['x'] >= right or pos['y'] >= bottom:
+      continue
+    if key == 'torque_bar' and (not state.lateral_active or not state.torque_source_available or
+                               (torque_top is not None and torque_top >= bottom)):
       continue
     if ((key == 'rear_fog' and not state.ford_rear_fog_on) or
         (key == 'nav_card' and state.navigation is None) or
@@ -267,22 +272,23 @@ def _compact_link_icons(link: JetlinkStatus, big: bool, x: int, y: int) -> None:
   rl.draw_texture_ex(gui_app.texture('icons_mici/usb.png', 31, 20), rl.Vector2(x + 41, y + 4), 0, 1, usb)
 
 
-def render_compact_model(fonts, state: OnroadState) -> None:
-  """Keep the active model and Jetlink indicators between MAX and the speed limit on comma 4."""
+def render_compact_model(fonts, state: OnroadState, *, torque_top: float | None = None) -> None:
+  """Keep the name at the top and center the Jetlink icons along the bottom of the comma 4 screen."""
   if state.alert.size != AlertSize.NONE or state.reversing or state.quick_select_open or state.slc_prompt_open:
     return
-  label_y = _compact_model_label(fonts, state)
   if state.jetlink is not None:
-    x = COMPACT_MODEL_CENTER - COMPACT_LINK_WIDTH // 2
-    for y in reversed(COMPACT_MODEL_ROWS):
-      if y != label_y and _compact_model_fits(state, x, y, COMPACT_LINK_WIDTH):
-        _compact_link_icons(state.jetlink, state.running_model is not None and state.running_model[0], x, y)
-        break
-
-
-def _compact_model_label(fonts, state: OnroadState) -> int | None:
+    # The saved torque footprint reserves the maximum arc. Use the current edge
+    # so the icons can stay low when steering demand is small.
+    bar = state.customization['layouts']['compact']['torque_bar']
+    y = COMPACT_LINK_Y
+    if bar['enabled'] and state.lateral_active and state.torque_source_available:
+      top = torque_top if torque_top is not None else bar['y']
+      if bar['y'] + widget_size(state.customization, Profile.COMPACT, 'torque_bar')[1] > y:
+        y = min(y, int(top) - COMPACT_MODEL_HEIGHT - 4)
+    if y >= 120 and _compact_model_fits(state, COMPACT_LINK_X, y, COMPACT_LINK_WIDTH, torque_top=torque_top):
+      _compact_link_icons(state.jetlink, state.running_model is not None and state.running_model[0], COMPACT_LINK_X, y)
   if state.running_model is None:
-    return None
+    return
   big, name = state.running_model
   tier = 'BIG' if big else 'SMALL'
   role = FontRole.SEMI_BOLD
@@ -300,10 +306,9 @@ def _compact_model_label(fonts, state: OnroadState) -> int | None:
     if _compact_model_fits(state, x, y, width):
       break
   else:
-    return None
+    return
   rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), 0.7, 8, COMPACT_BACKGROUND)
   for text, left, font_size, tint in ((tier, x + 8, COMPACT_TIER_SIZE, GREEN if big else ACCENT), (name, x + 14 + tier_width, size, TEXT)):
     if text:
       top, bottom = fonts.vertical_ink(text, role, font_size)
       fonts.draw(text, role, font_size, left, round(y + (height - top - bottom) / 2), tint)
-  return y

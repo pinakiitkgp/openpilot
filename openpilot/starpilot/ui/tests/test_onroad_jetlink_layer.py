@@ -319,11 +319,11 @@ def test_compact_jetlink_shows_gpu_and_usb_independently(phase, port, model, gpu
     onroad_jetlink.render_compact_model(fonts, state)
     assert [(c.args[0], c.args[-1]) for c in draw.call_args_list] == [
       ('icons_mici/chestnut.png', gpu), ('icons_mici/usb.png', usb)]
-    icons = pill.call_args.args[0]
-    assert icons.x > 146 and icons.x + icons.width < 320
+    icons = pill.call_args_list[0].args[0]
+    assert icons.x + icons.width / 2 == 536 / 2
+    assert icons.y + icons.height == 240 - 12
     if model:
-      label = pill.call_args_list[0].args[0]
-      assert label.y + label.height < icons.y
+      assert pill.call_args_list[1].args[0].y == 12
 
 
 def test_compact_jetlink_yields_to_prompts_alerts_and_custom_widgets():
@@ -337,6 +337,25 @@ def test_compact_jetlink_yields_to_prompts_alerts_and_custom_widgets():
     for blocked in (replace(state, alert=OnroadAlert(size=AlertSize.SMALL)), replace(state, quick_select_open=True),
                     replace(state, slc_prompt_open=True), replace(state, reversing=True), replace(state, jetlink=None)):
       onroad_jetlink.render_compact_model(fonts, blocked)
-    state.customization['layouts']['compact']['speed_limit'].update(enabled=True, x=220, y=48)
+    state.customization['layouts']['compact']['speed_limit'].update(enabled=True, x=220, y=100)
     onroad_jetlink.render_compact_model(fonts, state)
     icons.assert_not_called()
+
+
+@pytest.mark.parametrize('demand', [0., .5, -.75, 1.])
+def test_compact_jetlink_clears_visible_torque_arc(demand):
+  from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
+  from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
+  from openpilot.starpilot.ui.tests.test_onroad_torque_draw import record_gpu
+  state = OnroadState(True, True, 15., 80., SpeedLimitObservation(), lateral_active=True, torque_utilization=demand,
+                      jetlink=JetlinkStatus('Computer', 'active', port='connected'))
+  bar = TorqueBarWidget()
+  with patch.object(bar._torque_filter, 'update', return_value=demand), record_gpu() as gpu:
+    bar.render(onroad_jetlink.rl.Rectangle(0, 0, 476, 240), state, 536)
+  _, cy, radius, half = gpu.frames[0].uniforms['geometry']
+  with patch.object(onroad_jetlink, '_compact_link_icons') as icons:
+    onroad_jetlink.render_compact_model(_fake_fonts(), state, torque_top=bar.visible_top)
+    _, _, x, y = icons.call_args.args
+    assert x + onroad_jetlink.COMPACT_LINK_WIDTH / 2 == 268
+    gap = cy - radius - half - (y + onroad_jetlink.COMPACT_MODEL_HEIGHT)
+    assert 4 <= gap < 5

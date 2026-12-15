@@ -543,7 +543,7 @@ class OnroadView:
         pip_layer(frame, state)
       if not driver_camera and (state.running_model is not None or state.jetlink is not None):
         from openpilot.starpilot.ui.onroad_jetlink import render_compact_model
-        render_compact_model(self.fonts, state)
+        render_compact_model(self.fonts, state, torque_top=self.torque_bar.visible_top)
       self.alert.render(frame, state.alert, signal_direction=direction)
     finally:
       clip.end_scissor_mode()

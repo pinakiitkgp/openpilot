@@ -16,11 +16,13 @@ class TorqueBarWidget:
     self._drive_frame = None
     self._demand_only = False
     self._painter = TorqueBarPainter()
+    self.visible_top: float | None = None
 
   def prepare(self) -> None:
     self._painter.prepare()
 
   def render(self, rect: rl.Rectangle, state: OnroadState, screen_width: float) -> None:
+    self.visible_top = None
     drive_frame = getattr(state, 'torque_drive_frame', None)
     if drive_frame != self._drive_frame or state.torque_is_demand != self._demand_only:
       self._torque_filter.x = self._alpha_filter.x = 0.0
@@ -39,7 +41,8 @@ class TorqueBarWidget:
     if not enabled:
       return
     cap_radius = LARGE_CAP_RADIUS if screen_width == 2160 else CAP_RADIUS
-    self._painter.render(rect, torque, alpha, screen_width, cap_radius, widget_offset(state.customization, profile, 'torque_bar'))
+    offset = widget_offset(state.customization, profile, 'torque_bar')
+    self.visible_top = self._painter.render(rect, torque, alpha, screen_width, cap_radius, offset)
 
   def close(self) -> None:
     self._painter.close()

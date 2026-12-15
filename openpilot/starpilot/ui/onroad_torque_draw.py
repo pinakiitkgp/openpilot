@@ -98,9 +98,10 @@ class TorqueBarPainter:
     self._shader = shader
 
   def render(self, rect: rl.Rectangle, torque: float, alpha: float, screen_width: float, cap_radius: float,
-             offset: tuple[float, float] = (0, 0), *, transform: tuple[float, float, float] = (1, 0, 0)) -> None:
+             offset: tuple[float, float] = (0, 0), *, transform: tuple[float, float, float] = (1, 0, 0)) -> float | None:
+    """Return the painted arc's top edge in logical pixels for adjacent overlays."""
     if alpha <= 0:
-      return
+      return None
     self.prepare()
     scale = arc_scale(rect.width, rect.height, screen_width)
     strength = max(0.0, min(1.0, (abs(torque) - 0.5) * 2))
@@ -135,12 +136,13 @@ class TorqueBarPainter:
       'gradient': (math.copysign(1 / reach, torque), 1 - warmth + warmth * (115 / 255),
                    warmth * (85 / 255), 1 - warmth),
     }
+    arc_top = rect.y + rect.height - torque_offset - thickness + offset[1]
     if self.software_renderer:
       self._render_software(values, half_span, torque, cap, transform)
-      return
+      return arc_top
     # Cover subpixel edge samples without allocating an offscreen surface, including desktop downscaling.
     extent += 4
-    top = rect.y + rect.height - torque_offset - thickness + offset[1] - 4
+    top = arc_top - 4
     bottom = cy - (radius + cap) * cosine + cap + 4
     # Use the native bindings without per-vertex Python wrappers.
     shader = self._shader
@@ -163,6 +165,7 @@ class TorqueBarPainter:
       native_rl.rl_end()
     finally:
       native_rl.end_shader_mode()
+    return arc_top
 
   @staticmethod
   def _render_software(values, half_span, torque, cap, transform):

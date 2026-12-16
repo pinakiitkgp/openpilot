@@ -1,8 +1,10 @@
 import numpy as np
 from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 
+KEY = "AccelBoost"
 PLAN_GATE = [-0.5, 1.0]  # m/s the plan runs ahead of holding the current speed: no boost at 0.5 behind, full boost at 1 ahead
 
 # lead_slowing() and LEAD_GATE_* are kept for Set Speed Assist only (set_speed_assist/controller.py); AccelBoost does not use them.
@@ -41,8 +43,23 @@ def get_accel_boost(personality=log.LongitudinalPersonality.standard):
 
 class AccelBoost:
   def __init__(self, dt=DT_MDL):
+    self.params = None
+    self.enabled = True
+    self.preference_frames = max(1, round(1.0 / dt))
+    self.frames_until_read = 0
     self.plan_ahead_filter = FirstOrderFilter(0.0, 0.3, dt, initialized=False)  # smooths 1-3 frame blips in the plan
     self.bias_filter = FirstOrderFilter(0.0, 1.0, dt)  # the bias drops at once when the plan slows and comes back over ~1 s
+
+  def poll_enabled(self):
+    if self.frames_until_read == 0:
+      if self.params is None:
+        self.params = Params()
+      self.enabled = self.params.get(KEY, return_default=True) is True
+      if not self.enabled:
+        self.reset()
+      self.frames_until_read = self.preference_frames
+    self.frames_until_read -= 1
+    return self.enabled
 
   def reset(self):
     self.plan_ahead_filter.initialized = False

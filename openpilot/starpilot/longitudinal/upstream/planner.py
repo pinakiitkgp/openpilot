@@ -236,8 +236,8 @@ class LongitudinalPlanner:
 
     # Accel Boost (commaai per-personality boost): adds a bias and a gain on the model's accel to the e2e target while the plan
     # ahead is clear; no gas override involved. curve_offset is the Curve Speed offset already inside the e2e target.
-    # With the SetSpeedAssist param on (default off) Set Speed Assist replaces Accel Boost, which then does not run. Off, and
-    # with no lift left to ease out, this is exactly the Accel Boost call. is_e2e: the e2e candidate is taken below only in
+    # Set Speed Assist owns the candidate while active. Otherwise this uses the model acceleration and applies
+    # Accel Boost when enabled. is_e2e: the e2e candidate is taken below only in
     # experimentalMode; a_mpc: the MPC candidate above at the planner's action time; v_target: v_cruise after the ceiling.
     unboosted_e2e = output_a_target_e2e
     output_a_target_e2e, self.set_speed_assist_active = set_speed_assist_candidate(
@@ -247,6 +247,7 @@ class LongitudinalPlanner:
       should_stop=output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop,
       follow_seconds=(float(self.mpc.params[0, 4]) if self.crv_follow_distance.enabled and self.allow_throttle and not self.fcw and
                       self.mpc.solution_status == 0 else None),
+      accel_boost_enabled=self.accel_boost.poll_enabled(),
       lead_gate=self.boost_lead_gate, curve_offset=curve_offset,
       lead_released=self.bosch_a_stop_gap.lead_released(sm['radarState'].leadOne, sm['radarState'].leadTwo))
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)

@@ -33,6 +33,7 @@ from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as LEA
 from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT, BOOST_KEYS, BOOST_STRENGTH_KEYS, KEY as NUDGE_KEY, MAX_BOOST_PERCENT
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
+from openpilot.selfdrive.controls.lib.accel_boost import KEY as ACCEL_BOOST_KEY
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
 from openpilot.selfdrive.car.cruise import (ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_DEFAULT_MPH, ENGAGE_SPEED_KEY, ENGAGE_SPEED_MAX_MPH,
                                             ENGAGE_SPEED_MIN_MPH)
@@ -119,8 +120,8 @@ HONDA_BOSCH_COAST_REASON = ("Lets the car coast with the gas off before using th
                             "Applies after the next startup.")
 
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
-GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
-                                     "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
+GLOBAL_BOOL_PREFERENCES = frozenset((ACCEL_BOOST_KEY, LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET,
+                                     SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY, "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
 def cooling_available() -> bool:
@@ -1468,6 +1469,8 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(LEAD_TAKEOFF_KEY, "Faster Takeoffs", self.authority("preferences"),
                                 reason="Improves launches from a stop and responds sooner when a lead starts moving. " +
                                        "Selected acceleration profiles, stop detection and vehicle limits still apply."))
+      if self._galaxy():
+        rows.append(self._bool_row(ACCEL_BOOST_KEY, "Accel Boost", self.authority("preferences")))
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
                                 reason="Turning this on turns off Set Speed Assist. " +
                                        "Add Extra Boost runs with the StarPilot longitudinal planner."))

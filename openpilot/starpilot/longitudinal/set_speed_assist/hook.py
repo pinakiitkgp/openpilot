@@ -1,12 +1,9 @@
 """
 Where the longitudinal planners meet Set Speed Assist.
 
-Both planners (StarPilot's selfdrive/controls/lib/longitudinal_planner.py and the stock one in
-starpilot/longitudinal/upstream/planner.py) call e2e_candidate() at the Accel Boost site, so the two
-behave the same. With the SetSpeedAssist param off and no lift left to ease out, the call is exactly
-the Accel Boost call the planner makes. With it on, Accel Boost is not run at all (its state does
-not move and the planner publishes accelBoost = 0), and the e2e candidate is the Set Speed Assist lift
-toward chill mode's answer.
+Both planners use e2e_candidate() to choose between Accel Boost and Set Speed Assist.
+Set Speed Assist owns the candidate while enabled or while its lift returns to zero.
+Otherwise the candidate is the model acceleration, with Accel Boost applied when enabled.
 
 Parts of this follow zoompilot's update_e2e_target (commit e6baf0b50, 2e9506a87); see NOTICE.md.
 """
@@ -26,7 +23,7 @@ def raw_personality(personality) -> int:
 def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model: float, a_mpc: float,
                   a_cruise_prev: float, a_cruise: float, v_target: float, is_e2e: bool,
                   reset_state: bool, should_stop: bool, lead_gate: bool = False, curve_offset: float = 0.0,
-                  follow_seconds: float | None = None, lead_released: bool = False) -> tuple[float, bool]:
+                  follow_seconds: float | None = None, lead_released: bool = False, accel_boost_enabled: bool = True) -> tuple[float, bool]:
   """The e2e candidate acceleration, and whether Set Speed Assist owns it this frame.
 
   a_model: the raw model acceleration Accel Boost would have boosted.
@@ -45,7 +42,7 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   not called and the planner must publish accelBoost = 0.
   """
   if not assist.poll():
-    return accel_boost.update(sm, a_model, curve_offset), False
+    return (accel_boost.update(sm, a_model, curve_offset) if accel_boost_enabled else a_model), False
   car = sm['carState']
   v_ego = car.vEgo
   # lateral acceleration from the measured steering: controlsd's curvature from the learned steer ratio,

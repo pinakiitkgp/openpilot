@@ -17,6 +17,7 @@ from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
 @pytest.fixture(params=[
   ("LeadApproachBuffer", "Approaching lead buffer", "Off"),
   ("FasterLeadTakeoff", "Faster Takeoffs", "Off"),
+  ("AccelBoost", "Accel Boost", "On"),
   ("ConvergeToSetSpeed", "Add Extra Boost", "On"),
   ("LowSpeedCruiseOnSet", "Low-Speed Cruise Start", "Off"),
   ("ExperimentalEngageAtSetSpeed", "Engage at set speed in Experimental", "Off"),

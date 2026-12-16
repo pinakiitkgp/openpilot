@@ -1,6 +1,7 @@
 """Default values and numeric bounds for saved driving settings."""
 
 from openpilot.selfdrive.car.cruise import ENGAGE_AT_SET_SPEED_KEY, LOW_SPEED_CRUISE_ON_SET
+from openpilot.selfdrive.controls.lib.accel_boost import KEY as ACCEL_BOOST_KEY
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY, MASTER_KEY as CURVE_MASTER_KEY, NO_LEAD_KEY as CURVE_NO_LEAD_KEY
 from openpilot.starpilot.lateral.lane_centering import STRENGTH_MAX
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY, MAX_SURPLUS_MPH
@@ -15,6 +16,7 @@ AGGRESSIVE_COOLING_KEY = "AggressiveCoolingEnabled"
 AGGRESSIVE_COOLING_DESCRIPTION = ("Runs the fan sooner and harder to keep the comma 10-16 °C (18-29 °F) cooler on hot days, " +
                                   "at the cost of more fan noise. Applies next drive.")
 BOOL_DEFAULTS = {
+  ACCEL_BOOST_KEY: True,
   "VolkswagenMuteClusterTakeover": False,
   "GMPedalLongitudinal": False, "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
   "DriveModeProfiles": False, "DriveModeAcceleration": True, "DriveModeDeceleration": True,

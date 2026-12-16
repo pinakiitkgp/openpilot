@@ -679,15 +679,16 @@ class LongitudinalPlanner:
       standstill=bool(sm['carState'].standstill), reset_state=bool(reset_state), fcw=bool(self.fcw))
     extra_boost_model = encouraged_model
     personality_model = output_a_target_e2e
-    if boost_blocked or relaxed or traffic_mode is True or self.personality_boost_scale == 0.0:
+    accel_boost_enabled = self.accel_boost.poll_enabled()
+    if not accel_boost_enabled or boost_blocked or relaxed or traffic_mode is True or self.personality_boost_scale == 0.0:
       self.personality_accel_boost.reset()
     else:
       boosted_model = self.personality_accel_boost.update(sm, output_a_target_e2e, 0.0)
       scale = self.personality_boost_scale if output_a_target_e2e > 0.0 else min(self.personality_boost_scale, 1.0)
       personality_model = output_a_target_e2e + scale * (boosted_model - output_a_target_e2e)
       encouraged_model = max(personality_model, encouraged_model)
-    # Set Speed Assist (param SetSpeedAssist, default off) or Accel Boost, never both: with it off and no lift left to
-    # ease out this is exactly the Accel Boost call. is_e2e is the condition below under which the e2e candidate is
+    # Set Speed Assist owns the manual candidate while active. Otherwise this uses the model acceleration and applies
+    # Accel Boost when enabled. is_e2e is the condition below under which the e2e candidate is
     # taken (experimentalMode); a_mpc is the MPC candidate above at the planner's action time; v_target is v_cruise
     # after every ceiling, the target of get_cruise_accel. The Experimental Speed Nudge floor still takes the max.
     unboosted_e2e = output_a_target_e2e
@@ -699,6 +700,7 @@ class LongitudinalPlanner:
                    self.force_stop_plan.should_stop or self.force_stop_plan.forcing),
       follow_seconds=(float(self.mpc.params[0, 4]) if self.crv_follow_distance.enabled and self.allow_throttle and not self.fcw and
                       not self.force_stop_plan.forcing and curve_offset == 0. and self.mpc.solution_status == 0 else None),
+      accel_boost_enabled=accel_boost_enabled,
       lead_gate=self.boost_lead_gate, curve_offset=0.0,  # Curve Speed is applied after this, not inside a_model
       lead_released=self.bosch_a_stop_gap.lead_released(planner_radar_state.leadOne, planner_radar_state.leadTwo))
     if not self.set_speed_assist_active:

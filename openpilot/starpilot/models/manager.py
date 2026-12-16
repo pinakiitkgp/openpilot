@@ -22,6 +22,7 @@ from collections.abc import Callable
 from urllib.request import urlopen
 
 from openpilot.starpilot.models.chronos_plan import CHRONOS_FORMAT, CHRONOS_RELEASES, ROAD_CONTEXT_FORMAT, WARP_PART_SIZES
+from openpilot.starpilot.models.jetlink_adapter import SPRINGBOCK
 from openpilot.starpilot.models.catalog import (
   ARTIFACT_ABI, BUNDLED_CURRENT, BY_ID, CATALOG_PATH, COMPILER_REVISION, DEFAULT_SMALL, DEFAULT_SMALL_SHA256,
   DEFAULT_SMALL_SIZE, GENERATION, MANIFEST_VERSION, RETIRED_CRUMBLY_SHA256, _document_identity, model_entries,
@@ -283,8 +284,12 @@ def verified_artifact(model_id: str, entries: dict[str, dict], root: Path = ROOT
 
 
 def onnx_sha256(row: dict) -> str | None:
-  """The ONNX a big model was built from, by the hash the catalog gives it: what Jetlink runs. None without one."""
+  """The ONNX Jetlink runs for this catalog entry."""
   digests = row.get("source_sha256")
+  # The v29 manifest omits the ONNX for this build. Never infer it from the name alone.
+  if (digests is None and row.get("id") == "springbock" and
+      row.get("artifact_sha256") == "d6c8df05ad0a7514b814dde1e3966b642017932e0cd80113ccdc3c1b78d5ad4e"):
+    return SPRINGBOCK["oid"]
   if not isinstance(digests, dict) or len(digests) != 1:
     return None
   digest = next(iter(digests.values()))
@@ -297,7 +302,8 @@ def jetlink_active_big(entries: dict[str, dict], pick: dict | None) -> tuple[str
   sha = pick["sha256"] if pick else None
   mid = next((mid for mid, row in entries.items() if row.get("uses_external_gpu") and onnx_sha256(row) == sha), "") if sha else ""
   name = pick.get("displayName") if pick and not mid else None
-  return mid, f"{name} · from the Jetlink app" if isinstance(name, str) and name else "Jetlink app's choice"
+  label = f"{name} · from the Jetlink app" if isinstance(name, str) and name else f"Jetlink app ({SPRINGBOCK['name']} default)"
+  return mid, label
 
 
 def shipped_default() -> Path | None:

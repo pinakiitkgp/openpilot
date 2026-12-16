@@ -39,10 +39,10 @@ def comma(tmp_path, monkeypatch):
   return op, Models(op)
 
 
-def join(models, hello):
+def join(models, hello, expected=(MODEL, SIZE)):
   def ensure_engine(sha256, nbytes, **kwargs):
     # The fake host can reuse exactly one already-built engine.
-    assert (sha256, nbytes, kwargs["onnx_path"]) == (MODEL, SIZE, None)
+    assert (sha256, nbytes, kwargs["onnx_path"]) == (*expected, None)
     return SimpleNamespace(sha256=sha256, nbytes=nbytes, extra_input_names=())
 
   def ignore(*args, **kwargs):
@@ -62,6 +62,27 @@ def offline_index(monkeypatch):
     raise NetworkError("index is unreachable on this link")
 
   monkeypatch.setattr("jetlink.registry.index.fetch_index", unreachable)
+
+
+@pytest.mark.parametrize("cached_index", [False, True])
+def test_springbock_default_without_a_saved_pick(comma, offline_index, cached_index):
+  op, models = comma
+  if cached_index:
+    ref = "b" * 40
+    gadget.write_record(models.index_path(), {"schema": 1, "default": ref, "models": [
+      {"name": "Other default", "ref": ref, "oid": MODEL, "size": SIZE}]})
+    assert models.index().default == ref
+
+  oid = "833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432"
+  assert models.default_model_name() == "Springbock"
+  assert models.hello_pick() is None  # A default must not supersede an app selection.
+  spec = join(models, {"cached_models": [oid], "loaded": oid}, expected=(oid, 766137036))
+  assert spec.sha256 == oid
+  assert op.get(op.keys.big_model) is None
+
+  JetlinkSettings(params=op).choose(oid, "Springbock")
+  explicit = Models(op).hello_pick()
+  assert (explicit["sha256"], explicit["nbytes"]) == (oid, 766137036)
 
 
 def test_prebuilt_engine_joins_offline_after_upgrade(comma, offline_index):

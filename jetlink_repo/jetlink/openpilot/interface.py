@@ -77,6 +77,8 @@ class Keys:
   # Class variables keep the API 4 constructor and serialized fields intact.
   modes: ClassVar[tuple[str, ...]] = MODES
   empty_slot_chooses_default: ClassVar[bool] = True
+  # Optional pinned index row, used only when neither end has picked a model.
+  default_big_model: ClassVar[dict | None] = None
   persistent_hold: ClassVar[bool] = False
 
 

@@ -8,7 +8,7 @@ import unittest
 from jetlink.openpilot import Status
 from openpilot.starpilot.models.catalog import CATALOG_PATH
 from openpilot.starpilot.models.jetlink_settings import JetlinkSettings
-from openpilot.starpilot.models.manager import ModelError, ModelManager, preferences
+from openpilot.starpilot.models.manager import ModelError, ModelManager, onnx_sha256, preferences
 
 ONNX = "d" * 64
 
@@ -102,6 +102,25 @@ class TestJetlinkSettings(unittest.TestCase):
     (Path(tmp) / "catalog.json").write_text(json.dumps(catalog))
     return ModelManager(root=Path(tmp), parked=lambda: True, gpu_present=lambda: False, jetlink=self.owner)
 
+  def test_springbock_can_be_selected_over_a_saved_pick(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      catalog = json.loads(CATALOG_PATH.read_text())
+      row = {"id": "springbock", "name": "Springbock", "uses_external_gpu": True, "version": "v16",
+             "artifact_format": "tinygrad_single_v1_arena", "artifact_size": 785563137, "artifact_chunk_count": 0,
+             "artifact_sha256": "d6c8df05ad0a7514b814dde1e3966b642017932e0cd80113ccdc3c1b78d5ad4e"}
+      catalog["models"] = [row]
+      (Path(tmp) / "catalog.json").write_text(json.dumps(catalog))
+      self.owner.configure({"mode": "usb"})
+      self.owner.choose(ONNX, "Saved pick")
+      manager = ModelManager(root=Path(tmp), parked=lambda: True, gpu_present=lambda: False, jetlink=self.owner)
+      self.assertTrue(next(m for m in manager.snapshot()["models"] if m["value"] == "springbock")["selectable"])
+      self.assertEqual(self.owner.pick()["sha256"], ONNX)
+      manager.action("active", {"profile": "big", "model": "springbock"})
+      self.assertEqual(self.owner.pick()["sha256"], "833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432")
+      self.assertEqual(manager.snapshot()["activeBigModel"], "springbock")
+      self.assertIsNone(onnx_sha256({**row, "artifact_sha256": "b" * 64}))
+      self.assertEqual(onnx_sha256({**row, "source_sha256": {"new.onnx": ONNX}}), ONNX)
+
   def test_active_big_is_jetlinks_choice_by_its_onnx(self):
     with tempfile.TemporaryDirectory() as tmp:
       manager = self.manager_with_onnx(tmp)
@@ -111,7 +130,7 @@ class TestJetlinkSettings(unittest.TestCase):
       # neither is downloaded: the one whose ONNX the catalog names is selectable
       ready = {m["value"]: m["selectable"] for m in view["models"] if m["requiresGpu"]}
       self.assertEqual((ready["lebowski3"], ready["tt-driving"]), (True, False))
-      self.assertEqual((view["activeBigModel"], view["bigNoneLabel"]), ("", "Jetlink app's choice"))
+      self.assertEqual((view["activeBigModel"], view["bigNoneLabel"]), ("", "Jetlink app (Springbock default)"))
       # no download: Jetlink's host fetches the ONNX itself
       manager.action("active", {"profile": "big", "model": "lebowski3"})
       label = next(m["label"] for m in view["models"] if m["value"] == "lebowski3")

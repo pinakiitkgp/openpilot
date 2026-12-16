@@ -18,6 +18,14 @@ that StarPilot has switched to it. Set up parked, with both devices online.
    the host downloads and prepares its model. Watch Galaxy's connection and
    preparation status; do not substitute a host icon or benchmark for StarPilot's runtime status.
 
+### Default big model
+
+This branch uses **Springbock** when neither the comma nor the Jetlink app
+has a saved big model. Updating preserves existing selections. To replace
+a saved choice, select **Springbock** in Active Big after refreshing the
+catalog, or select **Springbock Model (December 08, 2026)** in the Jetlink
+app while parked. Clearing Active Big gives the app's saved choice priority.
+
 ## Install the host
 
 The host program is the upstream **Jetlink** application, developed by Zeph

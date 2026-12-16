@@ -158,6 +158,10 @@ class Models:
   def _row(self, name: str, ref: str | None, sha256: str | None = None) -> dict:
     """A model as a row: its ONNX by ref or hash from the index, with the
     matching host pick and the pre-index pointer cache as offline fallbacks."""
+    # A user may also choose the pinned model explicitly by hash while offline.
+    pinned = self.op.keys.default_big_model
+    if pinned and sha256 == pinned['oid'] and (not ref or ref == pinned['ref']):
+      return {'name': name, 'ref': ref, 'oid': sha256, 'size': pinned['size']}
     index = self.index()
     pointer = index.pointer(ref) if index is not None and ref else None
     if pointer is None:
@@ -287,10 +291,10 @@ class Models:
     return float(at) if isinstance(at, (int, float)) else None
 
   def default_model(self) -> dict | None:
-    """What runs with no pick: the index's default, else the first it lists.
-    Not the chestnut's default, which is the model in the tree. Before the
-    comma has an index, jetlink's own by its ref, which a provisioning run
-    resolves by fetching one."""
+    """Use the fork's pinned model if supplied, otherwise the index default
+    or Jetlink's built-in ref before the first index download."""
+    if (pinned := self.op.keys.default_big_model) is not None:
+      return pinned.copy()
     if (index := self.index()) is None:
       return self._row(DEFAULT_BIG_MODEL_NAME, DEFAULT_BIG_MODEL_REF)
     models = self.model_index()

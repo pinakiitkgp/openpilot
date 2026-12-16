@@ -20,6 +20,15 @@ AOL_GRACE_S = 1.
 # CatalogModelState's per-frame camera input, not history
 FRAME_INPUTS = ("mapped_gpu_image",)
 
+# Springbock Model (December 08, 2026) in zoompilot/jetlink-model-index, index/v1.json.
+# Pin the ONNX identity so a fresh or offline installation has the same default.
+SPRINGBOCK = {
+  "name": "Springbock",
+  "ref": "2acfece9d7154f096c6ea80fb6a12a2923c0fa50",
+  "oid": "833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432",
+  "size": 766137036,
+}
+
 
 def supported_device(device_type=None) -> bool:
   if device_type is None:
@@ -54,6 +63,7 @@ def _adapter_class():
   class StarPilotKeys(Keys):
     modes = ("off", "usb", "ios")  # only modes supported by Galaxy and link_on()
     empty_slot_chooses_default = False
+    default_big_model = SPRINGBOCK
     persistent_hold = True
 
   class StarPilotAdapter(Stock):

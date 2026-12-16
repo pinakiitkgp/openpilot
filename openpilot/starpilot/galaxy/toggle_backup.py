@@ -31,8 +31,9 @@ class ToggleBackup:
 
   def export(self):
     ctx = self.settings.context.sample()
-    values = [{'page': page, 'key': row.key, 'value': row.value}
-              for page, row in self._rows(ctx) if _value(row, row.value) is not None]
+    with self.settings.plain_settings():
+      values = [{'page': page, 'key': row.key, 'value': row.value}
+                for page, row in self._rows(ctx) if _value(row, row.value) is not None]
     layout = self.layout.snapshot()
     if layout['valid']:
       take_rotation(layout['document'])
@@ -55,7 +56,6 @@ class ToggleBackup:
         self.settings.views.pop(view['view'], None)
 
   def restore(self, payload, identity, *, authorized):
-    # Locked settings (Alpha Longitudinal Off, no CAN cable) still take their saved values back.
     with self.settings.plain_settings():
       return self._restore(payload, identity, authorized=authorized)
 

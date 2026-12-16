@@ -654,7 +654,24 @@ class LongitudinalPlanner:
       not all(getattr(sm, health, {}).get(service, False)
               for health in ('alive', 'valid', 'freq_ok') for service in ('modelV2', 'carState', 'radarState'))
     )
-    converge = experimental_speed_nudge is True
+    # Set Speed Assist owns the manual candidate while active. Otherwise this uses the model acceleration and applies
+    # Accel Boost when enabled. is_e2e is the condition below under which the e2e candidate is
+    # taken (experimentalMode); a_mpc is the MPC candidate above at the planner's action time; v_target is v_cruise
+    # after every ceiling, the target of get_cruise_accel.
+    accel_boost_enabled = self.accel_boost.poll_enabled()
+    unboosted_e2e = output_a_target_e2e
+    manual_model, self.set_speed_assist_active = set_speed_assist_candidate(
+      self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
+      a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
+      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
+      should_stop=(output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or
+                   self.force_stop_plan.should_stop or self.force_stop_plan.forcing),
+      follow_seconds=(float(self.mpc.params[0, 4]) if self.crv_follow_distance.enabled and self.allow_throttle and not self.fcw and
+                      not self.force_stop_plan.forcing and curve_offset == 0. and self.mpc.solution_status == 0 else None),
+      accel_boost_enabled=accel_boost_enabled,
+      lead_gate=self.boost_lead_gate, curve_offset=0.0,  # Curve Speed is applied after this, not inside a_model
+      lead_released=self.bosch_a_stop_gap.lead_released(planner_radar_state.leadOne, planner_radar_state.leadTwo))
+    converge = experimental_speed_nudge is True and not self.set_speed_assist_active
     convergence_blocked = converge and (self.force_stop_plan.should_stop or
                                         self.force_stop_plan.approach_distance_m > 0.0 or
                                         downhill_error is not None or
@@ -665,7 +682,7 @@ class LongitudinalPlanner:
       model_accel=output_a_target_e2e, mpc_accel=output_a_target_mpc, cruise_accel=self.a_cruise,
       lateral_accel=(v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD / (self.CP.steerRatio * self.CP.wheelbase)
                      if self.CP.steerRatio > 0 and self.CP.wheelbase > 0 else math.inf),
-      blocked=bool(boost_blocked or convergence_blocked or
+      blocked=bool(self.set_speed_assist_active or boost_blocked or convergence_blocked or
                    not (converge or traffic_mode is True) or self.personality_boost_scale == 0.0),
       scale=self.personality_boost_scale, converge=converge,
       follow_seconds=float(self.mpc.params[0, 4]) if converge else None,
@@ -679,30 +696,14 @@ class LongitudinalPlanner:
       standstill=bool(sm['carState'].standstill), reset_state=bool(reset_state), fcw=bool(self.fcw))
     extra_boost_model = encouraged_model
     personality_model = output_a_target_e2e
-    accel_boost_enabled = self.accel_boost.poll_enabled()
-    if not accel_boost_enabled or boost_blocked or relaxed or traffic_mode is True or self.personality_boost_scale == 0.0:
+    if (self.set_speed_assist_active or not accel_boost_enabled or boost_blocked or relaxed or traffic_mode is True or
+        self.personality_boost_scale == 0.0):
       self.personality_accel_boost.reset()
     else:
       boosted_model = self.personality_accel_boost.update(sm, output_a_target_e2e, 0.0)
       scale = self.personality_boost_scale if output_a_target_e2e > 0.0 else min(self.personality_boost_scale, 1.0)
       personality_model = output_a_target_e2e + scale * (boosted_model - output_a_target_e2e)
       encouraged_model = max(personality_model, encouraged_model)
-    # Set Speed Assist owns the manual candidate while active. Otherwise this uses the model acceleration and applies
-    # Accel Boost when enabled. is_e2e is the condition below under which the e2e candidate is
-    # taken (experimentalMode); a_mpc is the MPC candidate above at the planner's action time; v_target is v_cruise
-    # after every ceiling, the target of get_cruise_accel. The Experimental Speed Nudge floor still takes the max.
-    unboosted_e2e = output_a_target_e2e
-    manual_model, self.set_speed_assist_active = set_speed_assist_candidate(
-      self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
-      a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
-      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
-      should_stop=(output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or
-                   self.force_stop_plan.should_stop or self.force_stop_plan.forcing),
-      follow_seconds=(float(self.mpc.params[0, 4]) if self.crv_follow_distance.enabled and self.allow_throttle and not self.fcw and
-                      not self.force_stop_plan.forcing and curve_offset == 0. and self.mpc.solution_status == 0 else None),
-      accel_boost_enabled=accel_boost_enabled,
-      lead_gate=self.boost_lead_gate, curve_offset=0.0,  # Curve Speed is applied after this, not inside a_model
-      lead_released=self.bosch_a_stop_gap.lead_released(planner_radar_state.leadOne, planner_radar_state.leadTwo))
     if not self.set_speed_assist_active:
       # AccelBoost is the same comma personality boost as PersonalityAccelBoost above; give it StarPilot's per-personality
       # Extra Boost scale too, or the max() below would hold the boost at 100% whenever the scale is set lower.

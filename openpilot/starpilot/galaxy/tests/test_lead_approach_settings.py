@@ -29,6 +29,8 @@ def setup(tmp_path, request):
   cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
   assert cp.openpilotLongitudinalControl and cp.pcmCruise
   key, label, default = request.param
+  if key == "ExperimentalEngageAtSetSpeed":
+    params.put_bool("UseStarPilotLongitudinalPlanner", False, block=True)
   current = SimpleNamespace(parked=True, cp=cp, raw=b"current-honda-cp", key=key, label=label, default=default)
   context = SimpleNamespace(sample=lambda: AuthorityContext(current.parked, current.cp, current.raw))
   return params, current, SettingsGateway(params, Mock(wraps=context), clock=lambda: 10.0)
@@ -183,3 +185,60 @@ def test_galaxy_boost_slider_round_trip_and_planner_preference(tmp_path):
   Path(params.get_param_path(BOOST_STRENGTH_KEYS["relaxed"])).write_bytes(b"201")
   assert not viewer.sample(4_000_000_000)
   assert viewer.boost_strengths["relaxed"] == viewer.boost_scales["relaxed"] == 0.
+
+
+def test_longitudinal_toggles_follow_planner_and_set_speed_assist(tmp_path):
+  params = Params(str(tmp_path))
+  cp = CarInterface.get_non_essential_params(CAR.HONDA_CRV_5G)
+  cp.openpilotLongitudinalControl = True
+  context = SimpleNamespace(sample=lambda: AuthorityContext(True, cp, b"crv-cp"))
+  gateway = SettingsGateway(params, Mock(wraps=context), clock=lambda: 10.0)
+
+  def rows():
+    return {row["id"]: row for row in gateway.page("profiles", "session", b"generation")["rows"]}
+
+  def change(label, value):
+    page, index, _ = page_row(gateway, label)
+    intent = gateway.preview(page["view"], index, 0, "session", b"generation", value=value)
+    assert gateway.confirm(intent["intent"], "session", b"generation")
+
+  params.put_bool("ForceStops", False, block=True)
+  params.put_bool("AccelBoost", True, block=True)
+  params.put_bool("ConvergeToSetSpeed", True, block=True)
+  page, index, _ = page_row(gateway, "Accel Boost")
+  stale = gateway.preview(page["view"], index, 0, "session", b"generation", value="Off")
+  change("Set Speed Assist", "On")
+  assert not gateway.confirm(stale["intent"], "session", b"generation")
+  for key in ("AccelBoost", "ConvergeToSetSpeed"):
+    row = rows()[key]
+    assert row["value"] == "Off" and not row["available"] and not row["resetAvailable"]
+    assert "while Set Speed Assist is on" in row["reason"]
+  assert params.get_bool("AccelBoost")
+  assert not page_row(gateway, "End to End Boost Strength", "standard")[2]["available"]
+  assert not page_row(gateway, "End to End Boost Strength", "traffic")[2]["available"]
+
+  change("Set Speed Assist", "Off")
+  assert rows()["AccelBoost"]["available"] and rows()["AccelBoost"]["value"] == "On"
+  assert rows()["LeadApproachBuffer"]["available"]
+  assert not rows()["ExperimentalEngageAtSetSpeed"]["available"]
+  assert not rows()["ForceStopDistanceOffset"]["available"]
+  assert not rows()["DownhillSpeedSurplus"]["available"]
+
+  change("Use StarPilot Longitudinal Planner", "Off")
+  stock = rows()
+  for key in ("ForceStops", "ForceStopDistanceOffset", "LeadApproachBuffer", "FasterLeadTakeoff",
+              "ConvergeToSetSpeed", "profile:global_acceleration", "profile:global_braking",
+              "profile:stopped_gap", "CustomPersonalities"):
+    assert not stock[key]["available"], key
+    assert "Requires the StarPilot longitudinal planner" in stock[key]["reason"], key
+  assert stock["AccelBoost"]["available"] and stock["SetSpeedAssist"]["available"]
+  assert stock["ExperimentalEngageAtSetSpeed"]["available"]
+  assert not stock["ExperimentalEngageSpeedMph"]["available"]
+  change("Engage at set speed in Experimental", "On")
+  assert rows()["ExperimentalEngageSpeedMph"]["available"]
+  assert not page_row(gateway, "End to End Boost Strength", "standard")[2]["available"]
+  assert not page_row(gateway, "Gentle Curve Slowdown", "curve")[2]["available"]
+  change("Use StarPilot Longitudinal Planner", "On")
+  assert rows()["ExperimentalEngageAtSetSpeed"]["value"] == "Off"
+  assert params.get_bool("ExperimentalEngageAtSetSpeed")
+  assert rows()["LeadApproachBuffer"]["available"]

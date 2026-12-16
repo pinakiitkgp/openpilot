@@ -97,10 +97,10 @@ DESCRIPTIONS = {
                                      'Add Extra Boost can still help return to set speed.'),
   'TrafficPersonalityBoost': 'Scales clear-road End to End assistance in Traffic Mode. 200% is the default and 0% is off.',
   'AccelBoost': ('Both planners · Adds acceleration in Experimental mode when the plan ahead supports it. ' +
-                 'Uses your driving personality. Add Extra Boost and Set Speed Assist have their own switches.'),
+                 'Uses your driving personality. Pauses while Set Speed Assist is on.'),
   'ConvergeToSetSpeed': ('StarPilot planner only · Helps End to End return to set speed on clear roads. Your personality’s ' +
                          'Boost Strength sets the amount. Lead spacing, stops, speed limits, curves and driver input take ' +
-                         'priority. Turning this on turns off Set Speed Assist.'),
+                         'priority. Pauses while Set Speed Assist is on.'),
   'SetSpeedAssist': ('Both planners · In Experimental mode, helps you accelerate toward set speed when the model holds back. ' +
                      'It respects the planner’s limits for following traffic, replaces Accel Boost and turns off Add Extra ' +
                      'Boost.'),
@@ -122,7 +122,7 @@ DESCRIPTIONS = {
   'profile:global_braking': 'StarPilot planner only · Sets the braking response for personalities that use the global preset.',
   'reset_profiles': 'Restores the default acceleration, braking and following curves and presets.',
   'CurveSpeedController': 'Adjusts cruise speed for curves ahead using available learned cornering preferences.',
-  'GentleCurveSlowdown': 'Gently slows for curves in End to End when Curve Speed Controller has no speed target.',
+  'GentleCurveSlowdown': 'StarPilot planner only · Gently slows for curves in End to End when Curve Speed Controller has no speed target.',
   'CurveSpeedControllerNoLead': 'Pauses curve-speed adjustments while following a lead vehicle.',
   'ShowCSCStatus': 'Shows when Curve Speed Controller is adjusting speed on the driving screen.',
   'curve_reset': 'Deletes saved cornering learning so Curve Speed Controller can learn your preferences again.',
@@ -583,6 +583,6 @@ def description(row):
      'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused'))
   actionable = warning and (related or (not row.available or row.repair_value) and any(word in warning.lower() for word in
     ('invalid', 'unreadable', 'cannot be read', 'unavailable', 'not supported', 'not available', 'turn on', 'repair', 'not detected', 'paused', 'required')))
-  if actionable and warning not in base and warning not in suffix:
+  if actionable and warning.lower() not in base.lower() and warning not in suffix:
     suffix = (suffix + ' ' + warning).strip()
   return ' '.join(value for value in (base, suffix) if value)

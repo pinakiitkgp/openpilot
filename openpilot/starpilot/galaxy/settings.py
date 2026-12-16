@@ -643,7 +643,7 @@ class SettingsGateway:
 
   def diagnostics(self) -> dict:
     """Read the same bounded, non-secret presentation used by driving settings."""
-    with self.lock:
+    with self.lock, self.plain_settings():
       ctx = self.context.sample()
       sections = []
       for page in ("torque", "torque/developer", "lane", "lane_change", "aol", "conditional", "profiles", "slc", "curve"):
@@ -682,7 +682,8 @@ class SettingsGateway:
                                 show_cruise_intervals=True,
                                 configuration_longitudinal=lambda: current().configuration_longitudinal,
                                 configuration_vehicle=lambda: current().configuration_vehicle,
-                                galaxy=lambda: not current().editing_saved_vehicle)
+                                galaxy=lambda: not current().editing_saved_vehicle,
+                                longitudinal_locks=not getattr(self._plain, "on", False))
 
   def _pip_owner(self, ctx: AuthorityContext, *, live: bool = False,
                  session_valid: Callable[[], bool] = lambda: True) -> PiPOwner:
@@ -784,9 +785,7 @@ class SettingsGateway:
 
   @contextmanager
   def plain_settings(self):
-    """Within this thread, show and save every setting as the live car setup has it, with no Alpha Longitudinal or
-    CAN cable locks. A toggle backup restore uses it: a locked setting still keeps a value, which acts once the
-    switch is on or the cable is fitted."""
+    """Read and restore the saved preferences, including values behind a settings lock."""
     previous = getattr(self._plain, "on", False)
     self._plain.on = True
     try:

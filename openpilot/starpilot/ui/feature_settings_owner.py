@@ -119,7 +119,11 @@ HONDA_BOSCH_COAST_REASON = ("Lets the car coast with the gas off before using th
                             "It starts after the car has learned its own coasting from your driving. " +
                             "Applies after the next startup.")
 
-EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
+EXCLUSIVE_PREFERENCES = {
+  ACCEL_BOOST_KEY: (SET_SPEED_ASSIST_KEY,),
+  SET_SPEED_ASSIST_KEY: (ACCEL_BOOST_KEY, NUDGE_KEY),
+  NUDGE_KEY: (SET_SPEED_ASSIST_KEY,),
+}
 GLOBAL_BOOL_PREFERENCES = frozenset((ACCEL_BOOST_KEY, LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET,
                                      SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY, "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
@@ -805,7 +809,7 @@ class FeatureSettingsOwner:
       if (self._value(LOW_SPEED_CRUISE_ON_SET)[0] == "1" and cp is not None and
           not cp.pcmCruise and math.isfinite(cp.minEnableSpeed)):
         return "Paused while Low-Speed Cruise Start sets the engagement speed."
-    if key in (ACCEL_BOOST_KEY, NUDGE_KEY, *BOOST_CONTROL_KEYS) and self._value(SET_SPEED_ASSIST_KEY)[0] == "1":
+    if key in (NUDGE_KEY, *BOOST_CONTROL_KEYS) and self._value(SET_SPEED_ASSIST_KEY)[0] == "1":
       return "Paused while Set Speed Assist is on."
     if (key in BOOST_STRENGTH_KEYS.values() and
         self._value(ACCEL_BOOST_KEY)[0] == "0" and self._value(NUDGE_KEY)[0] == "0"):
@@ -828,10 +832,16 @@ class FeatureSettingsOwner:
       return False
     def authorized() -> bool:
       return self.authority("preferences") and not self._longitudinal_lock(request.key)
-    disable = EXCLUSIVE_PREFERENCES.get(request.key) if request.value == "On" else None
+    disable = ()
+    if request.value == "On":
+      disable = EXCLUSIVE_PREFERENCES.get(request.key, ())
+    elif self._longitudinal_locks and request.key == SET_SPEED_ASSIST_KEY and request.expected == b"1":
+      # Older versions kept a saved Accel Boost preference behind Set Speed Assist.
+      # Turning the active feature off should leave both off.
+      disable = (ACCEL_BOOST_KEY,)
     result = commit_exact(self.params, key=request.key, max_bytes=8,
                           raw=b"1" if request.value == "On" else b"0", expected=request.expected,
-                          authorized=authorized, temp_prefix=".global-preference-", disable_bool=disable)
+                          authorized=authorized, temp_prefix=".global-preference-", disable_bools=disable)
     return result.committed and result.verified
 
   def _longitudinal_personality_row(self) -> FeatureRow:
@@ -1510,7 +1520,10 @@ class FeatureSettingsOwner:
                                 reason="Improves launches from a stop and responds sooner when a lead starts moving. " +
                                        "Selected acceleration profiles, stop detection and vehicle limits still apply."))
       if self._galaxy():
-        rows.append(self._bool_row(ACCEL_BOOST_KEY, "Accel Boost", self.authority("preferences")))
+        boost = self._bool_row(ACCEL_BOOST_KEY, "Accel Boost", self.authority("preferences"))
+        if self._longitudinal_locks and boost.value == "On" and self._value(SET_SPEED_ASSIST_KEY)[0] == "1":
+          boost = replace(boost, value="Off")
+        rows.append(boost)
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
                                 reason="Add Extra Boost runs with the StarPilot longitudinal planner and pauses while Set Speed Assist is on."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),

@@ -34,7 +34,8 @@ class WriteResult:
 
 
 def commit_exact(params, *, key: str, max_bytes: int, raw: bytes, expected: bytes | None,
-                 authorized: Callable[[], bool], temp_prefix: str, disable_bool: str | None = None, lock_root: Path | None = None) -> WriteResult:
+                 authorized: Callable[[], bool], temp_prefix: str, disable_bools: tuple[str, ...] = (),
+                 lock_root: Path | None = None) -> WriteResult:
   """Stage outside the lock; recheck authority and source before replacement."""
   if not authorized():
     return WriteResult(False, False)
@@ -42,7 +43,7 @@ def commit_exact(params, *, key: str, max_bytes: int, raw: bytes, expected: byte
   if not readable or source != expected:
     return WriteResult(False, False)
   temporary = None
-  temporary_off = None
+  temporary_off = {}
   lock_fd = None
   committed = False
   try:
@@ -53,9 +54,9 @@ def commit_exact(params, *, key: str, max_bytes: int, raw: bytes, expected: byte
       stage.write(raw)
       stage.flush()
       os.fsync(stage.fileno())
-    if disable_bool is not None:
+    for other_key in disable_bools:
       with tempfile.NamedTemporaryFile(prefix=temp_prefix, dir=root, delete=False) as stage:
-        temporary_off = stage.name
+        temporary_off[other_key] = stage.name
         stage.write(b"0")
         stage.flush()
         os.fsync(stage.fileno())
@@ -66,17 +67,19 @@ def commit_exact(params, *, key: str, max_bytes: int, raw: bytes, expected: byte
     source, readable = read_saved(params, key, max_bytes)
     if not readable or source != expected:
       return WriteResult(False, False)
-    if disable_bool is not None:
-      other, other_readable = read_saved(params, disable_bool, max_bytes)
+    to_disable = []
+    for other_key in disable_bools:
+      other, other_readable = read_saved(params, other_key, max_bytes)
       if not other_readable or other not in (None, b"0", b"1"):
         return WriteResult(False, False)
-      if other == b"1" and temporary_off is not None:
-        if not authorized():
-          return WriteResult(False, False)
-        os.replace(temporary_off, params.get_param_path(disable_bool))
-        temporary_off = None
+      # A missing preference can default to On. Save an explicit Off.
+      if other != b"0":
+        to_disable.append(other_key)
     if not authorized():
       return WriteResult(False, False)
+    for other_key in to_disable:
+      os.replace(temporary_off[other_key], params.get_param_path(other_key))
+      del temporary_off[other_key]
     os.replace(temporary, destination)
     temporary = None
     committed = True
@@ -92,7 +95,7 @@ def commit_exact(params, *, key: str, max_bytes: int, raw: bytes, expected: byte
   finally:
     if lock_fd is not None:
       os.close(lock_fd)
-    for staged in (temporary, temporary_off):
+    for staged in (temporary, *temporary_off.values()):
       if staged is not None:
         try:
           os.unlink(staged)

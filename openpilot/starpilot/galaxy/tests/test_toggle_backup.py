@@ -45,18 +45,21 @@ class ToggleBackupTest(unittest.TestCase):
     self.assertGreater(result['unchanged'], 20)
     self.assertEqual(self.fixture.params.get('GithubSshKeys'), 'private')
 
-  def test_backup_preserves_accel_boost_while_set_speed_assist_pauses_it(self):
+  def test_legacy_backup_prefers_set_speed_assist_when_both_were_saved_on(self):
     params = self.fixture.params
     params.put_bool('AccelBoost', True, block=True)
     params.put_bool('SetSpeedAssist', True, block=True)
     backup = self.owner.export()
-    saved = next(entry for entry in backup['settings'] if entry['key'] == 'AccelBoost')
-    self.assertEqual(saved['value'], 'On')
-    params.put_bool('AccelBoost', False, block=True)
-    backup['settings'] = [saved]
-    self.assertTrue(self.restore(backup)['complete'])
-    self.assertTrue(params.get_bool('AccelBoost'))
-    self.assertTrue(params.get_bool('SetSpeedAssist'))
+    saved = [entry for entry in backup['settings'] if entry['key'] in ('AccelBoost', 'SetSpeedAssist')]
+    self.assertEqual({entry['key']: entry['value'] for entry in saved}, {'AccelBoost': 'On', 'SetSpeedAssist': 'On'})
+    for settings in (saved, saved[::-1]):
+      with self.subTest(settings=settings):
+        params.put_bool('AccelBoost', True, block=True)
+        params.put_bool('SetSpeedAssist', False, block=True)
+        backup['settings'] = settings
+        self.assertTrue(self.restore(backup)['complete'])
+        self.assertFalse(params.get_bool('AccelBoost'))
+        self.assertTrue(params.get_bool('SetSpeedAssist'))
 
   def test_portable_layout_excludes_rotation_and_restore_disables_it(self):
     snapshot = self.layout.snapshot()

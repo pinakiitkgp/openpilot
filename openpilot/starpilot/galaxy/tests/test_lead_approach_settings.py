@@ -209,16 +209,15 @@ def test_longitudinal_toggles_follow_planner_and_set_speed_assist(tmp_path):
   stale = gateway.preview(page["view"], index, 0, "session", b"generation", value="Off")
   change("Set Speed Assist", "On")
   assert not gateway.confirm(stale["intent"], "session", b"generation")
-  for key in ("AccelBoost", "ConvergeToSetSpeed"):
-    row = rows()[key]
-    assert row["value"] == "Off" and not row["available"] and not row["resetAvailable"]
-    assert "while Set Speed Assist is on" in row["reason"]
-  assert params.get_bool("AccelBoost")
+  nudge = rows()["ConvergeToSetSpeed"]
+  assert nudge["value"] == "Off" and not nudge["available"] and not nudge["resetAvailable"]
+  assert "while Set Speed Assist is on" in nudge["reason"]
+  assert not params.get_bool("ConvergeToSetSpeed")
   assert not page_row(gateway, "End to End Boost Strength", "standard")[2]["available"]
   assert not page_row(gateway, "End to End Boost Strength", "traffic")[2]["available"]
 
   change("Set Speed Assist", "Off")
-  assert rows()["AccelBoost"]["available"] and rows()["AccelBoost"]["value"] == "On"
+  assert rows()["AccelBoost"]["available"] and rows()["AccelBoost"]["value"] == "Off"
   assert rows()["LeadApproachBuffer"]["available"]
   assert not rows()["ExperimentalEngageAtSetSpeed"]["available"]
   assert not rows()["ForceStopDistanceOffset"]["available"]
@@ -242,3 +241,48 @@ def test_longitudinal_toggles_follow_planner_and_set_speed_assist(tmp_path):
   assert rows()["ExperimentalEngageAtSetSpeed"]["value"] == "Off"
   assert params.get_bool("ExperimentalEngageAtSetSpeed")
   assert rows()["LeadApproachBuffer"]["available"]
+
+
+@pytest.mark.parametrize("starpilot", [False, True], ids=["stock", "starpilot"])
+def test_accel_boost_and_set_speed_assist_switch_both_ways(tmp_path, starpilot):
+  params = Params(str(tmp_path))
+  params.put_bool("UseStarPilotLongitudinalPlanner", starpilot, block=True)
+  cp = CarInterface.get_non_essential_params(CAR.HONDA_CRV_5G)
+  cp.openpilotLongitudinalControl = True
+  context = SimpleNamespace(sample=lambda: AuthorityContext(True, cp, b"crv-cp"))
+  gateway = SettingsGateway(params, Mock(wraps=context), clock=lambda: 10.0)
+
+  def change(label, value):
+    page, index, row = page_row(gateway, label)
+    assert row["available"] and row["value"] != value
+    intent = gateway.preview(page["view"], index, 0, "session", b"generation", value=value)
+    assert gateway.confirm(intent["intent"], "session", b"generation")
+
+  def check(*, boost, assist):
+    for label, key, enabled in (("Accel Boost", "AccelBoost", boost), ("Set Speed Assist", "SetSpeedAssist", assist)):
+      row = page_row(gateway, label)[2]
+      assert row["available"] and row["value"] == ("On" if enabled else "Off")
+      assert params.get_bool(key) is enabled
+
+  # The missing Accel Boost setting defaults to On and still must be saved Off.
+  change("Set Speed Assist", "On")
+  check(boost=False, assist=True)
+  assert Path(params.get_param_path("AccelBoost")).read_bytes() == b"0"
+  change("Accel Boost", "On")
+  check(boost=True, assist=False)
+  change("Accel Boost", "Off")
+  check(boost=False, assist=False)
+  change("Accel Boost", "On")
+  change("Set Speed Assist", "On")
+  check(boost=False, assist=True)
+  change("Set Speed Assist", "Off")
+  check(boost=False, assist=False)
+
+  # Older installs could have saved Accel Boost On behind active Set Speed Assist.
+  params.put_bool("AccelBoost", True, block=True)
+  params.put_bool("SetSpeedAssist", True, block=True)
+  change("Accel Boost", "On")
+  check(boost=True, assist=False)
+  params.put_bool("SetSpeedAssist", True, block=True)
+  change("Set Speed Assist", "Off")
+  check(boost=False, assist=False)

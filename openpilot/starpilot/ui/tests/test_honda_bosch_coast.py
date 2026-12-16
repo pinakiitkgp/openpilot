@@ -1,4 +1,4 @@
-"""Vehicle-section toggle for Coast Before Braking on Honda Bosch-A longitudinal (HondaBoschCoast)."""
+"""Longitudinal profiles toggle for Coast Before Braking on Honda Bosch-A longitudinal (HondaBoschCoast)."""
 
 import tempfile
 import unittest
@@ -30,7 +30,7 @@ class HondaBoschCoastTests(unittest.TestCase):
     return cp
 
   def _rows(self):
-    return self.owner.snapshot('vehicle', parked=True, system_long=True, lateral_context=True, metric=False).rows
+    return self.owner.snapshot('profiles', parked=True, system_long=True, lateral_context=True, metric=False).rows
 
   def _row(self):
     return next(row for row in self._rows() if row.key == "HondaBoschCoast")

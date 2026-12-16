@@ -113,6 +113,11 @@ from openpilot.starpilot.curve_speed.actions import ACTION_KEYS as CURVE_ACTION_
 from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_cruise_capability
 
 
+HONDA_BOSCH_COAST_REASON = ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
+                            "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay. " +
+                            "It starts after the car has learned its own coasting from your driving. " +
+                            "Applies after the next startup.")
+
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
@@ -1195,7 +1200,6 @@ class FeatureSettingsOwner:
           self._honda_clear_dash_faults_capability() is not None or
           self._honda_angle_understeer_capability() is not None or
           self._honda_bosch_launch_tune_capability() is not None or
-          self._honda_bosch_coast_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
@@ -1477,6 +1481,11 @@ class FeatureSettingsOwner:
       rows.append(engage_at_set_speed)
       if engage_at_set_speed.value == "On":
         rows.append(self._engage_speed_row(self.authority("preferences")))
+      coast_capability = self._honda_bosch_coast_capability()
+      if coast_capability is not None:
+        row = self._bool_row("HondaBoschCoast", "Coast Before Braking",
+                             configurable and parked and self.authority("parked_preferences"), HONDA_BOSCH_COAST_REASON)
+        rows.append(replace(row, available=row.available and self._readable("HondaBoschCoast"), capability=coast_capability))
       downhill_allowed = allowed and self.authority("long")
       downhill = self._bool_row(DOWNHILL_KEY, "Coast Downhills", downhill_allowed,
                                 "Lets gravity carry the car above set speed without targeting a higher speed. Changes apply while driving.")

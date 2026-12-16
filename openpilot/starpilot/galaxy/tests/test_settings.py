@@ -1035,6 +1035,37 @@ class SettingsGatewayTest(SettingsGatewayFixture):
     self.assertFalse(unavailable["rows"][close]["available"])
     self.assertFalse(unavailable["rows"][gap]["available"])
 
+  def test_honda_coast_is_parked_only_on_longitudinal_profiles_with_either_planner(self):
+    from opendbc.car import gen_empty_fingerprint
+    from opendbc.car.honda.interface import CarInterface
+    from opendbc.car.honda.values import CAR
+    from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_KEY
+
+    cp = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+    cp_raw = cp.to_bytes()
+    label = "Coast Before Braking"
+    for starpilot in (False, True):
+      with self.subTest(starpilot=starpilot):
+        self.params.put_bool(PLANNER_KEY, starpilot, block=True)
+        self.context.value = AuthorityContext(True, cp, cp_raw)
+        self.assertNotIn(label, [row["label"] for row in self.page("vehicle")["rows"]])
+        page = self.page("profiles")
+        labels = [row["label"] for row in page["rows"]]
+        self.assertEqual(labels.count(label), 1)
+        index = labels.index(label)
+        self.assertEqual(labels[index + 1], "Coast Downhills")
+        self.assertTrue(page["rows"][index]["available"])
+        for value in ("Off", "On"):
+          intent = self.gateway.preview(page["view"], index, 0, self.session, self.generation, value=value)
+          self.assertIn("next startup", intent["question"])
+          self.assertTrue(self.gateway.confirm(intent["intent"], self.session, self.generation))
+          self.assertEqual(self.params.get_bool("HondaBoschCoast"), value == "On")
+          page = self.page("profiles")
+          self.assertEqual(page["rows"][index]["value"], value)
+        self.context.value = AuthorityContext(False, cp, cp_raw)
+        row = next(row for row in self.page("profiles")["rows"] if row["label"] == label)
+        self.assertFalse(row["available"])
+
   def test_global_profiles_use_existing_owner_and_remain_editable_onroad(self):
     page = self.page("profiles")
     index = next(i for i, row in enumerate(page["rows"]) if row["label"] == "Selected Deceleration Profile")

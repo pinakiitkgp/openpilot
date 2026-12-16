@@ -213,4 +213,4 @@ def test_galaxy_profiles_show_planner_support_in_the_compact_summary(tmp_path):
     assert 'next startup' in reasons['HondaBoschCoast']
     assert 'next drive' in reasons['AlphaHondaXcpRadarAssist']
     assert 'turns off Add Extra Boost' in reasons['SetSpeedAssist']
-    assert 'turns off Set Speed Assist' in reasons['ConvergeToSetSpeed']
+    assert 'while Set Speed Assist is on' in reasons['ConvergeToSetSpeed']

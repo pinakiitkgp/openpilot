@@ -72,7 +72,7 @@ from openpilot.starpilot.ui.torque_feature import TorqueFeature
 from openpilot.starpilot.ui.controller_feature import ControllerFeature, SETUP_ACTION
 from openpilot.starpilot.ui.slc_offset_feature import SlcOffsetOwner
 from openpilot.starpilot.ui.slc_policy_feature import SLC_ADVANCE_CHOICES, policy_rows
-from openpilot.starpilot.longitudinal.profile_preferences import read_document_value, read_profile_health
+from openpilot.starpilot.longitudinal.profile_preferences import SCALARS, read_document_value, read_profile_health
 from openpilot.starpilot.ui.long_profile_feature import (
   LongProfileFeature,
   is_long_confirm_action,
@@ -150,6 +150,12 @@ LANE_LIVE_KEYS = frozenset(("LaneCentering", "LaneCenteringPauseOnSignal", "Lane
                             "LaneCenteringE2EAuthority", "LaneCenteringStrength", "Blendful"))
 CURVE_KEYS = frozenset((CURVE_MASTER_KEY, CURVE_NO_LEAD_KEY))
 CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY}
+STARPILOT_LONGITUDINAL_KEYS = frozenset((
+  "ForceStops", "ForceStopDistanceOffset", LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, "CustomPersonalities",
+  "reset_profiles", *CURVE_KEYS, GENTLE_KEY, *BOOST_CONTROL_KEYS, *TRAFFIC_EDIT_KEYS, *DRIVE_MODE_KEYS,
+  *(key for keys in SCALARS.values() for key in keys),
+))
+STOCK_LONGITUDINAL_KEYS = frozenset((ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_KEY))
 
 
 class FeatureSettingsOwner:
@@ -160,11 +166,13 @@ class FeatureSettingsOwner:
                configuration_longitudinal: Callable[[], bool] = lambda: False,
                configuration_vehicle: Callable[[], bool] = lambda: False,
                galaxy: Callable[[], bool] = lambda: False,
+               longitudinal_locks: bool = True,
                maps_available: Callable[[], bool] | None = None,
                learning_messages: Callable[[], object | None] = lambda: None):
     self.params = params
     self.learning_messages = learning_messages
     self._galaxy = galaxy
+    self._longitudinal_locks = longitudinal_locks
     self._snapshot_reads: ContextVar[dict[tuple[str, int], tuple[bytes | None, bool]] | None] = ContextVar(
       "feature_snapshot_reads", default=None)
     self.authority = authority
@@ -781,6 +789,37 @@ class FeatureSettingsOwner:
     except (AttributeError, TypeError, ValueError):
       return None
 
+  def _longitudinal_lock(self, key: str) -> str:
+    """Use the saved planner selection, which the driving processes pick up on the next drive."""
+    if not self._longitudinal_locks or not self._galaxy():
+      return ""
+    if key in STARPILOT_LONGITUDINAL_KEYS or key.startswith(LONG_PREFIX) or is_long_confirm_action(key):
+      planner_raw, readable = self._read_saved(PLANNER_SELECTION_KEY, 8)
+      if readable and planner_raw == b"0":
+        return "Requires the StarPilot longitudinal planner."
+    if key in STOCK_LONGITUDINAL_KEYS:
+      planner_raw, readable = self._read_saved(PLANNER_SELECTION_KEY, 8)
+      if not readable or planner_raw != b"0":
+        return "Requires the stock openpilot longitudinal planner."
+      cp = self.vehicle_params()
+      if (self._value(LOW_SPEED_CRUISE_ON_SET)[0] == "1" and cp is not None and
+          not cp.pcmCruise and math.isfinite(cp.minEnableSpeed)):
+        return "Paused while Low-Speed Cruise Start sets the engagement speed."
+    if key in (ACCEL_BOOST_KEY, NUDGE_KEY, *BOOST_CONTROL_KEYS) and self._value(SET_SPEED_ASSIST_KEY)[0] == "1":
+      return "Paused while Set Speed Assist is on."
+    if (key in BOOST_STRENGTH_KEYS.values() and
+        self._value(ACCEL_BOOST_KEY)[0] == "0" and self._value(NUDGE_KEY)[0] == "0"):
+      return "Turn on Accel Boost or Add Extra Boost to adjust this strength."
+    parent = {
+      "ForceStopDistanceOffset": ("ForceStops", "Enhanced Stops"),
+      ENGAGE_SPEED_KEY: (ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental"),
+      SURPLUS_KEY: (DOWNHILL_KEY, "Coast Downhills"),
+      CURVE_NO_LEAD_KEY: (CURVE_MASTER_KEY, "Curve Speed Controller"),
+    }.get(key)
+    if parent is not None and self._value(parent[0])[0] != "1":
+      return f"Turn on {parent[1]} to use this setting."
+    return ""
+
   def _apply_global_bool_preference(self, request: FeatureSettingsRequest) -> bool:
     if (request.key not in GLOBAL_BOOL_PREFERENCES or request.value not in ("On", "Off") or
         request.dependencies or request.capability is not None or request.vehicle_fingerprint is not None):
@@ -788,7 +827,7 @@ class FeatureSettingsOwner:
     if request.expected not in (None, b"0", b"1"):
       return False
     def authorized() -> bool:
-      return self.authority("preferences")
+      return self.authority("preferences") and not self._longitudinal_lock(request.key)
     disable = EXCLUSIVE_PREFERENCES.get(request.key) if request.value == "On" else None
     result = commit_exact(self.params, key=request.key, max_bytes=8,
                           raw=b"1" if request.value == "On" else b"0", expected=request.expected,
@@ -858,7 +897,8 @@ class FeatureSettingsOwner:
       return False
     number = int(parsed)
     def authorized() -> bool:
-      return self.authority("preferences") and self._readable(ENGAGE_SPEED_KEY) and self._raw(ENGAGE_SPEED_KEY) == request.expected
+      return (self.authority("preferences") and not self._longitudinal_lock(request.key) and
+              self._readable(ENGAGE_SPEED_KEY) and self._raw(ENGAGE_SPEED_KEY) == request.expected)
     result = commit_exact(self.params, key=ENGAGE_SPEED_KEY, max_bytes=8, raw=str(number).encode(), expected=request.expected,
                           authorized=authorized, temp_prefix=".engage-speed-")
     return result.committed and result.verified
@@ -1472,8 +1512,7 @@ class FeatureSettingsOwner:
       if self._galaxy():
         rows.append(self._bool_row(ACCEL_BOOST_KEY, "Accel Boost", self.authority("preferences")))
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
-                                reason="Turning this on turns off Set Speed Assist. " +
-                                       "Add Extra Boost runs with the StarPilot longitudinal planner."))
+                                reason="Add Extra Boost runs with the StarPilot longitudinal planner and pauses while Set Speed Assist is on."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
                                 reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
                                        "model holds back. Turns off Accel Boost and Add Extra Boost while on."))
@@ -1482,7 +1521,7 @@ class FeatureSettingsOwner:
                                                   "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +
                                                   "Applies with Set Speed Assist on too.")
       rows.append(engage_at_set_speed)
-      if engage_at_set_speed.value == "On":
+      if self._galaxy() or engage_at_set_speed.value == "On":
         rows.append(self._engage_speed_row(self.authority("preferences")))
       coast_capability = self._honda_bosch_coast_capability()
       if coast_capability is not None:
@@ -1493,7 +1532,7 @@ class FeatureSettingsOwner:
       downhill = self._bool_row(DOWNHILL_KEY, "Coast Downhills", downhill_allowed,
                                 "Lets gravity carry the car above set speed without targeting a higher speed. Changes apply while driving.")
       rows.append(downhill)
-      if downhill.value == "On":
+      if self._galaxy() or downhill.value == "On":
         rows.append(self._number_row(SURPLUS_KEY, "Maximum Speed Above Set Speed", downhill_allowed, level=SettingLevel.ADVANCED))
       rows.append(self._bool_row(LOW_SPEED_CRUISE_ON_SET, "Low-Speed Cruise Start", self.authority("preferences"),
                                 reason="Lets StarPilot SET at your current speed down to the vehicle’s minimum engagement speed. " +
@@ -1639,6 +1678,11 @@ class FeatureSettingsOwner:
                                           "Braking magnitude; higher values allow stronger braking",
                                    capability=capability, dependencies=traffic_dependencies,
                                    default_value=str(round(max(low, min(high, default_curve[index])), 4))))
+    for index, row in enumerate(rows):
+      if lock := self._longitudinal_lock(row.key):
+        rows[index] = replace(row, value="Off" if row.choices == ("Off", "On") else row.value,
+                              available=False, reason=lock, default_reset_available=False)
+
     fingerprint = self.vehicle_fingerprint()
     # The engage speed is a global preference like the toggles; _apply_engage_speed rejects a vehicle binding.
     rows = [replace(row, vehicle_fingerprint=None if row.key in GLOBAL_BOOL_PREFERENCES or row.key == ENGAGE_SPEED_KEY or
@@ -1674,6 +1718,8 @@ class FeatureSettingsOwner:
 
   def _apply(self, request: FeatureSettingsRequest, *, reset_default: bool = False) -> bool:
     key = request.key
+    if self._longitudinal_lock(key):
+      return False
     if key in ("LaneCentering", "Blendful"):
       return blendful_settings.apply_toggle(self, request)
     if key == "AlwaysOnLateral" and request.value == "On":

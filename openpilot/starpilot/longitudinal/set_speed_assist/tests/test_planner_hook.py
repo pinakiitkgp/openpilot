@@ -291,7 +291,7 @@ class HookTests:
       params = Mock()
       params.get.side_effect = lambda key, return_default: enabled
       run.planner.accel_boost.params = params
-      args = dict(personality=AGGRESSIVE, a_desired=.15)
+      args = {'personality': AGGRESSIVE, 'a_desired': .15}
       first = run.step(0, **args)
       self.assertGreater(first['published'], 0.)
 
@@ -420,6 +420,24 @@ class HookTests:
 
 class TestStarPilotPlannerHook(HookTests, unittest.TestCase):
   kind = 'starpilot'
+
+  @over_cars('crv')
+  def test_assist_blocks_both_starpilot_boost_paths(self, cp):
+    for traffic_mode in (False, True):
+      planner = starpilot_planner.LongitudinalPlanner(cp, init_v=V_EGO)
+      planner.set_speed_assist = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=.05)
+      planner.accel_boost.poll_enabled = Mock(return_value=True)
+      sm, now = make_frame(0, a_desired=.15, personality=AGGRESSIVE)
+      with (patch.object(starpilot_planner, 'set_speed_assist_candidate', REAL_HOOK['starpilot']),
+            patch.object(planner.personality_accel_boost, 'update', wraps=planner.personality_accel_boost.update) as personality,
+            patch.object(planner.encouragement, 'update', wraps=planner.encouragement.update) as extra):
+        planner.update(sm, now_ns=now, experimental_speed_nudge=True, traffic_mode=traffic_mode)
+      self.assertTrue(planner.set_speed_assist_active)
+      personality.assert_not_called()
+      self.assertTrue(extra.call_args.kwargs['blocked'])
+      self.assertFalse(extra.call_args.kwargs['converge'])
+      self.assertEqual(planner.accel_boost_added, 0.)
+      self.assertEqual(planner.extra_boost_mps2, 0.)
 
 
 class TestUpstreamPlannerHook(HookTests, unittest.TestCase):

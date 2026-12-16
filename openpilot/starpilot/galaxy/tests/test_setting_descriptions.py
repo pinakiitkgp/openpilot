@@ -175,3 +175,42 @@ def test_alpha_longitudinal_has_one_plain_description(monkeypatch):
               'Takes effect next drive. May disable factory Automatic Emergency Braking.')
   assert description(row) == expected
   assert description(replace(row, available=False, reason='Current vehicle status unavailable')) == expected + ' Current vehicle status unavailable'
+
+
+def test_galaxy_profiles_show_planner_support_in_the_compact_summary(tmp_path):
+  from opendbc.car import gen_empty_fingerprint
+  from opendbc.car.honda.interface import CarInterface
+  from opendbc.car.honda.values import CAR
+  from openpilot.common.params import Params
+  from openpilot.starpilot.galaxy.settings import SettingsGateway
+  from openpilot.starpilot.galaxy.tests.settings_http_fixture import MutableContext
+  from openpilot.starpilot.longitudinal.planner_selection import KEY as planner_key
+
+  params = Params(str(tmp_path))
+  cp = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+  gateway = SettingsGateway(params, MutableContext(cp))
+  params.put_bool('ExperimentalEngageAtSetSpeed', True, block=True)
+  params.put_bool('CoastDownhills', True, block=True)
+  groups = {
+    'Stock planner only': {'ExperimentalEngageAtSetSpeed', 'ExperimentalEngageSpeedMph'},
+    'StarPilot planner only': {'ForceStops', 'ForceStopDistanceOffset', 'LeadApproachBuffer', 'FasterLeadTakeoff',
+                               'ConvergeToSetSpeed', 'profile:global_acceleration', 'profile:global_braking',
+                               'profile:stopped_gap', 'CustomPersonalities'},
+    'Both planners': {'SetSpeedAssist', 'HondaBoschCoast', 'CoastDownhills', 'DownhillSpeedSurplus', 'LowSpeedCruiseOnSet',
+                      'LongitudinalPersonality', 'DisengageOnAccelerator', 'AlphaHondaXcpRadarAssist'},
+  }
+  for starpilot in (False, True):
+    params.put_bool(planner_key, starpilot, block=True)
+    rows = gateway.page('profiles', 'session', b'generation')['rows']
+    reasons = {row['id']: row['reason'] for row in rows}
+    assert {row['id'] for row in rows if row['choices'] == ['Off', 'On']} <= {planner_key}.union(*groups.values())
+    selector = reasons[planner_key].split('. ')[0]
+    assert 'On for the StarPilot planner' in selector and 'Off for the stock openpilot planner' in selector
+    for label, keys in groups.items():
+      for key in keys:
+        summary = reasons[key].split('. ')[0]
+        assert summary.startswith(label + ' · ') and len(summary) > len(label) + 3, key
+    assert 'next startup' in reasons['HondaBoschCoast']
+    assert 'next drive' in reasons['AlphaHondaXcpRadarAssist']
+    assert 'turns off Add Extra Boost' in reasons['SetSpeedAssist']
+    assert 'turns off Set Speed Assist' in reasons['ConvergeToSetSpeed']

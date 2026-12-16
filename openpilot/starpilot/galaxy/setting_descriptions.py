@@ -19,7 +19,7 @@ DESCRIPTIONS = {
   'AggressiveCoolingEnabled': 'Uses a stronger fan curve on supported devices to reduce temperature at the cost of fan noise.',
   'HighwaySmoothingLevel': 'Reduces small steering corrections on highways above about 40 mph. 0% is off; higher values add more smoothing.',
   'FordRearFogIndicator': 'Shows a movable amber telltale while the Ford rear fog light is on, using read-only vehicle status.',
-  'DisengageOnAccelerator': 'When enabled, pressing the accelerator pedal will disengage openpilot.',
+  'DisengageOnAccelerator': 'Both planners · Pressing the accelerator disengages openpilot.',
   'TurnByTurn:large': 'Shows the next maneuver on the comma screen without changing the StarPort layout.',
   'TurnByTurn:compact': 'Shows the next maneuver on the comma screen without changing the StarPort layout.',
   'TurnByTurnAutoHide': 'Keeps turn-by-turn as a small nav icon on the comma screen until a turn, maneuver or lane change is coming up.',
@@ -33,12 +33,9 @@ DESCRIPTIONS = {
   'lane_change:automatic_turn_initiation': 'Allows the model to anticipate a signaled intersection turn.',
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),
-  'AlphaHondaXcpRadarAssist': (
-    "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
-    "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
-    "openpilot only sees the object list the camera publishes. " +
-    "On: reads XCP in its own process and blends the radar's own speed and acceleration into " +
-    "verified radar tracks. Off: no XCP reads at all."),
+  'AlphaHondaXcpRadarAssist': ('Both planners · Uses Bosch radar data to refine the speed and acceleration of the vehicle ' +
+                               'ahead. Reads XCP data 20 times per second and blends it into verified tracks. Turning this off ' +
+                               'stops XCP reads.'),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',
   'lane_change:pace': 'Sets how quickly steering moves into the adjacent lane. Higher values change lanes more quickly; lower values make steering gentler.',
   'lane_change:speed': ('Sets the lowest speed at which lane-change assistance can begin. ' +
@@ -80,40 +77,47 @@ DESCRIPTIONS = {
   'SteerFriction': 'Sets legacy steering friction compensation. Review the vehicle-specific tuning profile before applying it.',
   'steering_delay': 'Accounts for the time between a steering request and the car’s response.',
   'steering_delay_reset': 'Restores automatic actuator delay for this vehicle without changing other steering settings.',
-  'UseStarPilotLongitudinalPlanner': 'Selects the StarPilot acceleration, braking and following planner. Off selects the upstream planner.',
+  'UseStarPilotLongitudinalPlanner': ('Choose On for the StarPilot planner or Off for the stock openpilot planner. Settings ' +
+                                      'marked “Both planners” work with either choice.'),
   'CustomCruise': 'Sets how much a short cruise-button press changes the set speed.',
   'CustomCruiseLong': 'Sets how much holding a cruise button changes the set speed.',
   'ReverseCruise': 'Swaps the Toyota short-press and held-press cruise-speed increments.',
-  'ForceStops': 'Improves stopping behavior at traffic lights and enables automatic stopping at detected stop signs. Press the accelerator to continue.',
-  'ForceStopDistanceOffset': 'Moves the planned stopping point. Positive values stop farther forward; negative values stop earlier.',
-  'LeadApproachBuffer': 'Gradually adds following distance when approaching a slower or braking lead vehicle.',
+  'ForceStops': ('StarPilot planner only · Adds stopping assistance at detected traffic lights and stop signs. Press the ' +
+                 'accelerator to continue when safe.'),
+  'ForceStopDistanceOffset': ('StarPilot planner only · Adjusts the stopping point for Enhanced Stops. Positive values stop farther ' +
+                              'forward. Negative values stop earlier.'),
+  'LeadApproachBuffer': ('StarPilot planner only · Gradually increases the following gap as you approach a slower or braking ' +
+                         'vehicle.'),
   'RedneckCruise': 'Adjusts conventional factory cruise with Resume and Set after the next startup.',
-  'LowSpeedCruiseOnSet': ('Uses the vehicle’s minimum engagement speed as the floor when pressing SET with StarPilot cruise. ' +
-                         'SET uses your current speed when you are above that floor.'),
+  'LowSpeedCruiseOnSet': ('Both planners · Lets SET use your current speed down to the minimum engagement speed when openpilot ' +
+                          'controls cruise. Factory cruise keeps its own minimum.'),
   'StandardPersonalityBoostStrength': 'Sets how strongly End to End accelerates on clear roads. 100% matches the Aggressive default.',
   'AggressivePersonalityBoostStrength': 'Sets how strongly End to End accelerates on clear roads. 100% matches the Aggressive default.',
   'RelaxedPersonalityBoostStrength': ('Sets how strongly End to End accelerates on clear roads. 0% leaves normal boost off. ' +
                                      'Add Extra Boost can still help return to set speed.'),
   'TrafficPersonalityBoost': 'Scales clear-road End to End assistance in Traffic Mode. 200% is the default and 0% is off.',
-  'ConvergeToSetSpeed': ('Helps End to End reach set speed when the road is clear, even when normal boost would do little or nothing. ' +
-                         'Adjust the amount with your driving personality’s Boost Strength. ' +
-                         'Lead spacing, stops, speed limits, curves and driver overrides still take priority. ' +
-                         'Turning this on turns off Set Speed Assist; the two never run together.'),
-  'SetSpeedAssist': ('In Experimental mode, pulls toward your set speed and following distance when the driving model holds back. ' +
-                     'The model still makes every slowdown. Turns off Add Extra Boost while on.'),
-  'ExperimentalEngageAtSetSpeed': ('With the upstream planner in Experimental mode, engaging sets the engage speed below ' +
-                                   '(30-66 mph) or the current speed if faster. Off keeps the current speed, as in Chill. ' +
-                                   'Applies with Set Speed Assist on too.'),
-  'ExperimentalEngageSpeedMph': ('The speed a fresh engage sets with the upstream planner in Experimental mode, 30 to 66 mph, ' +
-                                 'or the current speed if faster. Shown when Engage at set speed in Experimental is on.'),
-  'FasterLeadTakeoff': ('Improves launches from a stop and responds sooner when a lead starts moving. ' +
-                        'Selected acceleration profiles, stop detection and vehicle limits still apply.'),
-  'LongitudinalPersonality': 'Selects the active driving personality (Aggressive, Standard, or Relaxed).',
-  'CustomPersonalities': 'Uses your following-time and jerk settings for the selected driving personality.',
-  'profile:stopped_gap': ('Adds up to this distance to the following gap behind slow or stopped leads, fading to zero as ' +
-                          'the lead reaches 11 mph. Needs the StarPilot planner; zero keeps the normal gap.'),
-  'profile:global_acceleration': 'Chooses the acceleration curve used by personalities set to Selected Profile.',
-  'profile:global_braking': 'Chooses the braking response used by personalities set to Selected Profile.',
+  'ConvergeToSetSpeed': ('StarPilot planner only · Helps End to End return to set speed on clear roads. Your personality’s ' +
+                         'Boost Strength sets the amount. Lead spacing, stops, speed limits, curves and driver input take ' +
+                         'priority. Turning this on turns off Set Speed Assist.'),
+  'SetSpeedAssist': ('Both planners · In Experimental mode, helps you accelerate toward set speed when the model holds back. ' +
+                     'It respects the planner’s limits for following traffic, replaces Accel Boost and turns off Add Extra ' +
+                     'Boost.'),
+  'ExperimentalEngageAtSetSpeed': ('Stock planner only · In Experimental mode, SET uses the higher of your current speed and ' +
+                                   'the speed below. Off keeps your current speed. Low-Speed Cruise Start can override the ' +
+                                   'selected speed. Works with Set Speed Assist.'),
+  'ExperimentalEngageSpeedMph': ('Stock planner only · Sets the starting cruise speed in Experimental mode from 30 to 66 mph. ' +
+                                 'If you are already going faster, cruise uses your current speed.'),
+  'FasterLeadTakeoff': ('StarPilot planner only · Helps you pull away from a stop and respond sooner when the vehicle ahead ' +
+                        'moves. Stop detection, acceleration profiles and vehicle limits still apply.'),
+  'LongitudinalPersonality': ('Both planners · Choose Aggressive, Standard or Relaxed to adjust following distance and ' +
+                              'acceleration.'),
+  'CustomPersonalities': ('StarPilot planner only · Uses your saved following times and jerk settings for each personality. ' +
+                          'Jerk controls how quickly acceleration and braking change.'),
+  'profile:stopped_gap': ('StarPilot planner only · Adds space behind slow or stopped vehicles. The extra gap fades to zero as ' +
+                          'the vehicle ahead reaches 11 mph. Set to zero to keep the usual gap.'),
+  'profile:global_acceleration': ('StarPilot planner only · Sets the acceleration curve for personalities that use the global ' +
+                                  'preset.'),
+  'profile:global_braking': 'StarPilot planner only · Sets the braking response for personalities that use the global preset.',
   'reset_profiles': 'Restores the default acceleration, braking and following curves and presets.',
   'CurveSpeedController': 'Adjusts cruise speed for curves ahead using available learned cornering preferences.',
   'GentleCurveSlowdown': 'Gently slows for curves in End to End when Curve Speed Controller has no speed target.',
@@ -154,8 +158,10 @@ DESCRIPTIONS = {
   'GMAutoHold': 'Holds the brakes at a stop with cruise main on. Press the accelerator or the supported regen paddle to release.',
   'VoltOnePedalMode': 'Slows and holds a Volt when you lift off the accelerator in Low or single-pedal mode, with cruise main on and cruise disengaged.',
   'LongPitch': 'Compensates acceleration and braking for road grade.',
-  'CoastDownhills': 'Lets the car coast above set speed on descents within the configured allowance.',
-  'DownhillSpeedSurplus': 'Sets how far above set speed downhill coasting can go.',
+  'CoastDownhills': ('Both planners · Lets gravity carry the car above set speed on clear descents, up to your selected ' +
+                     'allowance. Changes apply while driving.'),
+  'DownhillSpeedSurplus': ('Both planners · Sets how far above set speed Coast Downhills allows the car to go. Zero disables ' +
+                           'the allowance.'),
   'GMLongitudinalTune': 'Selects the supported vehicle speed-control response tune.',
   'TruckTuning': 'Softens small acceleration requests, reduces grade correction and smooths light braking on supported GM trucks.',
   'EVTuning': 'Selects EV acceleration curves for inherited acceleration presets.',
@@ -173,8 +179,8 @@ DESCRIPTIONS = {
   'HondaBoschLaunchTune': 'Stops the gas from building up while the brakes are still letting go at a launch from a stop, then uses a ' +
                           'fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested ' +
                           'acceleration more closely. Takes effect the next time the car is started.',
-  'HondaBoschCoast': ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
-                      "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay."),
+  'HondaBoschCoast': ('Both planners · Lets supported Hondas coast before applying the brakes. Starts once the car learns ' +
+                      'how quickly it slows with the gas off. On by default. Experimental and tested only in replay.'),
   'HondaAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
                             'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
   'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
@@ -295,7 +301,8 @@ WHEEL_ACTIONS = {
 
 # These are initialization explanations, not a second defaults table.
 INITIALIZATION = {
-  'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
+  'HondaBoschCoast': 'Change this while parked. It applies at the next startup.',
+  'AlphaHondaXcpRadarAssist': 'Changes apply on the next drive.',
   'VolkswagenMuteClusterTakeover': 'Applies after the next startup.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
   'StarPortKeyframeTest': 'Applies from the next StarPort connection.',
@@ -308,7 +315,7 @@ INITIALIZATION = {
   'StarPortDedicatedWifi': 'Applies from the next StarPort connection.',
   'LateralControllerSelection': ('Applies when driving processes next start: the controller class, vehicle policy and ' +
     'PID/filter state are constructed together.'),
-  'UseStarPilotLongitudinalPlanner': 'Applies when the planner next starts: each choice runs a different planner process with its own subscriptions and state.',
+  'UseStarPilotLongitudinalPlanner': 'Changes apply on the next drive.',
   'TurnAssist': ('Applies when driving processes next start: the selected torque controller creates its ' +
     'low-speed feedback controller and filter state at initialization.'),
   'ToyotaAutoHold': 'Requires the next vehicle startup to configure the brake-hold permission in CarParams and Panda safety.',

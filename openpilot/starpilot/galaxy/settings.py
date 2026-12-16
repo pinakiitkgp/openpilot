@@ -22,6 +22,7 @@ from openpilot.starpilot.galaxy.localization_settings import LocalizationSetting
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
 from openpilot.starpilot.conditional_mode.preferences import PreferenceError, decode_preferences
 from openpilot.starpilot.conditional_mode.runtime_settings import read_mode_sources
+from openpilot.starpilot.ui.feature_defaults import ACCEL_BOOST_KEY, SET_SPEED_ASSIST_KEY
 from openpilot.starpilot.ui.controller_feature import SETUP_ACTION, SETUP_QUESTION
 from openpilot.starpilot.ui.vehicle_bool import VEHICLE_BOOL_KEYS, confirmation_question as vehicle_question
 from openpilot.starpilot.ui.conditional_feature import confirmation_question as conditional_question
@@ -539,6 +540,11 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return f"Set lane centering strength to {level:.2f}? 5 is normal."
   if key == "UseStarPilotLongitudinalPlanner":
     return f"Select {request.value} for {row.label.lower()}? The selected planner starts with the next driving process."
+  if request.value == "On":
+    if key == ACCEL_BOOST_KEY:
+      return "Turn on Accel Boost? This turns off Set Speed Assist."
+    if key == SET_SPEED_ASSIST_KEY:
+      return "Turn on Set Speed Assist? This turns off Accel Boost and Add Extra Boost."
   if key == "AlphaHondaXcpRadarAssist":
     return (f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar's extra XCP data and blends it into radar tracks; "
             + "Off = no XCP reads. Applies on the next drive.")

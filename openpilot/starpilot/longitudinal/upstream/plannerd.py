@@ -36,7 +36,11 @@ def main():
 
   ldw = LaneDepartureWarning()
   from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
+  from openpilot.starpilot.longitudinal.downhill_coast import read_surplus
   longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP))
+  downhill_available = (not icbm_planner and CP.openpilotLongitudinalControl and
+                        not any(getattr(CP, k, False) for k in ('passive', 'dashcamOnly', 'notCar')))
+  downhill_next_ns = 0
   replay = 'REPLAY' in os.environ
   conditional = ConditionalPlannerHost(params) if feature_enabled(params, CP, 'conditional', os.environ) else None
   slc = SavedSlcLifecycle(params, CP, os.environ) if slc_transport_capable(CP, os.environ) else None
@@ -66,6 +70,9 @@ def main():
       if sm.updated['modelV2']:
         clocks = paired_clocks_ns() if conditional is not None and not replay else None
         now_ns = int(sm.logMonoTime['modelV2']) if replay else clocks[0] if clocks is not None else time.monotonic_ns()
+        if downhill_available and now_ns >= downhill_next_ns:
+          downhill_next_ns = now_ns + 1_000_000_000
+          longitudinal_planner.downhill_surplus_mps = read_surplus(params)
         drive_id = (int(sm['deviceState'].startedMonoTime) if optional and sm.valid['deviceState'] and sm.alive['deviceState'] and
                     0 < sm.logMonoTime['deviceState'] <= now_ns else 0)
         drive_changed = drive_id > 0 and drive_start_ns > 0 and drive_id != drive_start_ns

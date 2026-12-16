@@ -44,7 +44,7 @@ BOOL_DEFAULTS = {
   "ShowCSCStatus": False,
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   # This fork's own switches.
-  "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False,
+  "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False, "HondaBoschCoast": True,
   "HondaClearDashFaults": False,
 }
 FLOAT_SPECS = {

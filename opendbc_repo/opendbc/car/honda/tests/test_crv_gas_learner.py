@@ -301,3 +301,39 @@ def test_crv_standstill_breakaway_lifts_low_learned_gas_factor_and_tapers_to_lea
   expected_roll = ((force_roll + 0.2) * 0.53) * 1600 / 2.2
   assert gas_roll == pytest.approx(expected_roll, abs=1.0)
   assert controller.bosch_gas_factor == pytest.approx(0.53)
+
+
+def test_crv_coast_withheld_gas_does_not_calibrate_throttle(controller):
+  from opendbc.car.honda.bosch_coast_learner import TRUST_SAMPLES
+  controller.coast_learner.load(0.21, 5.6e-5, TRUST_SAMPLES)
+  controller.set_coast(True)
+  drive(controller, 1, accel=-0.30, measured=-0.22)
+  assert controller.coast_in and not controller.bosch_braking
+  factors = controller.bosch_gas_factor, controller.bosch_wind_factor, controller.gas_alpha
+  drive(controller, LAG_TICKS + 5, start=1, accel=0., measured=-0.22)
+  assert controller.gas > 0. and controller.coast_withhold and not controller.bosch_braking
+  assert not controller.crv_learner.history
+  assert (controller.bosch_gas_factor, controller.bosch_wind_factor, controller.gas_alpha) == factors
+  drive(controller, 50, start=LAG_TICKS + 6, accel=.5, measured=.1)
+  assert not controller.coast_withhold and controller.bosch_gas_factor > factors[0]
+
+
+def test_crv_coast_state_is_separate_from_v2_calibration(controller, tmp_path):
+  from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+  from opendbc.car.honda.bosch_coast_learner import TRUST_SAMPLES
+  path = tmp_path / "crv_v2.json"
+  original = json.dumps({"gas": .91, "wind": 1.06, "alpha": -.03})
+  path.write_text(original)
+  params = FakeParams(.53, 1.2)
+  store = BoschLearningParams(params, controller, crv_path=str(path))
+  controller.set_coast(True)
+  controller.coast_learner.load(.21, 5.6e-5, TRUST_SAMPLES)
+  for frame in (6000, 6100, 6200, 6300, 6400):
+    store.persist(frame)
+  assert path.read_text() == original
+  assert "HondaLaunchGain" not in params.values
+  other = owner(CAR.HONDA_CRV_5G)
+  restored = BoschLearningParams(params, other, crv_path=str(path))
+  other.set_coast(True)
+  assert restored.saved == (.91, 1.06, -.03)
+  assert other.coast_learner.active and other.coast_learner.state() == pytest.approx(controller.coast_learner.state())

@@ -60,6 +60,7 @@
   "HondaAngleLookaheadMs",
   "HondaAngleUndersteerCorrection",
   "HondaBcanTurnSignals",
+  "HondaBoschCoast",
   "HondaBoschLaunchTune",
   "HondaClearDashFaults",
   "HondaEpsAngleRateLimit",

@@ -517,3 +517,30 @@ def test_radarless_civic_hybrid_brake_assist(identity, hybrid, enabled, active, 
   assert command * 0.01 == pytest.approx(accel if active else 0)
   assert bool(data[1] & 4) == enabled
   assert bool(data[1] & 1) == assist
+
+
+@pytest.mark.parametrize("identity", (CAR.HONDA_CRV_5G, CAR.HONDA_CIVIC_BOSCH))
+@pytest.mark.parametrize("coast", (False, True))
+def test_mild_downhill_positive_accel_does_not_brake(identity, coast):
+  from opendbc.car.honda import bosch_coast_learner as BCL
+  controller = owner(identity)
+  if coast and controller.coast_learner is not None:
+    controller.coast_learner.load(BCL.DEFAULT_C0, BCL.DEFAULT_C2, BCL.TRUST_SAMPLES)
+  controller.set_coast(coast)
+  controller.observe_orientation((0.0, math.radians(-2.0), 0.0))
+  cc, cs = inputs(speed=29.0)
+  for req in (0.05, 0.10, 0.20):
+    accel, _, _, braking = controller.update(cc, cs, req)
+    assert accel > 0.0
+    assert not braking
+
+
+def test_brake_edge_never_enters_or_keeps_braking_on_positive_accel():
+  from opendbc.car.honda.bosch_longitudinal import BOSCH_A_BRAKE_MIN_HOLD_S, BoschABrakeEdge
+  edge = BoschABrakeEdge(0.02)
+  # Positive non-stopping accel cannot start a brake request even if pedal force is below brake_on
+  assert not edge.update(-0.30, False, True, accel=0.20)
+  # Hold past minimum hold time on a real brake request, then positive accel releases even if pedal force <= brake_release
+  for _ in range(int(BOSCH_A_BRAKE_MIN_HOLD_S / 0.02) + 2):
+    assert edge.update(-0.50, False, True, accel=-0.50)
+  assert not edge.update(-0.30, False, True, accel=0.20)

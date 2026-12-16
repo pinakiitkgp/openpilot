@@ -173,6 +173,8 @@ DESCRIPTIONS = {
   'HondaBoschLaunchTune': 'Stops the gas from building up while the brakes are still letting go at a launch from a stop, then uses a ' +
                           'fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested ' +
                           'acceleration more closely. Takes effect the next time the car is started.',
+  'HondaBoschCoast': ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
+                      "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay."),
   'HondaAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
                             'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
   'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +

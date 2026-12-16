@@ -19,6 +19,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
+from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -39,7 +40,7 @@ def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
 def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle, *,
-                     predicted_speed: float | None = None, jerk_limit=True):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
+                     predicted_speed: float | None = None, downhill_error: float | None = None, jerk_limit=True):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
   max_accel = ACCEL_MAX if e2e else get_max_accel(v_ego)
 
   if not e2e:
@@ -52,18 +53,23 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
       coast_limit = np.interp(v_ego, [MIN_ALLOW_THROTTLE_SPEED, MIN_ALLOW_THROTTLE_SPEED*2], [max_accel, clipped_accel_coast])
       max_accel = min(max_accel, coast_limit)
 
-  target_accel = np.clip(v_cruise - (v_ego if predicted_speed is None else predicted_speed), A_CRUISE_MIN, max_accel)
+  speed_error = v_cruise - (v_ego if predicted_speed is None else predicted_speed)
+  if downhill_error is not None:
+    speed_error = downhill_error
+    max_accel = min(max_accel, 0.)
+  target_accel = np.clip(speed_error, A_CRUISE_MIN, max_accel)
   if not jerk_limit:
     return float(target_accel)
   j_cruise = np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS)
   target_accel = float(np.clip(target_accel, a_cruise_prev - j_cruise * dt, a_cruise_prev + j_cruise * dt))
 
-  return target_accel
+  return min(target_accel, 0.) if downhill_error is not None else target_accel
 
 
 class LongitudinalPlanner:
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None):
     self.CP = CP
+    self.downhill_surplus_mps = 0.
     tuning = developer_tuning or {}
     self.action_delay_override = tuning.get("delay")
     self.stop_speed = tuning.get("stop_speed", .3)
@@ -206,10 +212,24 @@ class LongitudinalPlanner:
       output_a_target_mpc = max(output_a_target_mpc, depart_floor)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc, self.stop_speed)
 
+    # Only relax ordinary cruise braking on a clear descent. Keep the driver set speed and every other candidate intact.
+    downhill_error = None
+    if (self.downhill_surplus_mps > 0. and self.CP.openpilotLongitudinalControl and sm['selfdriveState'].enabled and
+        sm['carControl'].longActive and not reset_state and self.allow_throttle and cruise_ceiling is None and
+        v_ego >= v_cruise >= 5. and not self.fcw and not sm['controlsState'].forceDecel and curve_offset == 0. and
+        not (output_should_stop_mpc or output_should_stop_e2e) and self.mpc.solution_status == 0 and
+        not any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo)) and
+        all(sm.valid[s] and sm.alive[s] for s in ('carState', 'carControl', 'controlsState', 'radarState', 'modelV2', 'selfdriveState'))):
+      cs, orientation = sm['carState'], sm['carControl'].orientationNED
+      if cs.canValid and not (cs.canTimeout or cs.standstill or cs.gasPressed or cs.brakePressed) and len(orientation) == 3:
+        limit = min(v_cruise + self.downhill_surplus_mps, V_CRUISE_MAX * CV.KPH_TO_MS)
+        downhill_error = downhill_speed_error(v_cruise, v_ego, cs.aEgo, orientation[1], limit=limit, delay=action_t)
+
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     self.a_cruise = get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
                                      self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
                                      accel_coast, self.allow_throttle,
+                                     downhill_error=downhill_error,
                                      predicted_speed=(self.v_desired_filter.x if ceiling.effective_mps is None and
                                                       not sm['controlsState'].forceDecel else None))
     cruise_should_stop = should_stop(v_ego, self.a_cruise, self.stop_speed)
@@ -270,7 +290,7 @@ class LongitudinalPlanner:
       should_stop=bool(self.output_should_stop), v_ego=v_ego, standstill=bool(sm['carState'].standstill),
       reset_state=bool(reset_state))
     # ---- end BOSCH-A HOOK ----
-    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, self.accel_ceiling)
+    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, 0. if downhill_error is not None else self.accel_ceiling)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 

@@ -1,7 +1,7 @@
 """Smooth Launch: the launch window (Edward's #179), always on, on the Civic Bosch-A gas path.
 
 Static tests only; nothing here is road evidence. The custom CR-V 5G ramp takes precedence; the Accord launch tune, when
-enabled, replaces it.
+enabled, replaces it (test_bosch_coast_launch_gating.py).
 """
 from types import SimpleNamespace
 

@@ -29,6 +29,7 @@ SCROLL_SPEED = 40
 SCROLL_GAP = 60
 SCROLL_PAUSE = 2.0
 MODEL_TTL = 1.0
+_PR_PREFIX = re.compile(r'^#[0-9]+(?:\s+|$)')
 _TRAILING_DATE = re.compile(r' \([A-Za-z]+ \d{1,2}, \d{4}\)$')
 ABBREVIATIONS = (
   ('Regret Driven Framework', 'RDF'),
@@ -48,7 +49,7 @@ def abbreviate_model_name(name: str) -> str:
   """Normalize and shorten catalog/Jetlink model names for the ASCII bitmap atlas and 420px card."""
   if '/' in name:
     return ' / '.join(part for p in name.split('/') if (part := abbreviate_model_name(p)))
-  text = model_display_text(name)
+  text = _PR_PREFIX.sub('', model_display_text(name))
   text = _TRAILING_DATE.sub('', text)
   for old in ('•', '·', '—', '–'):
     text = text.replace(old, '-')

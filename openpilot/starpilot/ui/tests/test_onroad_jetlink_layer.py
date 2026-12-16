@@ -85,6 +85,8 @@ def test_gpu_inputs_read_uistate():
   ('Vegetarian-Filet-O-Fish 👀📡', 'V-Filet-O-Fish'),
   ('Cinque v3 (September 17, 2026)', 'Cinque v3'),
   ('Cinque v3 Model', 'Cinque v3'),
+  ('Springbock / #39490 Fairy Tale 2', 'Springbock / Fairy Tale 2'),
+  ('Model #2', 'Model #2'),
   ('Regret Driven Framework V4 / Cinque v3', 'RDF V4 / Cinque v3'),
   ('Alpha · Beta — Gamma', 'Alpha - Beta - Gamma'),
 ])
@@ -259,6 +261,8 @@ def test_widget_shows_driving_model_only_when_jetlink_and_chestnut_are_off():
 
 @pytest.mark.parametrize('model,expected', [
   ((False, 'Polaris Vega 2'), ['SMALL', 'Polaris Vega 2']),
+  ((True, '#39490 Fairy Tale 2'), ['BIG', 'Fairy Tale 2']),
+  ((True, '#39490'), ['BIG']),
   ((True, 'Light Speed 2 (November 04, 2026)'), ['BIG', 'Light Speed 2']),
   ((True, ''), ['BIG']),
   ((False, 'NovaSpark'), ['SMALL', 'NovaSpark']),

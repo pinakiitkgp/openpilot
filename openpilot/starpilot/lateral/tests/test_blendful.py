@@ -151,6 +151,7 @@ class TestBlendfulExclusion(OpenpilotTestCase):
     from types import SimpleNamespace
     from openpilot.common.params import Params
     from openpilot.starpilot.lateral.lane_runtime import LaneCenteringHost
+    from openpilot.starpilot.lateral.lane_centering import LaneCenteringSettings
 
     parts = self.make_sm(**kwargs)
 
@@ -168,8 +169,7 @@ class TestBlendfulExclusion(OpenpilotTestCase):
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       params.put_bool("Blendful", blendful_param, block=True)
-      params.put_bool("LaneCentering", True, block=True)
-      host = LaneCenteringHost(params)
+      host = LaneCenteringHost(params, settings_reader=lambda: LaneCenteringSettings(True))
       request = host.sample(sm, now_ns=self.NOW, lateral_active=True, longitudinal_active=False)
       return request, host.last_refusal
 

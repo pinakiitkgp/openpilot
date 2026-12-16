@@ -1,6 +1,6 @@
 """Angle-mode EPS status from stock frames only, for a car whose CAN gateway drops the EPS's 0x6A2-0x6A4 (the 2018-22
 Accord: its gateway forwards only the EPS's 0x14A, 0x18F and 0x1AB). Stands in for the 0x6A4 interlock
-(eps_cal_status.py) there. On the Accord only stock signals with their stock meaning are read; the RDX adds the carry (below).
+(meps/cal_status.py) there. On the Accord only stock signals with their stock meaning are read; the RDX adds the carry (below).
 
   - build: the EPS firmware query at startup (the angle image's '+' ident, values.is_angle_image); angle mode needs it
   - loop running: 0x18F STEER_CONTROL_ACTIVE. On build 0x15 it is the stock LKAS lane at full authority, which the angle

@@ -1,4 +1,4 @@
-"""Angle-profile cars (opendbc car/honda/angle_profiles.py, RDX 3G first): angle mode on an angle image selects StarPilot's
+"""Angle-profile cars (opendbc car/honda/meps/angle_profiles.py, RDX 3G first): angle mode on an angle image selects StarPilot's
 LatControlAngle. The EPS steers in the 0x6A2 raw (rack-linear) angle, so the desired angle is the plain vehicle model with
 paramsd's ratio, starting at the profile's on-center ratio: no VGR table, no rack map."""
 import math
@@ -6,8 +6,8 @@ import math
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.honda import honda_meps_angle_mode as cam
-from opendbc.car.honda.angle_profiles import OWN_GEOMETRY
+from opendbc.car.honda.meps import angle_mode as cam
+from opendbc.car.honda.meps.angle_profiles import OWN_GEOMETRY
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
 from opendbc.car.vehicle_model import VehicleModel

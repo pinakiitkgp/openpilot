@@ -7,7 +7,7 @@ import os
 import numpy as np
 import pytest
 
-from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, structs
+from opendbc.car import ACCEL_MAX_TAKEOFF, ACCELERATION_DUE_TO_GRAVITY, structs
 from opendbc.car.honda import bosch_gas_alpha
 from opendbc.car.honda.bosch_gas_alpha import GasAlphaStore
 from opendbc.car.honda.bosch_gas_learner import gas_lookup_accel
@@ -61,13 +61,14 @@ def test_alpha_zero_is_identical_to_the_pre_port_gas_path(identity):
                          else controller.bosch_wind_factor)
           got_accel, got_gas, got_force, _ = controller.update(cc, cs, float(accel))
           assert controller.gas_alpha == 0.0
-          clipped = float(np.clip(accel, controller.params.BOSCH_ACCEL_MIN, controller.params.BOSCH_ACCEL_MAX))
+          # the upper clip is the panda's 3.5 (StarPilot 7.1.0 Faster Takeoffs); the planner keeps 2.0 unless that toggle asks
+          clipped = float(np.clip(accel, controller.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
           if controller.brake_onset is None:
             assert got_accel == clipped
           if controller.civic_learner is not None:
             wind = get_honda_bosch_wind_brake_mps2(v) * wind_before
             assert got_force == pytest.approx(got_accel + hill + wind, abs=1e-12)
-            lookup = gas_lookup_accel(got_force, hill, controller.civic_learner.gasfactor, min_gas)
+            lookup = gas_lookup_accel(got_force, hill, controller.civic_learner.gasfactor, min_gas, controller.civic_learner.calib)
           else:
             wind = 0.0 if radarless else get_honda_bosch_wind_brake_mps2(v) * wind_before
             assert got_force == pytest.approx(got_accel + hill + wind, abs=1e-12)
@@ -102,6 +103,10 @@ def test_alpha_learns_up_when_the_car_decelerates_more_than_asked_and_down_other
   cc, cs = inputs(speed=5.0, measured=-0.5)  # asked -0.3, got -0.5: error +0.2
   c.update(cc, cs, -0.3)
   assert c.gas_alpha == pytest.approx(0.2 / 50.0 / 10.0)
+  settle(c.gas_alpha_store)  # c saves on a background thread; d must not load the file while that write is in flight
+  path = bosch_gas_alpha.GasAlphaStore().path
+  if os.path.exists(path):
+    os.remove(path)  # d starts from a fresh car, not from c's learned value
   d = owner(CAR.HONDA_ACCORD)
   cc, cs = inputs(speed=5.0, measured=0.0)  # error -0.3
   d.update(cc, cs, -0.3)

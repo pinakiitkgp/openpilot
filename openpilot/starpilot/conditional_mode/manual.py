@@ -14,7 +14,7 @@ from opendbc.car.gm.distance_button import DistanceObservation, DistanceSample
 from opendbc.car.hyundai.ioniq6_media import MediaObservation
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.canfd_owner import config_index
-from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
+from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, HyundaiFlags
 from openpilot.selfdrive.car.cruise import CRUISE_LONG_PRESS
 from openpilot.starpilot.conditional_mode.policy import ModeChoice, next_manual_status, restore_manual_status
 from openpilot.starpilot.conditional_mode.preferences import ManualState, manual_for_drive
@@ -24,17 +24,28 @@ from openpilot.starpilot.saved_source import read_saved
 EXPERIMENTAL_MODE_ACTION = 5
 TRAFFIC_MODE_ACTION = 6
 CYCLE_FOLLOW_DISTANCE = 15
-CANONICAL_WHEEL_ACTIONS = frozenset(str(value).encode() for value in range(CYCLE_FOLLOW_DISTANCE + 1))
+SCREEN_OFF_ACTION = 16
+CANONICAL_WHEEL_ACTIONS = frozenset(str(value).encode() for value in range(SCREEN_OFF_ACTION + 1))
 VERY_LONG_PRESS = 5 * CRUISE_LONG_PRESS
 MEDIA_LONG_NS = CRUISE_LONG_PRESS * 10_000_000  # Convert 100 Hz ticks to source-packet nanoseconds.
 MEDIA_VERY_LONG_NS = VERY_LONG_PRESS * 10_000_000
 ButtonType = car.CarState.ButtonEvent.Type
 
+_EV6_MEDIA_REQUIRED = int(HyundaiFlags.CANFD | HyundaiFlags.EV)
+_EV6_MEDIA_EXCLUDED = int(HyundaiFlags.CCNC | HyundaiFlags.CANFD_ANGLE_STEERING)
+
 
 def ioniq6_media_eligible(CP: car.CarParams) -> bool:
-  """Only the reviewed Ioniq E-CAN topology has physical media evidence."""
-  return (CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_IONIQ_6 and config_index(CP) is not None and
-          CanBus(CP).ECAN in (1, 5))
+  """Legacy name shared by the Ioniq 6 and restored first-generation EV6 path.
+
+  Pre-rebase StarPilot decoded both models' 0x448 MODE/CUSTOM signals on
+  selected E-CAN. Keep the expansion model-specific, not all Hyundai CAN-FD.
+  """
+  if CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_IONIQ_6:
+    return config_index(CP) is not None and CanBus(CP).ECAN in (1, 5)
+  return (CP.brand == 'hyundai' and CP.carFingerprint == HYUNDAI_CAR.KIA_EV6 and
+          CP.flags & _EV6_MEDIA_REQUIRED == _EV6_MEDIA_REQUIRED and not CP.flags & _EV6_MEDIA_EXCLUDED and
+          config_index(CP) is not None and CanBus(CP).ECAN in (0, 1, 4, 5))
 
 
 class Button(StrEnum):

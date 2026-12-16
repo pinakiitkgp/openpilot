@@ -11,8 +11,8 @@ from openpilot.starpilot.models.receipt import process_start_ticks, read_pair_re
 from openpilot.starpilot.models.status import LaboratoryLoad, ModelLoad, ModelVariant
 from openpilot.starpilot.ui import clip
 from openpilot.starpilot.ui.models_state import model_display_text
-from openpilot.starpilot.ui.onroad_customization import JETLINK_SIZE, JETLINK_WIDGET, widget_size
-from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadState, slc_action_occludes
+from openpilot.starpilot.ui.onroad_customization import JETLINK_SIZE, JETLINK_WIDGET, offset as widget_offset, widget_size
+from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadState, slc_action_occludes, speed_limit_bounds
 from openpilot.starpilot.ui.presentation import FontRole, Profile
 from openpilot.starpilot.ui.settings_geometry import elide_text
 
@@ -227,8 +227,8 @@ COMPACT_MODEL_ROWS = (12, 48)
 COMPACT_LINK_WIDTH = 80
 COMPACT_LINK_HALF_GAP = 3
 COMPACT_LINK_Y = Profile.COMPACT.size[1] - 12 - COMPACT_MODEL_HEIGHT
-COMPACT_MODEL_MAX_WIDTH = 164
-COMPACT_MODEL_CENTER = 233  # midway between the set speed (ends at 146) and speed limit (starts at 320)
+COMPACT_MODEL_MAX_WIDTH = 160
+COMPACT_MODEL_CENTER = 233  # midway between the set speed (ends at 152) and speed limit (starts at 314)
 COMPACT_TIER_SIZE = 14
 COMPACT_BACKGROUND = rl.Color(15, 13, 23, 220)
 
@@ -240,11 +240,16 @@ def _compact_model_fits(state: OnroadState, x: int, y: int, width: float, *, tor
   for key, pos in state.customization['layouts']['compact'].items():
     if not pos['enabled'] or pos['x'] >= right or pos['y'] >= bottom:
       continue
+    # A hidden sign occupies no space. Honor a user-moved sign's reserved area.
+    if (key == 'speed_limit' and widget_offset(state.customization, Profile.COMPACT, key) == (0, 0) and
+        speed_limit_bounds(Profile.COMPACT, state) is None):
+      continue
     if key == 'torque_bar' and (not state.lateral_active or not state.torque_source_available or
                                (torque_top is not None and torque_top >= bottom)):
       continue
     if ((key == 'rear_fog' and not state.ford_rear_fog_on) or
-        (key == 'nav_card' and state.navigation is None) or
+        (key in ('nav_card', 'nav_chip') and state.navigation is None) or
+        key == 'pip_left' or  # Full-frame side camera. The caller yields when it is visible.
         (key == 'stopped_timer' and state.stopped_duration_s is None)):
       continue
     w, h = widget_size(state.customization, Profile.COMPACT, key)
@@ -300,12 +305,12 @@ def render_compact_model(fonts, state: OnroadState, *, torque_top: float | None 
   role = FontRole.SEMI_BOLD
   tier_width = fonts.measure(tier, role, COMPACT_TIER_SIZE).width
   name = abbreviate_model_name(name)
-  name_width = COMPACT_MODEL_MAX_WIDTH - tier_width - 22
+  name_width = COMPACT_MODEL_MAX_WIDTH - tier_width - 20
   size = 16
   while name and size > 13 and fonts.measure(name, role, size).width > name_width:
     size -= 1
   name = elide_text(fonts, name, role, size, name_width) if name else ''
-  width = tier_width + 16 + (6 + fonts.measure(name, role, size).width if name else 0)
+  width = tier_width + 14 + (6 + fonts.measure(name, role, size).width if name else 0)
   x = round(COMPACT_MODEL_CENTER - width / 2)
   height = COMPACT_MODEL_HEIGHT
   for y in COMPACT_MODEL_ROWS:
@@ -314,7 +319,7 @@ def render_compact_model(fonts, state: OnroadState, *, torque_top: float | None 
   else:
     return
   rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), 0.7, 8, COMPACT_BACKGROUND)
-  for text, left, font_size, tint in ((tier, x + 8, COMPACT_TIER_SIZE, GREEN if big else ACCENT), (name, x + 14 + tier_width, size, TEXT)):
+  for text, left, font_size, tint in ((tier, x + 7, COMPACT_TIER_SIZE, GREEN if big else ACCENT), (name, x + 13 + tier_width, size, TEXT)):
     if text:
       top, bottom = fonts.vertical_ink(text, role, font_size)
       fonts.draw(text, role, font_size, left, round(y + (height - top - bottom) / 2), tint)

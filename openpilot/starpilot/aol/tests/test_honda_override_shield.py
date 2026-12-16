@@ -61,7 +61,7 @@ def run(cp, seq, latched=True):
 
 
 # carState of the Pilot TG7-A070 0x15 drive 00000015--471dca8a57 (seg 2-3), 100 Hz run lengths of (pressed, fault): a hard
-# press, the EPS hard-press latch, then carstate's OverrideLockoutHold keeps the fault 0.29 s past the release. The shield
+# press, the EPS hard-press latch, then the fault 0.29 s past the release (logged under the old lockout hold). The shield
 # dropped on the release frame and card cleared the latch (allowedLatch False at 134.63 s; re-latch only at 138.68 s).
 PILOT_1208 = {
   "131s": [(22, 1, 0), (4, 1, 1), (1, 1, 0), (305, 1, 1), (29, 0, 1), (29, 0, 0)],

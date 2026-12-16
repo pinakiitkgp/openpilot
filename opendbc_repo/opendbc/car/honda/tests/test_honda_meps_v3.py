@@ -7,7 +7,7 @@ import dataclasses
 import pytest
 
 from opendbc.car.honda.meps import protocol as P
-from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
 from opendbc.car.honda.tests import test_honda_meps_angle_mode as T
 from opendbc.car.honda.tests.test_eps_cal_status import Feed, v4
 
@@ -46,7 +46,7 @@ def test_codec():
   assert P.is_v3_angle(0x4C)
   assert not any(P.is_v3_angle(b) for b in (0x0C, 0x0D, 0x4D, 0x8C, 0xCC, 0x1C, 0x2C, 0x0E, 0x08, 0x48, 0xC8, 0x00))   # YIELD 0x0C is not a frame
   assert P.protocol_of(0x15) == P.protocol_of(0x16) == 3 and all(P.protocol_of(b) is None for b in (0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x17, 0x20, -1))
-  assert P.KNOWN_BUILDS == P.V3_BUILDS == {0x15, 0x16} == P.LINEAR_ANGLE_BUILDS   # explicit: a newer build ID stays unsupported
+  assert P.KNOWN_BUILDS == P.V3_BUILDS == {0x15, 0x16}   # explicit: a newer build ID stays unsupported
   assert not any(hasattr(P, n) for n in ("byte3_v2", "V2_BUILDS", "v3_byte2", "V3_ANGLE", "never_yields", "yield_tracks_wheel"))
 
 
@@ -102,9 +102,9 @@ def test_v3_fast_press_and_release_never_yield():
 
 def test_v3_wheel_beyond_the_limit_never_yields():
   # a press that takes the wheel past panda's 3.6 m/s^2 angle: the frames stay DRIVE at the limit (no STANDBY, no YIELD)
-  from opendbc.car.honda import honda_meps_angle_mode as cam
+  from opendbc.car.honda.meps import angle_mode as cam
   ci, _ = start_v3()
-  lim = cam.std_angle_limit(20.0, True)
+  lim = cam.std_angle_limit(20.0, ci.CC.angle_sender.profile)
   for _ in range(100):
     T.e4(ci, True, 5.0, 0.0, v=20.0)
   over = [T.e4(ci, True, 5.0, lim + 20.0, v=20.0, pressed=True)[1] for _ in range(50)]

@@ -320,10 +320,13 @@ def test_compact_jetlink_shows_gpu_and_usb_independently(phase, port, model, gpu
     assert [(c.args[0].path, c.args[-1]) for c in draw.call_args_list] == [
       ('icons_mici/chestnut.png', gpu), ('icons_mici/usb.png', usb)]
     icons = pill.call_args_list[0].args[0]
-    assert icons.x + icons.width / 2 == 246
+    torque = state.customization['layouts']['compact']['torque_bar']
+    width, _ = onroad_jetlink.widget_size(state.customization, onroad_jetlink.Profile.COMPACT, 'torque_bar')
+    center = torque['x'] + width / 2
+    assert icons.x + icons.width / 2 == center
     gpu_draw, usb_draw = draw.call_args_list
-    assert gpu_draw.args[1].x + gpu_draw.args[0].width == 246 - 3
-    assert usb_draw.args[1].x == 246 + 3
+    assert gpu_draw.args[1].x + gpu_draw.args[0].width == center - 3
+    assert usb_draw.args[1].x == center + 3
     assert icons.y + icons.height == 240 - 12
     if model:
       assert pill.call_args_list[1].args[0].y == 12

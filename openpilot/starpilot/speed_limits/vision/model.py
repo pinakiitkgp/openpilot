@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 import hashlib
@@ -14,6 +15,13 @@ try:
   import cv2
 except ImportError:  # Keep inference unavailable when OpenCV is absent.
   cv2 = None
+
+
+def require_cv2():
+  if cv2 is None:
+    raise RuntimeError('OpenCV is required for vision inference')
+  return cv2
+
 
 MIN_DETECTION_CONFIDENCE = 0.2
 PUBLISHED_CHANGE_COOLDOWN_SECONDS = 1.4
@@ -155,6 +163,7 @@ DETECTOR_CLASSIFIER_EXPANSIONS = (
   (0.10, 0.06, 0.10, 0.12, 1.00),
   (0.00, 0.00, 0.18, 0.18, 0.55),
 )
+COEXISTENCE_CLASSIFIER_EXPANSIONS = DETECTOR_CLASSIFIER_EXPANSIONS[:2]
 
 SCHOOL_ZONE_DIRECT_EXPANSIONS = (
   (0.00, 0.00, 0.18, 0.18),
@@ -258,7 +267,7 @@ class DetectorProposal:
   confidence: float
   class_id: int
   bbox: tuple[int, int, int, int]
-  speed_limit_mph: int = 0
+  speed_limit_mph: int | None = 0
 
 @dataclass(frozen=True)
 class HistoryEntry:
@@ -268,6 +277,8 @@ class HistoryEntry:
   strong_consensus: bool = False
 
 def _primary_regulatory_panel(image):
+  if cv2 is None:
+    raise RuntimeError('OpenCV is required for vision inference')
   height, width = image.shape[:2]
   if image.dtype != np.uint8 or width < 24 or height < 1.8 * width:
     return image
@@ -291,7 +302,7 @@ class VisionModelCore:
 
   ASSET_DIR = Path(__file__).resolve().parent / "assets"
   DETECTOR_SHA256 = "82408b68c79c269296f0af942130c5383cace4ee06c78e2a4690e8488720116a"
-  CLASSIFIER_SHA256 = "f70477aa34a5557b69103ed65066b5a7a678f5bc35dfb4ee19914aec3c108918"
+  CLASSIFIER_SHA256 = "6e3c599951a62a4dd843953f06052c37c1f11705e32773ef7f2aa5ff4c3ce0ab"
   DETECTOR_SIZE = 256
   CLASSIFIER_SIZE = 128
 
@@ -327,6 +338,10 @@ class VisionModelCore:
     self.episode = 0
     self.published_support_count = 0
 
+  def set_coexistence(self, enabled: bool) -> None:
+    """Bound classifier crop retries while sharing little cores with V-ASM."""
+    self.detector_classifier_expansions = COEXISTENCE_CLASSIFIER_EXPANSIONS if enabled else DETECTOR_CLASSIFIER_EXPANSIONS
+
   def reset(self) -> None:
     """Discard evidence from a previous camera, stream or sign-unit setting."""
     self.history.clear()
@@ -356,6 +371,8 @@ class VisionModelCore:
 
   @classmethod
   def _load_net(cls, name: str, expected_sha256: str):
+    if cv2 is None:
+      raise RuntimeError('OpenCV is required for vision inference')
     path = cls._verified_model_path(name, expected_sha256)
     net = cv2.dnn.readNetFromONNX(str(path))
     net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
@@ -420,6 +437,8 @@ class VisionModelCore:
 
   @staticmethod
   def _letterbox(image, shape=(640, 640), color=(114, 114, 114)):
+    if cv2 is None:
+      raise RuntimeError('OpenCV is required for vision inference')
     image_height, image_width = image.shape[:2]
     ratio = min(shape[0] / image_height, shape[1] / image_width)
     resized_width = int(round(image_width * ratio))
@@ -459,7 +478,9 @@ class VisionModelCore:
 
 
   @staticmethod
-  def _is_yellow_advisory(sign_crop):
+  def _is_yellow_advisory(sign_crop, *, include_dim=False):
+    if cv2 is None:
+      raise RuntimeError('OpenCV is required for vision inference')
     if sign_crop.size == 0:
       return False
     sign_crop = _primary_regulatory_panel(sign_crop)
@@ -470,10 +491,30 @@ class VisionModelCore:
                    (hue <= REGULATORY_YELLOW_HUE_MAX) &
                    (saturation >= REGULATORY_YELLOW_SAT_MIN) &
                    (value >= REGULATORY_YELLOW_VALUE_MIN))
-    return float((yellow_mask & ~white_mask).astype(np.uint8).mean()) > .5
+    yellow = bool((yellow_mask & ~white_mask).mean() > .5)
+    if yellow or not include_dim:
+      return yellow
+    # Require stronger chroma for a dark amber face and ignore near-black pixels.
+    dim_amber = (hue >= REGULATORY_YELLOW_HUE_MIN) & (hue <= 35) & (saturation >= 105) & (value >= 18)
+    return bool(dim_amber.mean() > .50 and ((saturation <= 85) & (value >= 45)).mean() < .08)
 
 
   def _is_regulatory_speed_sign(self, sign_crop):
+    cache = getattr(self, '_frame_regulatory_shapes', None)
+    if cache is None or sign_crop.dtype != np.uint8 or sign_crop.nbytes > 32768:
+      return self._detect_regulatory_shape(sign_crop)
+    key = (sign_crop.shape, sign_crop.tobytes())
+    if key not in cache:
+      value = self._detect_regulatory_shape(sign_crop)
+      if len(cache) < 40:
+        cache[key] = value
+      return value
+    return cache[key]
+
+  @staticmethod
+  def _detect_regulatory_shape(sign_crop):
+    if cv2 is None:
+      raise RuntimeError('OpenCV is required for vision inference')
     if sign_crop.size == 0:
       return False
 
@@ -595,6 +636,8 @@ class VisionModelCore:
 
   @staticmethod
   def _square_resize(image, size=128, color=(114, 114, 114)):
+    if cv2 is None:
+      raise RuntimeError('OpenCV is required for vision inference')
     image_height, image_width = image.shape[:2]
     ratio = min(size / max(image_height, 1), size / max(image_width, 1))
     resized_width = max(int(round(image_width * ratio)), 1)
@@ -635,9 +678,21 @@ class VisionModelCore:
 
 
   def _forward_detector_region(self, frame_bgr):
+    if cv2 is None:
+      raise RuntimeError('OpenCV is required for vision inference')
     detector_shape = (self.detector_input_size, self.detector_input_size)
-    letterboxed, ratio, pad_width, pad_height = self._letterbox(frame_bgr, shape=detector_shape)
-    blob = cv2.dnn.blobFromImage(letterboxed, scalefactor=1 / 255.0, size=detector_shape, swapRB=True, crop=False)
+    cache = getattr(self, '_frame_detector_regions', None)
+    key = None if cache is None else (frame_bgr.__array_interface__['data'][0], frame_bgr.shape,
+                                      frame_bgr.strides, frame_bgr.dtype, detector_shape)
+    item = cache.get(key) if cache is not None and key is not None else None
+    if item is None:
+      letterboxed, ratio, pad_width, pad_height = self._letterbox(frame_bgr, shape=detector_shape)
+      blob = cv2.dnn.blobFromImage(letterboxed, scalefactor=1 / 255.0, size=detector_shape, swapRB=True, crop=False)
+      if cache is not None and key is not None and len(cache) < 8:
+        # Hold the view until the frame finishes so temporary ROIs cannot reuse its address.
+        cache[key] = (frame_bgr, blob, ratio, pad_width, pad_height)
+    else:
+      _, blob, ratio, pad_width, pad_height = item
     face_filter = getattr(self, '_speed_face_filter', None)
     if face_filter is not None:
       face_filter.capture_blob(blob)
@@ -746,6 +801,8 @@ class VisionModelCore:
 
 
   def _classify_speed_limit_from_model(self, sign_crop):
+    if cv2 is None:
+      raise RuntimeError('OpenCV is required for vision inference')
     self.last_classifier_advisory_rejected = False
     self.last_classifier_reject_dominant = False
     if self.classifier_net is None or sign_crop.size == 0:
@@ -754,9 +811,17 @@ class VisionModelCore:
     speed_class_count = len(US_CLASSIFIER_SPEED_VALUES)
 
     input_size = self.classifier_input_size
-    sign_crop = _primary_regulatory_panel(sign_crop)
-    padded_crop = self._square_resize(sign_crop, size=input_size)
-    blob = cv2.dnn.blobFromImage(padded_crop, scalefactor=1 / 255.0, size=(input_size, input_size), swapRB=True, crop=False)
+    cache = getattr(self, '_frame_classifier_crops', None)
+    cache_key = None
+    if cache is not None and sign_crop.dtype == np.uint8 and sign_crop.nbytes <= 32768:
+      cache_key = (input_size, sign_crop.shape, sign_crop.tobytes())
+    blob = cache.get(cache_key) if cache is not None and cache_key is not None else None
+    if blob is None:
+      sign_crop = _primary_regulatory_panel(sign_crop)
+      padded_crop = self._square_resize(sign_crop, size=input_size)
+      blob = cv2.dnn.blobFromImage(padded_crop, scalefactor=1 / 255.0, size=(input_size, input_size), swapRB=True, crop=False)
+      if cache is not None and cache_key is not None and len(cache) < 28:
+        cache[cache_key] = blob
     self.classifier_net.setInput(blob)
 
     forward_started_at = time.monotonic()
@@ -801,7 +866,8 @@ class VisionModelCore:
     return speed_limit, confidence
 
 
-  def _detect_sign_from_detector_classifier(self, frame_bgr):
+  def _detect_sign_from_detector_classifier(
+      self, frame_bgr, *, proposals: Iterable[tuple[float, int, tuple[int, int, int, int]]] | None = None):
     frame_height, frame_width = frame_bgr.shape[:2]
     best_detection = None
     best_score = 0.0
@@ -828,7 +894,21 @@ class VisionModelCore:
         cached_bytes += crop.nbytes
       return result
 
-    proposals = self._collect_detector_classifier_proposals(frame_bgr)
+    if proposals is None:
+      proposals = self._collect_detector_classifier_proposals(frame_bgr)
+    if type(proposals) is list and len(proposals) > 1 and proposals[0][1] == 0:
+      confidence, _, (left, top, right, bottom) = proposals[0]
+      width, height = right - left, bottom - top
+      if height >= 1.8 * width:
+        for index, candidate in enumerate(proposals[1:], 1):
+          score, kind, (x1, y1, x2, y2) = candidate
+          w, h = x2 - x1, y2 - y1
+          if (kind == 0 and 0 <= confidence - score <= .005 and
+              left <= x1 < x2 <= right and top <= y1 <= top + .15 * width and
+              w >= .8 * width and .9 * w <= h <= 1.6 * w and h <= .75 * height):
+            # Prefer a near-tied upper plate over its combined MINIMUM-board proposal.
+            proposals = [candidate, *proposals[:index], *proposals[index + 1:]]
+            break
     for proposal_index, (proposal_confidence, class_id, (x1, y1, x2, y2)) in enumerate(proposals):
       if class_id == 1:
         continue
@@ -843,11 +923,22 @@ class VisionModelCore:
         if duplicate_advisory:
           continue
 
+      score_confidence = proposal_confidence
+      score_margin = getattr(self, 'PUBLISHED_SCORE_MARGIN', 0.0)
+      calibration = getattr(self, 'PROPOSAL_LOGIT_CALIBRATION', 0.0)
+      if calibration:
+        # Admission calibration must not inflate the published numeric evidence.
+        score_confidence /= proposal_confidence + math.exp(calibration) * (1 - proposal_confidence)
+
       box_width = x2 - x1
       box_height = y2 - y1
       if box_width <= 0 or box_height <= 0:
         continue
-      is_small_box = box_width < DETECTOR_CLASSIFIER_MIN_ACCEPT_WIDTH or box_height < DETECTOR_CLASSIFIER_MIN_ACCEPT_HEIGHT
+      is_small_box = (
+        box_width < DETECTOR_CLASSIFIER_MIN_ACCEPT_WIDTH - 1 or
+        box_height < DETECTOR_CLASSIFIER_MIN_ACCEPT_HEIGHT or
+        box_width * box_height < DETECTOR_CLASSIFIER_MIN_ACCEPT_WIDTH * DETECTOR_CLASSIFIER_MIN_ACCEPT_HEIGHT
+      )
       # Tiny far-away proposals are the main nighttime false-positive source.
       # Keep a narrow rescue path for right-side high-confidence reads,
       # then let temporal confirmation decide whether they are real.
@@ -915,9 +1006,9 @@ class VisionModelCore:
             ):
               score = min(
                 read_confidence * 0.72 +
-                proposal_confidence * 0.22 +
+                score_confidence * 0.22 +
                 max(support_count - 1, 0) * SCHOOL_ZONE_SUPPORT_BONUS +
-                0.04,
+                0.04 - score_margin,
                 0.95,
               )
               if score >= SCHOOL_ZONE_SHORT_CIRCUIT_CONFIDENCE:
@@ -928,6 +1019,8 @@ class VisionModelCore:
 
       speed_scores: dict[int, float] = {}
       speed_best_confidences: dict[int, float] = {}
+      speed_worst_confidences: dict[int, float] = {}
+      speed_read_boxes: dict[int, set[tuple[int, int, int, int]]] = {}
       speed_support_counts: dict[int, int] = {}
       speed_regulatory_support: dict[int, int] = {}
       speed_trusted_model_support: dict[int, int] = {}
@@ -936,6 +1029,7 @@ class VisionModelCore:
       speed_strong_model_support: dict[int, int] = {}
       expanded_regulatory_speeds: set[int] = set()
       primary_reject_dominant = False
+      uncertain_amber = False
 
       expansions = getattr(self, "detector_classifier_expansions", DETECTOR_CLASSIFIER_EXPANSIONS)
       for expand_left, expand_top, expand_right, expand_bottom, expansion_weight in expansions:
@@ -965,14 +1059,24 @@ class VisionModelCore:
               speed_regulatory_support.get(agreed_speed, 0) >= 1 and
               speed_scores[agreed_speed] + DETECTOR_CLASSIFIER_SUPPORT_BONUS >
               expansion_weight + DETECTOR_CLASSIFIER_REGULATORY_BONUS and
-              speed_best_confidences[agreed_speed] * .72 + proposal_confidence * .24 +
-              DETECTOR_CLASSIFIER_SUPPORT_BONUS >= .95):
+              speed_best_confidences[agreed_speed] * .72 + score_confidence * .24 +
+              DETECTOR_CLASSIFIER_SUPPORT_BONUS - score_margin >= .95):
             break
 
         face_filter = getattr(self, '_speed_face_filter', None)
         if face_filter is not None and face_filter.reject_once((proposal_confidence, class_id, (x1, y1, x2, y2))):
           self.latest_detector_proposal = None
           return None
+        if (
+          class_id == 0 and proposal_confidence < DETECTOR_CLASSIFIER_STRONG_MODEL_MIN_PROPOSAL_CONFIDENCE and
+          not any((expand_left, expand_top, expand_right, expand_bottom))
+        ):
+          logit = getattr(face_filter, 'last_identity_logit', None)
+          uncertain_amber = (
+            type(logit) is float and logit < .75 and
+            getattr(face_filter, 'last_verified_candidate', None) == (proposal_confidence, class_id, (x1, y1, x2, y2)) and
+            self._is_yellow_advisory(sign_crop, include_dim=True)
+          )
         if (frame_bgr.dtype == np.uint8 and type(proposals) is list and
             expansions is DETECTOR_CLASSIFIER_EXPANSIONS and
             (expand_left, expand_top, expand_right, expand_bottom, expansion_weight) == expansions[0] and
@@ -984,7 +1088,7 @@ class VisionModelCore:
                  proposal_area_ratio <= DETECTOR_CLASSIFIER_TRUSTED_MODEL_MAX_AREA_RATIO and
                  proposal_confidence >= DETECTOR_CLASSIFIER_TRUSTED_MODEL_MIN_PROPOSAL_CONFIDENCE)):
           from openpilot.starpilot.speed_limits.vision.speed_face import SpeedFaceVerifier, SharedSpeedFaceVerifier
-          if (type(face_filter) in (SpeedFaceVerifier, SharedSpeedFaceVerifier) and
+          if (face_filter is not None and type(face_filter) in (SpeedFaceVerifier, SharedSpeedFaceVerifier) and
               getattr(face_filter.reject_once, '__func__', None) is SpeedFaceVerifier.reject_once and
               face_filter._checked is True and
               getattr(self._is_regulatory_speed_sign, '__func__', None) is
@@ -1121,6 +1225,8 @@ class VisionModelCore:
 
         speed_scores[speed_limit_mph] = speed_scores.get(speed_limit_mph, 0.0) + score
         speed_best_confidences[speed_limit_mph] = max(speed_best_confidences.get(speed_limit_mph, 0.0), read_confidence)
+        speed_worst_confidences[speed_limit_mph] = min(speed_worst_confidences.get(speed_limit_mph, 1.), read_confidence)
+        speed_read_boxes.setdefault(speed_limit_mph, set()).add((expanded_x1, expanded_y1, expanded_x2, expanded_y2))
         speed_support_counts[speed_limit_mph] = speed_support_counts.get(speed_limit_mph, 0) + 1
         if raw_is_regulatory and any((expand_left, expand_top, expand_right, expand_bottom)):
           expanded_regulatory_speeds.add(speed_limit_mph)
@@ -1174,14 +1280,20 @@ class VisionModelCore:
             speed_limit_mph = competing_speed_limit_mph
       read_confidence = speed_best_confidences[speed_limit_mph]
       support_count = speed_support_counts[speed_limit_mph]
+      if uncertain_amber and (
+        len(speed_scores) != 1 or len(speed_read_boxes[speed_limit_mph]) < 2 or
+        read_confidence < .98 or speed_worst_confidences[speed_limit_mph] < .94
+      ):
+        rejected_advisory_boxes.append((x1, y1, x2, y2))
+        continue
       strong_rescue = (
         DETECTOR_CLASSIFIER_STRONG_MODEL_CONSENSUS_ENABLED and
         speed_strong_model_support.get(speed_limit_mph, 0) >= DETECTOR_CLASSIFIER_STRONG_MODEL_CONSENSUS_MIN_SUPPORT
       )
       score = min(
         read_confidence * 0.72 +
-        proposal_confidence * 0.24 +
-        max(support_count - 1, 0) * DETECTOR_CLASSIFIER_SUPPORT_BONUS,
+        score_confidence * 0.24 +
+        max(support_count - 1, 0) * DETECTOR_CLASSIFIER_SUPPORT_BONUS - score_margin,
         0.95,
       )
       selection_score = score
@@ -1211,6 +1323,33 @@ class VisionModelCore:
         rescue_max_score = (
           DETECTOR_CLASSIFIER_STRONG_RESCUE_MAX_SCORE if strong_rescue else DETECTOR_CLASSIFIER_RESCUE_MAX_SCORE
         )
+        identity_logit = getattr(face_filter, 'last_identity_logit', None)
+        verified_small = (
+          getattr(self, '_tiny_recovery', False) is True and
+          class_id == 0 and expansions is DETECTOR_CLASSIFIER_EXPANSIONS and
+          proposal_confidence >= .8 and len(speed_scores) == 1 and
+          support_count == len(speed_read_boxes[speed_limit_mph]) == 3 and
+          speed_worst_confidences[speed_limit_mph] >= .96 and read_confidence >= .995 and
+          getattr(face_filter, 'last_verified_candidate', None) == (proposal_confidence, class_id, (x1, y1, x2, y2)) and
+          getattr(face_filter, 'last_isolated_face', False) is True and
+          type(identity_logit) is float and math.isfinite(identity_logit) and identity_logit >= 2.75
+        )
+        if (
+          not verified_small and not getattr(self, 'is_metric', False) and class_id == 0 and
+          box_width >= DETECTOR_CLASSIFIER_MIN_ACCEPT_WIDTH and box_height >= 0.85 * DETECTOR_CLASSIFIER_MIN_ACCEPT_HEIGHT and
+          proposal_confidence >= .80 and len(speed_scores) == 1 and support_count >= 2 and read_confidence >= .97 and
+          not primary_reject_dominant and
+          getattr(face_filter, 'last_verified_candidate', None) == (proposal_confidence, class_id, (x1, y1, x2, y2)) and
+          getattr(face_filter, 'last_isolated_face', False) is True and
+          type(identity_logit) is float and math.isfinite(identity_logit) and identity_logit >= 2.5
+        ):
+          inset_x, inset_y = math.ceil(.04 * box_width), math.ceil(.04 * box_height)
+          inset = classify_crop(frame_bgr[y1 + inset_y:y2 - inset_y, x1 + inset_x:x2 - inset_x])
+          verified_small = inset is not None and inset[0] == speed_limit_mph and inset[1] >= .99
+        if verified_small:
+          # An independently verified face and agreeing digits can overcome the size cap.
+          rescue_max_score = .95
+          strong_rescue = True
         published_score = min(score, rescue_max_score)
         if speed_trusted_model_support.get(speed_limit_mph, 0) < DETECTOR_CLASSIFIER_TRUSTED_MODEL_MIN_SUPPORT:
           selection_score = published_score
@@ -1224,6 +1363,17 @@ class VisionModelCore:
         self._remember_detector_proposal(
           proposal_confidence, class_id, (x1, y1, x2, y2), speed_limit_mph, preferred=True,
         )
+      if (type(proposals) is list and class_id == 0 and is_small_box and best_score == .95 and
+          published_score == DETECTOR_CLASSIFIER_RESCUE_MAX_SCORE and
+          expansions is DETECTOR_CLASSIFIER_EXPANSIONS and support_count == 3 and len(speed_scores) == 1):
+        for _, future_class, (a, b, c, d) in proposals[proposal_index + 1:]:
+          overlap = max(0, min(x2, c) - max(x1, a)) * max(0, min(y2, d) - max(y1, b))
+          union = box_width * box_height + (c - a) * (d - b) - overlap
+          if future_class != 0 or overlap <= .8 * union:
+            break
+        else:
+          # Keep the existing weak result after three agreeing crops of one object.
+          return None if best_retry_conflict else best_detection
       if best_detection is not None and best_detection.confidence >= MODEL_DETECTION_SHORT_CIRCUIT_CONFIDENCE:
         return None if best_retry_conflict else best_detection
 

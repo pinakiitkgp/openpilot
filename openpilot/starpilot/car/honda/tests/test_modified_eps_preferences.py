@@ -2,9 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS
+from opendbc.car.honda.meps.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS
 from openpilot.common.params import Params
-from openpilot.starpilot.car.honda.modified_eps import REFRESH_NS, ModifiedEpsPreferences, read_settings
+from openpilot.starpilot.car.honda.modified_eps_settings import REFRESH_NS, ModifiedEpsPreferences, read_settings
 
 
 class TestModifiedEpsPreferences(unittest.TestCase):

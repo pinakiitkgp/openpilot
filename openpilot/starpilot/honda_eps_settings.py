@@ -14,6 +14,7 @@ HONDA_EPS_KEY_RENAMES = {
   "NrdrLatAngleRateLimit": "HondaEpsAngleRateLimit",
   "NrdrMinSteerSpeed": "HondaMinSteerSpeed",
   "HondaClarityAngleMode": "HondaMepsAngleMode",   # 2026-11-28: the setting serves every angle-mode EPS, not only the Clarity
+  "NrdrClarityAngleLookaheadMs": "HondaAngleLookaheadMs",   # 2026-12-12: the same; Steering Prediction Time
 }
 
 # Retired settings (2026-11-24): nothing reads them any more and no settings page showed them, so their saved files are
@@ -37,7 +38,7 @@ RETIRED_HONDA_EPS_KEYS = (
 )
 
 HONDA_EPS_PRESERVED_KEYS = frozenset({
-  "HondaEpsAngleRateLimit", "HondaMinSteerSpeed", "HondaMepsAngleMode", "HondaAccordT2FAngleEps",
+  "HondaEpsAngleRateLimit", "HondaMinSteerSpeed", "HondaMepsAngleMode", "HondaAccordT2FAngleEps", "HondaAngleLookaheadMs",
   "DisableSeatbeltCheck",
 })
 

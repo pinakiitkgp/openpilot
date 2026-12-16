@@ -98,6 +98,8 @@ def test_real_selfdrived_faults_survive_jetlink_swap(fault, event):
     elif fault == 'radar':
       drive.sm['radarState'].radarErrors.canError = True
     else:
+      # SubMaster delivers a new reader for each manager snapshot.
+      drive.sm.data['managerState'] = messaging.new_message('managerState').managerState
       drive.sm['managerState'].processes = [{'name': 'modeld', 'running': False, 'shouldBeRunning': True}]
     drive.update_events(cs)
   assert event in drive.events.names

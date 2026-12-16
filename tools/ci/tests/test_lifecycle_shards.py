@@ -207,6 +207,17 @@ class LifecycleShardTests(unittest.TestCase):
       with self.subTest(targets=bad_targets), self.assertRaises(ValueError):
         helper.release_partition(bad_targets, bad_ids, 4)
 
+  def test_release_distributes_every_independent_tesla_pedal_case_exactly_once(self):
+    target = helper.TESLA_PEDAL_CALLERS
+    prefix = target.removesuffix('.py').replace('/', '.')
+    name = 'test_real_selected_pedal_fault_withdrawal_and_physical_reengagement'
+    identities = [f'{prefix}.{name}[{case}]' for case in range(636)]
+    shards = helper.release_partition([target], identities, 16)
+    self.assertEqual(max(map(len, shards)), 40)
+    for identity in identities:
+      self.assertEqual(sum(helper.release_matches(identity, selector) for shard in shards for selector in shard), 1)
+    self.assertEqual(helper.release_partition([target], identities, 1), [[target]])
+
   def test_release_aggregate_retains_all_outcome_and_native_guards(self):
     docs = self.documents('safety-release')
     self.assertEqual(self.check(copy.deepcopy(docs))['cases_passed'], 12)
@@ -303,16 +314,16 @@ class LifecycleShardTests(unittest.TestCase):
       self.assertEqual(verdict['cases_skipped'], 1)
       self.assertEqual(verdict['cases_total'], len(full))
 
-  def test_release_workflow_binds_its_workers_to_runner_and_aggregate(self):
+  def test_release_workflow_binds_sixteen_workers_to_runner_and_aggregate(self):
     workflow = Path(__file__).parents[3].joinpath('.github/workflows/tests.yaml').read_text()
     jobs = dict(re.findall(r'^  ([a-z_]+):\n(.*?)(?=^  [a-z_]+:|\Z)', workflow, re.M | re.S))
     workers = jobs['safety_release_contracts']
     aggregate = jobs['safety_release_complete']
-    self.assertIn('shard: [0, 1]\n', workers)
-    self.assertRegex(workers, r'--suite safety-release .*--shard-count 2\b')
-    self.assertRegex(aggregate, r'--suite safety-release --count 2\b')
-    self.assertIn('    timeout-minutes: 35\n', workers)
-    self.assertIn('      timeout-minutes: 20\n', workers)
+    self.assertIn('group: [0, 1, 2, 3]', workers)
+    self.assertRegex(workers, r'--suite safety-release --shard-group "\$\{\{ matrix.group \}\}" --shard-groups 4 --shard-count 16\b')
+    self.assertRegex(aggregate, r'--suite safety-release --count 16\b')
+    self.assertIn('    timeout-minutes: 45\n', workers)
+    self.assertIn('      timeout-minutes: 30\n', workers)
     self.assertIn('      fail-fast: false\n', workers)
     self.assertIn('    needs: safety_release_contracts\n', aggregate)
 

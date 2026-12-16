@@ -2,7 +2,7 @@ from opendbc.car import structs
 from opendbc.car.honda.values import CAR, HondaFlags
 from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.tests.test_honda_meps_angle_mode import MODIFIED
-from openpilot.starpilot.car.honda import honda_meps_angle_mode as startup
+from openpilot.starpilot.car.honda import angle_mode_settings as startup
 
 ANGLE_IMAGE = b'39990+TRW+A020\x00\x00'   # the Clarity's angle image: '+' in both separator slots
 

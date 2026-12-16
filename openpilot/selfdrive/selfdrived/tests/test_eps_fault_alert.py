@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from openpilot.cereal import log
 from openpilot.selfdrive.selfdrived import events as ev
-from opendbc.car.honda.eps_fault_text import FaultTextPublisher, read_fault_text
+from opendbc.car.honda.meps.fault_text import FaultTextPublisher, read_fault_text
 
 EventName = log.OnroadEvent.EventName
 GENERIC = ("Steering Assist Temporarily Unavailable", "Steering Temporarily Unavailable")
@@ -14,7 +14,7 @@ def texts(alert):
 
 
 def build(kind, soft_disable_time=300):
-  return ev.EVENTS[EventName.steerTempUnavailable][kind](None, None, None, False, soft_disable_time, None)  # ty: ignore[call-non-callable, invalid-argument-type]
+  return ev.EVENTS[EventName.steerTempUnavailable][kind](None, None, None, False, soft_disable_time, None)  # ty: ignore[not-callable, invalid-argument-type]
 
 
 def test_generic_text_without_a_published_fault(monkeypatch, tmp_path):

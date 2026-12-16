@@ -3,7 +3,7 @@ import tempfile
 from types import SimpleNamespace
 
 from opendbc.car.honda.meps.protocol import V3_BUILDS
-from opendbc.car.honda.eps_fault_text import FaultTextPublisher, MAX_AGE_S, describe, read_fault_text
+from opendbc.car.honda.meps.fault_text import FaultTextPublisher, MAX_AGE_S, describe, read_fault_text
 
 
 def status(fault="", build=0x15, enabled=True):
@@ -84,7 +84,7 @@ def test_linear_angle_fault_named_when_interlock_is_clean():
 
 def test_gateway_car_faults():
   # the TVA Accord behind its gateway (meps/stock_status.py): stock-frame faults with no 0x6A4 REASON
-  from opendbc.car.honda.eps_fault_text import describe
+  from opendbc.car.honda.meps.fault_text import describe
   assert describe("loop_not_running", 0x15) == "EPS angle loop did not start"
   assert describe("output_disabled", 0x15) == "EPS motor output disabled"
   assert describe("not_following", 0x15) == "EPS is not following the steering target: re-engage"

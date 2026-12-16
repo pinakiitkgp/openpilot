@@ -13,13 +13,12 @@ import pytest
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
-from opendbc.car.honda import honda_meps_angle_mode as cam
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps import angle_mode as cam
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps import carry_18f, protocol as meps_protocol
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
-from opendbc.car.honda.modified_eps import OVERRIDE_LOCKOUT_RELEASE_S, RELEASE_HOLD_S
 from opendbc.car.honda.tests.test_eps_cal_status import honda_checksum, v4
 from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
@@ -161,12 +160,12 @@ def test_angle_image_selects_angle_mode_with_profile_10():
   ci = rdx()
   assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
   param = ci.CP.safetyConfigs[-1].safetyParam
-  assert PROFILE.index == 10 and param & HondaSafetyFlags.MEPS_ANGLE
+  assert PROFILE.index == 10 and param & HondaSafetyFlags.ANGLE
   assert (param & PROFILE_BITS) == safety_param_bits(PROFILE) == (2 << 13) | (1 << 8)   # profile bit 3 = safety param bit 8
   assert ci.CP.steerRatio == pytest.approx(OWN_GEOMETRY[CAR.ACURA_RDX_3G].steer_ratio) == pytest.approx(16.79)         # paramsd starts at the on-center ratio, not 11.95
   assert ci.CP.maxLateralAccel == 3.0                               # the torque bar's angle-mode scale (ISO)
-  assert ci.CC.angle_sender.profile is PROFILE and ci.CC.angle_sender.linear
-  assert ci.CS.eps_cal_status.enabled and ci.CS.linear_angle.required
+  assert ci.CC.angle_sender.profile is PROFILE
+  assert ci.CS.eps_cal_status.enabled
   assert ci.CS.eps_cal_status.carry and ci.CS.linear_angle.from_carry and not ci.CS.linear_angle.from_14a
 
 
@@ -175,7 +174,7 @@ def test_angle_image_selects_angle_mode_with_profile_10():
 def test_other_images_and_setting_off_keep_torque_mode(fw, angle):
   ci = rdx(fw, angle)
   assert not ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | 0xE000)
+  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.ANGLE | 0xE000)
   assert not ci.CS.linear_angle.from_carry
   assert ci.CC.angle_sender is None
   assert not ci.CS.eps_cal_status.enabled and not ci.CS.linear_angle.enabled
@@ -415,19 +414,19 @@ def run_status(car, seq):
   return out
 
 
-# the RDX 12-07 drive: a hard press, EPS status 2 for 5 frames then 4 (its hard-press latch). Upstream ignores 4, so the
-# fault cleared, openpilot re-armed the angle loop inside the press and the EPS shut its power stage down
+# the RDX 12-07 drive: a hard press, EPS status 2 for 5 frames then 4 (its hard-press latch), then NORMAL with the wheel
+# still held. The RDX is gated like every other angle car: no hold, the fault follows the status (the 0.3 s hold did not
+# prevent the RDX's power-stage shutdown, which has no fix yet)
 PRESS_1207 = [(50, 0, False), (5, 2, True), (5, 4, True), (20, 0, True), (60, 0, False)]
 
 
-def test_hard_press_latch_holds_the_fault_until_release():
-  car = CarryCar(rdx(), v=4.0)
+@pytest.mark.parametrize("candidate", [CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR])
+def test_rdx_hard_press_latch_faults_only_while_the_eps_reports_it(candidate):
+  car = CarryCar(rdx(candidate=candidate), v=4.0)
   f = run_status(car, PRESS_1207)
   assert not any(f[5:50])                  # (the first frames: the carry angle is not latched yet)
-  assert all(f[50:80])                      # status 2, status 4, and status 0 with the wheel still held
-  hold = OVERRIDE_LOCKOUT_RELEASE_S + RELEASE_HOLD_S
-  n = int(round(hold / 0.01))
-  assert all(f[80:80 + n - 2]) and not any(f[80 + n + 2:])   # released: the press detector's hold, then 0.3 s
+  assert all(f[50:60])                      # status 2, then the status 4 latch
+  assert not any(f[60:])                    # NORMAL: no fault, wheel held or released
 
 
 def test_status_2_alone_does_not_hold():
@@ -442,3 +441,41 @@ def test_torque_mode_ignores_the_latch():
   car = CarryCar(rdx(TORQUE_FW, angle=False), v=4.0)
   f = run_status(car, PRESS_1207)
   assert all(f[50:55]) and not any(f[55:])
+
+
+class StatusCar(Car):
+  """A 0x6A2 angle car that also sends 0x18F, so carState sees the EPS status and the press."""
+  def __init__(self, *args, **kwargs):
+    self.status, self.torque = 0, 0.0
+    super().__init__(*args, **kwargs)
+
+  def step(self, lat, desired, pressed=False, torque=0.0):
+    self.torque = float(torque) if pressed else 0.0
+    return super().step(lat, desired, pressed=pressed, torque=torque)
+
+  def frames(self):
+    s18f = self.packer.make_can_msg("STEER_STATUS", self.bus.pt, {"STEER_TORQUE_SENSOR": self.torque, "STEER_STATUS": self.status})
+    return super().frames() + [(s18f[0], s18f[1], s18f[2])]
+
+
+def angle_car(candidate, fw):
+  cp = params(candidate, [eps(fw)])
+  cp.carFw = [eps(fw)]
+  ci = CarInterface(cam.apply_angle_mode(cp, True))
+  assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE
+  return ci
+
+
+# a long hard press on the Pilot A070 (12-13) and the Civic (12-11): status 2 the whole press, then a 10-60 ms status 4 blip
+# at its end, then NORMAL with the hands still on, then the release
+LONG_PRESS = [(50, 0, False), (150, 2, True), (6, 4, True), (20, 0, True), (100, 0, False)]
+OTHER_ANGLE_CARS = [(CAR.HONDA_PILOT, b'39990+TG7+A070\x00\x00'), (CAR.HONDA_CIVIC_BOSCH, b'39990+TGG+A120\x00\x00')]
+
+
+@pytest.mark.parametrize("candidate,fw", OTHER_ANGLE_CARS)
+def test_other_angle_cars_fault_only_while_the_latch_is_on(candidate, fw):
+  car = StatusCar(angle_car(candidate, fw), v=20.0)
+  f = run_status(car, LONG_PRESS)
+  assert not any(f[5:50])
+  assert all(f[50:206])                     # status 2 and the status 4 blip
+  assert not any(f[206:])                   # NORMAL: no fault, hands on or off, so no alert at the release

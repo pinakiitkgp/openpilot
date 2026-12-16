@@ -2,7 +2,7 @@
 -0.0006125, the same numbers as the image's own clamp), Nidec with alt SCM messages, and the angle image 39990+T2F+L310.
 
 The T2F EPS has no CAN diagnostics, so there is no firmware version to read: the owner declares the angle image
-(honda_meps_angle_mode.DECLARED_EPS_PARAM, default off) and the 0x6A4 build interlock decides whether anything steers. Row 9
+(angle_mode.DECLARED_EPS_PARAM, default off) and the 0x6A4 build interlock decides whether anything steers. Row 9
 (row 8 is the 10th-gen Accord's) is past the old 3-bit field: profile bit 3 travels in safety param bit 8 (256), an angle bit
 only with the angle bit set, so row 9 = bit 8 + 1 << 13.
 
@@ -11,9 +11,9 @@ DBC, and every 0xE4 through panda's own safety code (libsafety, hondaNidec, the 
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.honda import honda_meps_angle_mode as cam
+from opendbc.car.honda.meps import angle_mode as cam
 from opendbc.car.honda import stock_aol
-from opendbc.car.honda.angle_profiles import (ANGLE_PROFILE_HI_BIT, ANGLE_PROFILES, OWN_GEOMETRY, angle_param_mask,
+from opendbc.car.honda.meps.angle_profiles import (ANGLE_PROFILE_HI_BIT, ANGLE_PROFILES, OWN_GEOMETRY, angle_param_mask,
                                               own_angle_limit, safety_param_bits, vm_angle_limit)
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.tests.test_modified_eps import params
@@ -38,12 +38,12 @@ def test_declared_image_selects_angle_mode_with_profile_8():
   assert ci.CP.flags & HondaFlags.EPS_DECLARED
   param = ci.CP.safetyConfigs[-1].safetyParam
   assert PROFILE.index == 9 and safety_param_bits(PROFILE) == ANGLE_PROFILE_HI_BIT | (1 << 13) == 8448
-  assert param & HondaSafetyFlags.MEPS_ANGLE and param & ANGLE_PROFILE_HI_BIT and param & 0xE000 == 1 << 13
+  assert param & HondaSafetyFlags.ANGLE and param & ANGLE_PROFILE_HI_BIT and param & 0xE000 == 1 << 13
   assert param & HondaSafetyFlags.NIDEC_ALT                                                 # Nidec, alt SCM messages
   assert ci.CP.steerRatio == pytest.approx(OWN_GEOMETRY[CAR.HONDA_ACCORD_9G].steer_ratio)
   assert ci.CP.minSteerSpeed == -1.0 and ci.CP.steerAtStandstill
-  assert ci.CC.angle_sender.profile == PROFILE and ci.CC.angle_sender.linear
-  assert ci.CS.eps_cal_status.enabled and ci.CS.linear_angle.required
+  assert ci.CC.angle_sender.profile == PROFILE
+  assert ci.CS.eps_cal_status.enabled
 
 
 @pytest.mark.parametrize("declared,angle", [(False, True), (True, False)], ids=["not_declared", "setting_off"])
@@ -52,7 +52,7 @@ def test_undeclared_or_setting_off_is_stock_torque_mode(declared, angle):
   ci = accord(declared, angle)
   assert ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
   assert not ci.CP.flags & (HondaFlags.MEPS_ANGLE_MODE | HondaFlags.EPS_MODIFIED | HondaFlags.EPS_DECLARED)
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | 0xE000 | ANGLE_PROFILE_HI_BIT)
+  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.ANGLE | 0xE000 | ANGLE_PROFILE_HI_BIT)
   assert ci.CC.angle_sender is None
 
 
@@ -61,11 +61,13 @@ def test_declaration_only_applies_to_cars_that_cannot_be_queried():
   assert not ci.CP.flags & (HondaFlags.EPS_DECLARED | HondaFlags.MEPS_ANGLE_MODE)
 
 
-def test_profile_bit_8_is_an_angle_bit_only_with_the_angle_bit():
-  angle = int(HondaSafetyFlags.MEPS_ANGLE)
+def test_profile_bits_are_angle_bits_only_with_the_angle_bit():
+  angle = int(HondaSafetyFlags.ANGLE)
   assert angle_param_mask(4 | angle | 256) == angle | 0xE000 | 256
-  assert angle_param_mask(260) == angle | 0xE000           # the Odyssey TWN word keeps its 256
-  assert 260 & ~angle_param_mask(260) == 260 and 804 & ~angle_param_mask(804) == 804
+  assert angle_param_mask(260) == 0                        # the Odyssey TWN word keeps its 256
+  assert angle_param_mask(8192 | 10) == 0                  # the radarless cluster word keeps its bit 13
+  for word in (260, 804, 8202, 8203):
+    assert word & ~angle_param_mask(word) == word
 
 
 def test_nidec_stock_aol_sees_the_angle_bits_masked():

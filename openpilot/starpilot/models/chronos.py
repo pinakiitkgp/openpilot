@@ -18,9 +18,10 @@ from tinygrad.uop.ops import UOp
 from openpilot.common.transformations.camera import get_view_frame_from_calib_frame, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 from openpilot.starpilot.models.chronos_plan import (
-  CHRONOS_SHA256, CHRONOS_SIZE, PART_SIZES, ChronosPlan, _MetadataUnpickler, frame_part, host_shapes, pack_layout, read_part,
+  ChronosPlan, ChronosRelease, STANDARD_WARP_SHA256, _MetadataUnpickler, frame_part, host_shapes, pack_layout, read_part,
 )
 from openpilot.starpilot.models.parser import Parser
+from openpilot.starpilot.models.road_context import ROAD_CONTEXT_WIDTH
 from openpilot.starpilot.models.runner import CatalogModelState, REQUIRED_OUTPUTS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
@@ -44,19 +45,28 @@ class ChronosModelState(CatalogModelState):
   queue_device = warp_device = "QCOM"
   camera_warp_descriptor = last_warp = None
 
-  def __init__(self, cam_w: int, cam_h: int, path: Path):
+  def __init__(self, cam_w: int, cam_h: int, path: Path, release: ChronosRelease, *, road_context: bool = False):
     part_index = WARP_PART[(cam_w, cam_h)]
-    offsets = np.cumsum((0, *PART_SIZES))
+    offsets = np.cumsum((0, *release.part_sizes))
     with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as payload:
-      if len(payload) != CHRONOS_SIZE or hashlib.sha256(payload).hexdigest() != CHRONOS_SHA256:
+      if len(payload) != release.size or hashlib.sha256(payload).hexdigest() != release.sha256:
         raise ValueError("Chronos package does not match the qualified release")
       model, extras = read_part(payload[:offsets[1]])
+      if road_context:
+        if extras["metadata"]["metadata"].get("view") not in (None, "standard"):
+          raise ValueError("Unsupported road-context camera view")
+        for i, digest in enumerate(STANDARD_WARP_SHA256, start=1):
+          if hashlib.sha256(payload[offsets[i]:offsets[i+1]]).hexdigest() != digest:
+            raise ValueError("Road-context camera warp digest mismatch")
+      input_specs = extras["input_specs"]
+      output_specs = extras["output_specs"]
+      self.has_road_context = road_context
+      if road_context != ("speed_limit" in input_specs) or (
+          road_context and input_specs["speed_limit"] != ((1, ROAD_CONTEXT_WIDTH), "<f4", "QCOM")):
+        raise ValueError("Unexpected road context input contract")
       road, _ = read_part(payload[offsets[part_index]:offsets[part_index+1]])
       light, _ = read_part(payload[offsets[part_index+1]:offsets[part_index+2]])
       self.plan = ChronosPlan(*frame_part(model, road, light, extras))
-
-    input_specs = extras["input_specs"]
-    output_specs = extras["output_specs"]
     self.state_pairs = {name: f"next_{name}" for name in input_specs if f"next_{name}" in output_specs}
     shapes = host_shapes({name: shape for name, (shape, _, _) in input_specs.items()}, self.state_pairs)
     offsets, size = pack_layout(shapes, 0)
@@ -82,7 +92,7 @@ class ChronosModelState(CatalogModelState):
     self.frame_buf_size = stride * (y_height + uv_height)
     if any(spec["numel"] != self.frame_buf_size for spec in road[0]["inputs"] if spec["name"] in ("frame", "big_frame")):
       raise ValueError("Chronos camera buffer does not match its compiled warp")
-    self._blob_cache: dict[int, Tensor] = {}
+    self._camera_blob_cache: dict[int, Tensor] = {}
     self.prev_desire = np.zeros_like(self.npy["desire"])
     self.turn_frames = 0
     self.turn_repulse = self.state["state_desire_q"].shape[0] - 2
@@ -93,9 +103,9 @@ class ChronosModelState(CatalogModelState):
 
   def _camera(self, frame):
     ptr = np.frombuffer(frame.data, dtype=np.uint8).ctypes.data
-    if ptr not in self._blob_cache:
-      self._blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_buf_size,), dtype="uint8", device="QCOM")
-    return self._blob_cache[ptr]
+    if ptr not in self._camera_blob_cache:
+      self._camera_blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_buf_size,), dtype="uint8", device="QCOM")
+    return self._camera_blob_cache[ptr]
 
   def _infer(self, road, wide):
     self.plan.run({"host": self.host, "frame": road, "big_frame": wide, **self.state}, self.outputs)
@@ -117,7 +127,7 @@ class ChronosModelState(CatalogModelState):
       zeros = cast("LegacyBufferFactory", Buffer)("NPY", buffer.nbytes // tensor.dtype.itemsize, tensor.dtype, initial_value=bytes(buffer.nbytes))
       buffer.copy_from(zeros)
 
-  def run(self, bufs, transforms, inputs, after_enqueue=None, *, shared_warp=None):
+  def run(self, bufs, transforms, inputs, after_enqueue=None, *, shared_warp=None, timing=None):
     if shared_warp is not None:
       raise ValueError("Chronos uses its own fused road, wide and light warps")
     desire = inputs["desire_pulse"].copy()
@@ -135,6 +145,8 @@ class ChronosModelState(CatalogModelState):
     self.npy["light_tfm"][0] = self.light_transform
     for name in ("action_t", "traffic_convention"):
       self.npy[name][:] = inputs[name]
+    if self.has_road_context:
+      self.npy["speed_limit"][:] = inputs["speed_limit"]
     output = self._infer(self._camera(bufs["img"]), self._camera(bufs["big_img"]))
     if after_enqueue is not None:
       after_enqueue()

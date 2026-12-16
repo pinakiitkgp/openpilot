@@ -1,7 +1,7 @@
 """SelfdriveD stale-carState grace hold for TransportPauseFeedback (kept apart for the 120 KB file limit)."""
 import sys
 
-from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, STALE_ALERT_NS
+from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS, STALE_ALERT_NS
 
 
 def stale_alert_ns() -> int:
@@ -133,3 +133,23 @@ def stale_grace_hold_current(self, sm, cp, cs, axis, stamp, now_ns, *, latched, 
   self.sequence = int(axis.sequence)
   self.signature = signature
   return True
+
+
+def stock_lateral_prior(self, previous, axis, event_ns, stamp, now_ns, producer):
+  """transport_pause's stock-lateral retention: the prior signature (the one before the stale grace, if any) is this
+  session's, and it was either a verified LAT-only prior or a matched critical / retained-warning lag (moved here to keep
+  transport_pause.py under the source size limit)."""
+  grace_prev = grace_prior_signature(self, previous, axis, event_ns)
+  return bool(previous is not None and grace_prev is not None and
+    grace_prev[0] == self.session and grace_prev[7] == self.session and
+    grace_prev[14] == producer and grace_prev[15] == self.availability_epoch and
+    (lateral_only_prior(self, grace_prev, axis, event_ns, stamp) or
+     # Critical: matched lag only; otherwise keep pending_event.
+     # Else clear LAT-only baseline before signature change.
+     self.lateral_only_baseline and not self.failed and not self.pending_event and
+     (previous[5] == 'critical' or previous[5] == 'availabilityPause' and self.ordinary_warning_retained) and
+     previous[1] == self.sequence and not any(previous[9:14]) and
+     0 < previous[6] <= previous[2] <= axis.faultEventMonoTime and
+     0 < self.lateral_source_ns <= previous[8] <= previous[2] and
+     previous[2] - previous[8] <= AXIS_MAX_AGE_NS and
+     0 <= now_ns - previous[8] <= SAFETY_MAX_AGE_NS))

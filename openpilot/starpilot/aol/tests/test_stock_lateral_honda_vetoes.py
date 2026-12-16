@@ -131,7 +131,7 @@ def test_fit_armed_lateral_below_pcm_cruise_minimum(mph, brake, warm, eps_fault,
   (0, False, False, True, True, False),     # but not in park
 ])
 def test_angle_mode_fit_starts_lateral_below_pcm_cruise_minimum(mph, warm, eps_fault, grant, park, expected):
-  from opendbc.car.honda import honda_meps_angle_mode as cam
+  from opendbc.car.honda.meps import angle_mode as cam
   from opendbc.car.honda.tests.test_modified_eps import eps, params
   from opendbc.car.honda.values import CAR, HondaFlags
   from openpilot.starpilot.aol.tests.stock_lateral_test_helpers import car_state

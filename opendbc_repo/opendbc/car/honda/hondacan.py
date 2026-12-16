@@ -1,6 +1,6 @@
 from opendbc.car import CanBusBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda.values import HondaFlags, CarControllerParams
+from opendbc.car.honda.values import CAR, HondaFlags, CarControllerParams
 
 # CAN bus layout with relay
 # 0 = ACC-CAN - radar side
@@ -96,9 +96,13 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
   }
 
   if CP.flags & HondaFlags.BOSCH_RADARLESS:
+    idle_stop = stopping_counter > 200  # allow idle stop after 4 seconds (50 Hz)
+    if CP.carFingerprint == CAR.HONDA_CIVIC_2022 and CP.flags & HondaFlags.HYBRID:
+      # The Civic Hybrid uses this bit to assist active deceleration.
+      idle_stop = enabled and braking and accel_command < 0.0
     acc_control_values.update({
       "CONTROL_ON": enabled,
-      "IDLESTOP_ALLOW": stopping_counter > 200,  # allow idle stop after 4 seconds (50 Hz)
+      "IDLESTOP_ALLOW": idle_stop,
     })
   else:
     acc_control_values.update({
@@ -123,10 +127,13 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
 
 
 def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control, angle_arm=None, v3_byte2=None):
+  # angle_arm (Accord angle-loop EPS only): STEER_TORQUE is the angle setpoint, sent with the request off too, and
+  # STEER_CONTROL_ARM carries the arm the EPS lane requires.  None = the torque frame, unchanged.
+  # v3_byte2 (modified-EPS angle mode, protocol v3): the build 0x15 frame instead (meps/protocol.py).
   if v3_byte2 is not None:
     return _create_steering_control_v3(packer, CAN, apply_torque, v3_byte2)
   values = {
-    "STEER_TORQUE": apply_torque if lkas_active else 0,
+    "STEER_TORQUE": apply_torque if (lkas_active or angle_arm is not None) else 0,
     "STEER_TORQUE_REQUEST": lkas_active,
   }
   if angle_arm is not None:
@@ -164,7 +171,15 @@ def create_bosch_supplemental_1(packer, CAN):
   return packer.make_can_msg("BOSCH_SUPPLEMENTAL_1", CAN.lkas, values)
 
 
-def create_acc_hud(packer, bus, CP, enabled, pcm_speed, pcm_accel, hud_control, hud_v_cruise, is_metric, acc_hud):
+# The fault fields of the radar's own ACC_HUD (bus 2) that a Nidec car's openpilot ACC_HUD passes on to the cluster
+NIDEC_DASH_FAULT_FIELDS = ('FCM_OFF', 'FCM_OFF_2', 'FCM_PROBLEM', 'ICONS')
+
+
+def create_acc_hud(packer, bus, CP, enabled, pcm_speed, pcm_accel, hud_control, hud_v_cruise, is_metric, acc_hud,
+                   clear_dash_faults=False):
+  # clear_dash_faults (Nidec, the HondaClearDashFaults setting; nrdr-development's NrdrClearDashFaults): send the radar's
+  # fault fields as 0 instead of copying them, so a failed or missing LKAS camera does not light the CMBS/collision
+  # mitigation and brake-system lamps through openpilot's ACC_HUD. The faults stay stored in the radar; nothing is repaired.
   acc_hud_values = {
     'CRUISE_SPEED': hud_v_cruise,
     'ENABLE_MINI_CAR': 1 if enabled else 0,
@@ -185,10 +200,8 @@ def create_acc_hud(packer, bus, CP, enabled, pcm_speed, pcm_accel, hud_control, 
     acc_hud_values['PCM_SPEED'] = pcm_speed * CV.MS_TO_KPH
     acc_hud_values['PCM_GAS'] = pcm_accel
     acc_hud_values['SET_ME_X01'] = 1
-    acc_hud_values['FCM_OFF'] = acc_hud['FCM_OFF']
-    acc_hud_values['FCM_OFF_2'] = acc_hud['FCM_OFF_2']
-    acc_hud_values['FCM_PROBLEM'] = acc_hud['FCM_PROBLEM']
-    acc_hud_values['ICONS'] = acc_hud['ICONS']
+    for name in NIDEC_DASH_FAULT_FIELDS:
+      acc_hud_values[name] = 0 if clear_dash_faults else acc_hud[name]
 
   return packer.make_can_msg("ACC_HUD", bus, acc_hud_values)
 
@@ -285,5 +298,5 @@ def honda_checksum(address: int, sig, d: bytearray) -> int:
     s += (x & 0xF) + (x >> 4)
   s = 8 - s
   if extended:
-    s += 3
+    s += 10 if address in (0x6CD5554, 0x6CD5557, 0xF31AA54) else 3
   return s & 0xF

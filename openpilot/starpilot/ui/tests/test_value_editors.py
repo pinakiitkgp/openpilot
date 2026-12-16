@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.hyundai.values import CAR
+from openpilot.common.test import require_value
 from openpilot.common.params import Params
 from openpilot.starpilot.lateral.lane_change_preferences import read_saved
 from openpilot.starpilot.ui import runtime_app
@@ -102,6 +103,7 @@ class ValueEditorTests(unittest.TestCase):
       self.assertEqual(tuple(value for value, _ in current.presets), choices)
       for choice in choices[1:]:
         request = value_request(replace(editor, rows=(current,)), FeatureUiAction("change", current, 1))
+        assert request is not None
         self.assertEqual(request.value, choice)
         current = replace(current, value=choice)
       self.assertIsNone(value_request(replace(editor, rows=(current,)), FeatureUiAction("change", current, 1)))
@@ -117,7 +119,7 @@ class ValueEditorTests(unittest.TestCase):
       self.session._emit(ShellRequest("features", action))
 
     def shown():
-      state = runtime_app.choice_strip(self.session).window("feature", self.session.feature_snapshot())
+      state = runtime_app.windowed(self.session, "feature", self.session.feature_snapshot())
       return state, {button[0]: button[1] for button in value_buttons(state, state.rows[0], feature_row_top(state))}
 
     state, bounds = shown()
@@ -221,7 +223,7 @@ class ValueEditorTests(unittest.TestCase):
     self.session.feature_page = FeaturePage.SLC
     editor = self.open_feature("slc:offset:2")
     row = editor.rows[0]
-    self.assertEqual(value_request(editor, FeatureUiAction("change", row, 1)).direction, 1)
+    self.assertEqual(require_value(value_request(editor, FeatureUiAction("change", row, 1))).direction, 1)
     self.tap(editor, value_buttons(editor, row, feature_row_top(editor))[-1][1], self.session._feature_ui)
     self.assertEqual(float(self.session.feature_snapshot().rows[0].value), 1.)
     before = Path(self.params.get_param_path("SLCOffsetSchedule")).read_bytes()

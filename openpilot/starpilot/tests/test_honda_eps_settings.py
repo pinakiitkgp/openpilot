@@ -48,6 +48,15 @@ class TestHondaEpsSettings(unittest.TestCase):
       self.assertFalse(Path(self.params.get_param_path(key)).exists(), key)
     self.assertEqual(migrate_honda_eps_param_names(self.params), [])   # idempotent
 
+  def test_lookahead_setting_moves_to_the_honda_name_once(self):
+    # 2026-12-12: NrdrClarityAngleLookaheadMs became HondaAngleLookaheadMs (every angle Honda, not only the Clarity)
+    self.write_raw("NrdrClarityAngleLookaheadMs", b"225")
+    renamed = migrate_honda_eps_param_names(self.params)
+    self.assertIn("NrdrClarityAngleLookaheadMs->HondaAngleLookaheadMs", renamed)
+    self.assertEqual(self.params.get("HondaAngleLookaheadMs"), 225)
+    self.assertFalse(Path(self.params.get_param_path("NrdrClarityAngleLookaheadMs")).exists())
+    self.assertEqual(migrate_honda_eps_param_names(self.params), [])   # once
+
   def test_clarity_angle_mode_setting_moves_to_the_generic_name_once(self):
     # 2026-11-28: HondaClarityAngleMode became HondaMepsAngleMode; a saved Off survives, an unset new key takes the old value
     self.write_raw("HondaClarityAngleMode", b"0")

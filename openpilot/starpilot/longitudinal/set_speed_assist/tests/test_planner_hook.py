@@ -196,8 +196,10 @@ class HookTests:
           self.assertFalse(run.planner.output_should_stop)
           if tick == 10:
             self.assertAlmostEqual(out['output'], min(.35, out['args']['a_mpc'], out['args']['a_cruise']))
-          self.assertGreaterEqual(out['output'] + EPS, previous)
-          self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
+          # A tightening MPC or cruise ceiling takes precedence over a monotonic launch.
+          ceiling = min(out['args']['a_mpc'], out['args']['a_cruise'])
+          self.assertGreaterEqual(out['output'] + EPS, min(previous, ceiling))
+          self.assertLessEqual(out['output'], ceiling + EPS)
           previous = out['output']
         stop = run.step(16, lead=(6., 0.), model_should_stop=True, **args)
         self.assertTrue(run.planner.output_should_stop)

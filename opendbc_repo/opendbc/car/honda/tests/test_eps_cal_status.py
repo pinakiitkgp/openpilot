@@ -1,9 +1,9 @@
-"""0x6A4 EPS_CAL_STATUS interlock (eps_cal_status.py), protocol v3 only: layout-4 frames (build 0x15 only). v1 frames
+"""0x6A4 EPS_CAL_STATUS interlock (meps/cal_status.py), protocol v3 only: layout-4 frames (build 0x15 only). v1 frames
 (MM 0x02 layout 2, angle builds 0x04-0x0A layout 3) fault "unsupported_build"; every other layout-4 build (v2 0x0B-0x0D, prototypes 0x0E-0x14, newer) "unknown_build".
 Angle-mode behaviour on layout 4 is in test_honda_meps_v3.py and test_honda_meps_angle_mode.py."""
 import pytest
 
-from opendbc.car.honda.eps_cal_status import STATUS_TIMEOUT_FRAMES
+from opendbc.car.honda.meps.cal_status import STATUS_TIMEOUT_FRAMES
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR

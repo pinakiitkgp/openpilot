@@ -9,7 +9,7 @@ from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsChange
 
 
 def angle_vehicle(car=CAR.HONDA_CLARITY, fw_version=b'39990+TRW+A020\x00\x00'):   # the Clarity's angle image
-  from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+  from opendbc.car.honda.meps.angle_mode import apply_angle_mode
   return apply_angle_mode(vehicle(car, fw_version), True)
 
 
@@ -115,7 +115,7 @@ class TestNightStarSettings(unittest.TestCase):
   def test_angle_mode_row_follows_the_angle_image(self):
     # a profile car (RDX, Fit) offers Angle Mode only on its angle image ('+'); with angle mode off that image runs its stock
     # torque mode (EPS_MODIFIED cleared), so the page offers the switch back on and none of the torque-EPS rows
-    from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+    from opendbc.car.honda.meps.angle_mode import apply_angle_mode
     rdx_on = apply_angle_mode(vehicle(CAR.ACURA_RDX_3G, b'39990+TJB+A220\x00\x00'), True)
     self.use(rdx_on, parked=True)
     self.assertIn('Angle Mode', self.labels())

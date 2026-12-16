@@ -7,7 +7,7 @@ from opendbc.car.honda import yaw_rate
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car import DT_CTRL
-from opendbc.car.honda.modified_eps import (ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, DEFAULT_SETTINGS, RELEASE_HOLD_S,
+from opendbc.car.honda.meps.modified_eps import (ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, DEFAULT_SETTINGS, RELEASE_HOLD_S,
                                             SteeringPressedHysteresis, lane_change_nudge_torque, modified_eps,
                                             steering_pressed_threshold)
 from opendbc.car.honda.values import CAR, HondaFlags

@@ -245,6 +245,7 @@ class Runtime(NamedTuple):
   active: bool = False            # the big model drives modeld's frames now
   sha256: str | None = None       # and which model it is, while it does
   checkpoint: str | None = None
+  name: str | None = None
 
 
 def runtime() -> Runtime:
@@ -264,7 +265,7 @@ def runtime() -> Runtime:
     def text(key: str, shown: bool = True) -> str | None:
       value = record.get(key)
       return value if shown and isinstance(value, str) else None
-    return Runtime(text('state'), active, text('sha256', active), text('checkpoint', active))
+    return Runtime(text('state'), active, text('sha256', active), text('checkpoint', active), text('name', active))
   except (TypeError, KeyError):
     return Runtime()
 
@@ -297,6 +298,7 @@ class Status(NamedTuple):
   fetch: dict | None = None     # the comma's own download of the pick (fetch.FetchRun's record), while it stands
   downloaded: bool = False      # the pick is on the comma whole and not built yet
   standin_ref: str | None = None  # the catalog ref the stand-in is listed under, to go back to it
+  running_model_name: str | None = None  # from the modeld session that produces frames
 
   @property
   def runnable(self) -> bool:
@@ -305,7 +307,9 @@ class Status(NamedTuple):
 
   @property
   def active_model(self) -> str | None:
-    """The big model that runs: the pick once it is built, else the stand-in."""
+    """The running model's name, or what is ready to run while the link is idle."""
+    if self.active:
+      return self.running_model_name
     return self.model if self.ready else self.standin
 
   @property
@@ -440,6 +444,11 @@ def read(parts, mode: str) -> Status:
   selected = parts.models.selected_model() if enabled else None
   ready = built is not None and selected is not None and built == selected['oid']
   standin = built if built is not None and not ready else None
+  running_name = None
+  if live_model.active and live_model.sha256:
+    running_name = live_model.name or parts.models.name_for(live_model.sha256)
+    if running_name == live_model.sha256[:16] and selected is not None and live_model.sha256 == selected['oid']:
+      running_name = selected['name']
   return Status(
     enabled=enabled,
     mode=mode,
@@ -459,6 +468,7 @@ def read(parts, mode: str) -> Status:
     fetch=fetch_record(parts, mode) if enabled else None,
     downloaded=selected is not None and not ready and parts.models.has_file(selected),
     standin_ref=parts.models.ref_for(standin) if standin is not None else None,
+    running_model_name=running_name,
   )
 
 

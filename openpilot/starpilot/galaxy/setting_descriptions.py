@@ -97,7 +97,7 @@ DESCRIPTIONS = {
                                      'Add Extra Boost can still help return to set speed.'),
   'TrafficPersonalityBoost': 'Scales clear-road End to End assistance in Traffic Mode. 200% is the default and 0% is off.',
   'AccelBoost': ('Both planners · Adds acceleration in Experimental mode when the plan ahead supports it. ' +
-                 'Uses your driving personality. Turning it on turns off Set Speed Assist.'),
+                 'Uses your driving personality. Turn off Set Speed Assist to use this switch.'),
   'ConvergeToSetSpeed': ('StarPilot planner only · Helps End to End return to set speed on clear roads. Your personality’s ' +
                          'Boost Strength sets the amount. Lead spacing, stops, speed limits, curves and driver input take ' +
                          'priority. Pauses while Set Speed Assist is on.'),

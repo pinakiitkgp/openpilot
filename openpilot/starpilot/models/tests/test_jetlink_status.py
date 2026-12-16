@@ -107,3 +107,35 @@ def test_feed_stale_and_failed_reads_drop_latency_and_port():
 def test_active_name_never_falls_back_to_the_selected_model():
   assert read(status(active=True, model='Fairy Tale 2', active_model='Light Speed 2')).model == 'Light Speed 2'
   assert read(status(active=True, model='Fairy Tale 2', active_model=None)).model == ''
+
+
+@pytest.mark.parametrize('running_name,running_sha256,expected', [
+  ('#39490 Fairy Tale 2', 'b' * 64, '#39490 Fairy Tale 2'),
+  ('a' * 16, 'a' * 64, 'Springbock'),
+  (None, None, ''),
+])
+def test_onroad_name_follows_the_runtime_model_even_with_another_engine_ready(running_name, running_sha256, expected):
+  from jetlink.openpilot import status as link_status
+
+  parts = NS(
+    enabled=lambda _: True,
+    spec=NS(built_sha=lambda: 'a' * 64),
+    models=NS(selected_model=lambda: {'name': 'Springbock', 'oid': 'a' * 64},
+              selected_model_name=lambda: 'Springbock', default_model_name=lambda: 'Springbock',
+              name_for=lambda sha: sha[:16], has_file=lambda _: True),
+    progress=NS(read=lambda: None),
+    op=NS(keys=NS(fetch=None)),
+  )
+  record = {'pid': 123, 'at': 10., 'last_output_at': 10., 'active': True, 'state': 'running',
+            'sha256': running_sha256, 'name': running_name}
+  with patch.object(link_status, 'owner_record', return_value=(None, {'present': True})), \
+       patch.object(link_status, 'unavailable', return_value=None), \
+       patch.object(link_status, 'link_transport', return_value='USB'), \
+       patch.object(link_status, 'usb_port', return_value='host'), \
+       patch.object(link_status.gadget, 'read_record', return_value=record), \
+       patch.object(link_status.gadget, 'owner_alive', return_value=True), \
+       patch.object(link_status.gadget, 'pid_alive', return_value=True), \
+       patch.object(link_status.time, 'monotonic', return_value=10.):
+    value = link_status.read(parts, 'usb')
+  assert value.model == 'Springbock' and value.ready and value.active
+  assert read(value).model == expected

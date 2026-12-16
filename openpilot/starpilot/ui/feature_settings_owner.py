@@ -156,7 +156,7 @@ CURVE_KEYS = frozenset((CURVE_MASTER_KEY, CURVE_NO_LEAD_KEY))
 CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY}
 STARPILOT_LONGITUDINAL_KEYS = frozenset((
   "ForceStops", "ForceStopDistanceOffset", LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, "CustomPersonalities",
-  "reset_profiles", *CURVE_KEYS, GENTLE_KEY, *BOOST_CONTROL_KEYS, *TRAFFIC_EDIT_KEYS, *DRIVE_MODE_KEYS,
+  "reset_profiles", *CURVE_PAGE_KEYS, *BOOST_CONTROL_KEYS, *TRAFFIC_EDIT_KEYS, *DRIVE_MODE_KEYS,
   *(key for keys in SCALARS.values() for key in keys),
 ))
 STOCK_LONGITUDINAL_KEYS = frozenset((ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_KEY))
@@ -809,7 +809,7 @@ class FeatureSettingsOwner:
       if (self._value(LOW_SPEED_CRUISE_ON_SET)[0] == "1" and cp is not None and
           not cp.pcmCruise and math.isfinite(cp.minEnableSpeed)):
         return "Paused while Low-Speed Cruise Start sets the engagement speed."
-    if key in (NUDGE_KEY, *BOOST_CONTROL_KEYS) and self._value(SET_SPEED_ASSIST_KEY)[0] == "1":
+    if key in (ACCEL_BOOST_KEY, NUDGE_KEY, *BOOST_CONTROL_KEYS) and self._value(SET_SPEED_ASSIST_KEY)[0] == "1":
       return "Paused while Set Speed Assist is on."
     if (key in BOOST_STRENGTH_KEYS.values() and
         self._value(ACCEL_BOOST_KEY)[0] == "0" and self._value(NUDGE_KEY)[0] == "0"):
@@ -1520,10 +1520,7 @@ class FeatureSettingsOwner:
                                 reason="Improves launches from a stop and responds sooner when a lead starts moving. " +
                                        "Selected acceleration profiles, stop detection and vehicle limits still apply."))
       if self._galaxy():
-        boost = self._bool_row(ACCEL_BOOST_KEY, "Accel Boost", self.authority("preferences"))
-        if self._longitudinal_locks and boost.value == "On" and self._value(SET_SPEED_ASSIST_KEY)[0] == "1":
-          boost = replace(boost, value="Off")
-        rows.append(boost)
+        rows.append(self._bool_row(ACCEL_BOOST_KEY, "Accel Boost", self.authority("preferences")))
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
                                 reason="Add Extra Boost runs with the StarPilot longitudinal planner and pauses while Set Speed Assist is on."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),

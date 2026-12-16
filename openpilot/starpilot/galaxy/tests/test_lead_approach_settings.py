@@ -244,7 +244,7 @@ def test_longitudinal_toggles_follow_planner_and_set_speed_assist(tmp_path):
 
 
 @pytest.mark.parametrize("starpilot", [False, True], ids=["stock", "starpilot"])
-def test_accel_boost_and_set_speed_assist_switch_both_ways(tmp_path, starpilot):
+def test_accel_boost_is_locked_while_set_speed_assist_is_on(tmp_path, starpilot):
   params = Params(str(tmp_path))
   params.put_bool("UseStarPilotLongitudinalPlanner", starpilot, block=True)
   cp = CarInterface.get_non_essential_params(CAR.HONDA_CRV_5G)
@@ -261,13 +261,19 @@ def test_accel_boost_and_set_speed_assist_switch_both_ways(tmp_path, starpilot):
   def check(*, boost, assist):
     for label, key, enabled in (("Accel Boost", "AccelBoost", boost), ("Set Speed Assist", "SetSpeedAssist", assist)):
       row = page_row(gateway, label)[2]
-      assert row["available"] and row["value"] == ("On" if enabled else "Off")
+      assert row["available"] is (key != "AccelBoost" or not assist)
+      assert row["value"] == ("On" if enabled else "Off")
       assert params.get_bool(key) is enabled
 
   # The missing Accel Boost setting defaults to On and still must be saved Off.
   change("Set Speed Assist", "On")
   check(boost=False, assist=True)
   assert Path(params.get_param_path("AccelBoost")).read_bytes() == b"0"
+  page, index, row = page_row(gateway, "Accel Boost")
+  assert "while Set Speed Assist is on" in row["reason"]
+  with pytest.raises(SettingsChanged):
+    gateway.preview(page["view"], index, 0, "session", b"generation", value="On")
+  change("Set Speed Assist", "Off")
   change("Accel Boost", "On")
   check(boost=True, assist=False)
   change("Accel Boost", "Off")
@@ -281,8 +287,7 @@ def test_accel_boost_and_set_speed_assist_switch_both_ways(tmp_path, starpilot):
   # Older installs could have saved Accel Boost On behind active Set Speed Assist.
   params.put_bool("AccelBoost", True, block=True)
   params.put_bool("SetSpeedAssist", True, block=True)
-  change("Accel Boost", "On")
-  check(boost=True, assist=False)
-  params.put_bool("SetSpeedAssist", True, block=True)
+  stale_boost = page_row(gateway, "Accel Boost")[2]
+  assert stale_boost["value"] == "Off" and not stale_boost["available"]
   change("Set Speed Assist", "Off")
   check(boost=False, assist=False)

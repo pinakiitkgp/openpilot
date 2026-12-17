@@ -62,13 +62,17 @@ PARAMS_UPDATE_PERIOD = 1.0  # s
 
 
 class Inhibit(IntEnum):
-  """Why the lift is not on (zoompilot's LongitudinalPlanZP.E2ESetSpeed.Inhibit, without the cereal struct)."""
+  """Keep in sync with LongitudinalPlan.SetSpeedAssist.Inhibit."""
   none = 0
   disabled = 1
   inactive = 2
   laneChange = 3
   invalid = 4
   stopping = 5
+  turn = 6
+  curve = 7
+  inputs = 8
+  pedal = 9
 
 
 # The cruise candidate's jerk limit table: zoompilot's smart_cruise_control/limits.py _OP_LONG_J_BP/_VALS,
@@ -103,6 +107,10 @@ GAIN_BP = [-0.3, -0.1]  # m/s^2
 FADE_LAT_BP = [1.65, 1.8]  # m/s^2
 # Judge when the model starts slowing down from the first 3 s of its speed plan (avoid dropping lift 100+ m early).
 MODEL_SLOWDOWN_HORIZON = 3.0  # s
+# Only sustained losses beyond the first three seconds affect the preview.
+# Ignore up to 1.5 m/s of far-plan wander. Full withdrawal at 3 m/s.
+PREVIEW_DROP_BP = [1.5, 3.0]  # m/s
+CANDIDATE_RISE_JERK = 0.40  # m/s^3, ordinary cruising
 # Convert lead closing speed to an equivalent deceleration using an 8 s scale.
 # This comfort fade starts at 8 s to contact and reaches full weight at 5 s (avoid early coasting at 12-15 s TTC).
 LEAD_DECEL_SCALE = 8.0  # s
@@ -122,7 +130,7 @@ REENGAGE_JERK = 0.6  # m/s^3
 FADE_JERK = 0.5  # m/s^3
 MIN_GAP = 0.05  # m/s^2, only to bound the step at a closed gap
 
-# Preserve the four-second gate for braking and rapid closing. A radar lead
+# Preserve the three-second gate for braking and rapid closing. A radar lead
 # well outside the CR-V MPC target can retain limited assistance.
 RADAR_LIFT_MAX = .30  # m/s²
 CLOSING_SPEED_MAX = 1.5  # m/s
@@ -138,6 +146,14 @@ RADAR_LEAD_FADE_IN_S = 0.5
 T_IDXS = np.asarray(ModelConstants.T_IDXS)
 CURVE_LOOKAHEAD_MASK = T_IDXS < CURVE_LOOKAHEAD_TIME
 MODEL_SLOWDOWN_MASK = T_IDXS < MODEL_SLOWDOWN_HORIZON
+PREVIEW_MASK = (T_IDXS >= MODEL_SLOWDOWN_HORIZON) & (T_IDXS <= 10.)
+
+
+def preview_fade(v_ego: float, vel: np.ndarray) -> float:
+  """Require a slowdown across adjacent samples so a single low tail point cannot cut the lift."""
+  future = vel[PREVIEW_MASK]
+  sustained = float(np.min(np.maximum(future[:-1], future[1:])))
+  return float(np.interp(v_ego - sustained, PREVIEW_DROP_BP, [1., 0.]))
 
 
 def launch_plan_bias(position, v_ego: float, bias_cap: float) -> float:
@@ -183,7 +199,7 @@ def fresh_inputs(sm) -> bool:
 
 
 def launch_ready(sm, follow_seconds: float | None, *, lead_released: bool = False) -> bool:
-  """Check the live inputs before allowing any low-speed supplement, including accumulated lift."""
+  """Check live inputs at all speeds and verify departure evidence near standstill."""
   car, radar = sm['carState'], sm['radarState']
   if (not fresh_inputs(sm) or not car.canValid or car.canTimeout or car.cruiseState.standstill or
       not sm['carControl'].longActive or not sm['selfdriveState'].enabled or sm['modelV2'].action.shouldStop or
@@ -283,12 +299,19 @@ class SetSpeedAssistController:
     self.enabled = False
     self.reengage_jerk = REENGAGE_JERK
     self.fade_jerk = FADE_JERK
-    self._reset(Inhibit.disabled)
+    self.reset(Inhibit.disabled)
 
-  def _reset(self, reason) -> None:
+  def reset(self, reason: Inhibit) -> None:
+    self._polled = False
     self.gain = 0.
     self.fade = 0.
     self.plan_fade = 0.
+    self.preview_fade = 0.
+    self.near_fade = 0.
+    self.prompt_lift = 0.
+    self.rise_jerk = 0.
+    self.rise_limited = False
+    self.last_candidate: float | None = None
     self.floor = 0.
     self.authority = 0.
     self.lift = 0.
@@ -301,6 +324,71 @@ class SetSpeedAssistController:
     self.last_model_ns = 0
     self.inhibit = reason
     self._fresh = True  # the fade starts from the road as it is, with nothing to smooth yet
+
+  def finish(self, candidate: float, *, model: float, previous_target: float | None, target_speed: float,
+             mpc: float, cruise: float, previous_cruise: float, approach: float,
+             follow_seconds: float | None, lead_released: bool) -> float:
+    """Bound only added acceleration, after all lift paths. A falling limit binds immediately."""
+    self.model, self.target_speed = model, target_speed
+    self.mpc, self.cruise, self.previous_cruise, self.approach = mpc, cruise, previous_cruise, approach
+    self.rise_limited = False
+    self.follow_seconds = follow_seconds
+    self.lead_released = lead_released
+    self.requested = candidate
+    previous = self.last_candidate
+    if previous_target is not None and math.isfinite(previous_target):
+      previous = previous_target if previous is None else min(previous, previous_target)
+    self.rise_base = model if previous is None else previous
+    self.previous_target = self.rise_base if previous_target is None else previous_target
+    if self.rise_jerk > 0.:
+      # Preserve the qualified first-frame departure, never a residual lift after a restriction.
+      limit = max(model, self.rise_base + self.rise_jerk * self.dt)
+      if self.last_candidate is None:
+        limit = max(limit, model + self.prompt_lift)
+      self.rise_limited = bool(candidate > limit)
+      candidate = min(candidate, limit)
+      self.last_candidate = min(candidate, mpc, cruise)
+      # Do not bank unused assistance behind a binding ceiling.
+      applied = max(0., candidate - model)
+      self.lift = min(self.lift, applied)
+      self.opening_lift = min(self.opening_lift, applied)
+      self.closing_lift = min(self.closing_lift, applied)
+      self.rolling_pace = min(self.rolling_pace, max(0., candidate - approach))
+    self.candidate = candidate
+    return candidate
+
+  def fill(self, msg) -> None:
+    """Publish the current hook result. The host separately publishes the final aTarget."""
+    msg.enabled = self.enabled
+    msg.inhibit = self.inhibit.name
+    msg.model = float(self.model)
+    msg.candidate = float(self.candidate)
+    msg.lift = float(self.candidate - self.model)
+    msg.targetSpeed = float(self.target_speed)
+    msg.mpc = float(self.mpc)
+    msg.cruise = float(self.cruise)
+    msg.previousCruise = float(self.previous_cruise)
+    msg.previousTarget = float(self.previous_target)
+    msg.riseBase = float(self.rise_base)
+    msg.requested = float(self.requested)
+    msg.followSeconds = float(self.follow_seconds or 0.)
+    msg.leadReleased = bool(self.lead_released)
+    msg.nearFade = float(self.near_fade)
+    msg.approach = float(self.approach)
+    msg.floor = float(self.floor)
+    msg.gain = float(self.gain)
+    msg.authority = float(self.authority)
+    msg.curveFade = float(self.fade)
+    msg.planFade = float(self.plan_fade)
+    msg.previewFade = float(self.preview_fade)
+    msg.leadScale = float(self.lead_scale)
+    msg.closingLift = float(self.closing_lift)
+    msg.openingLift = float(self.opening_lift)
+    msg.rollingIncrease = float(self.rolling_pace)
+    msg.promptLift = float(self.prompt_lift)
+    msg.recoverySeconds = float(self.clear_seconds)
+    msg.riseLimited = self.rise_limited
+    msg.riseJerk = float(self.rise_jerk)
 
   def rolling_increase(self, sm, room: float) -> float:
     """Build on successive fresh model frames. A falling ceiling binds immediately."""
@@ -346,7 +434,7 @@ class SetSpeedAssistController:
       self.enabled = self._read_enabled()
       if not self.engaged and self.inhibit != Inhibit.disabled:
         # The planner skips update() once Accel Boost takes over.
-        self._reset(Inhibit.disabled)
+        self.reset(Inhibit.disabled)
 
   def _read_enabled(self) -> bool:
     """The setting, off when unset, unreadable or unknown to a params library built before the key existed."""
@@ -387,17 +475,17 @@ class SetSpeedAssistController:
 
     # switched off with a lift on: it eases out below, then the controller idles
     if not self.enabled and self.lift == 0.:
-      self._reset(Inhibit.disabled)
+      self.reset(Inhibit.disabled)
       return a_model
     if not is_e2e or reset_state:
-      self._reset(Inhibit.inactive)
+      self.reset(Inhibit.inactive)
       return a_model
 
     md = sm['modelV2']
     car_state = sm['carState']
     v_ego = car_state.vEgo
     if should_stop:
-      self._reset(Inhibit.stopping)
+      self.reset(Inhibit.stopping)
       return a_model
 
     vel = np.asarray(md.velocity.x, dtype=float)
@@ -406,7 +494,7 @@ class SetSpeedAssistController:
         not (np.isfinite(vel).all() and np.isfinite(yaw_rate).all()) or
         ((car_state.standstill or v_ego < STANDSTILL_V) and abs(vel[0] - v_ego) > MAX_LAUNCH_SPEED_ERROR) or
         not all(math.isfinite(x) for x in (v_ego, a_model, a_chill, steer_lat_accel))):
-      self._reset(Inhibit.invalid)
+      self.reset(Inhibit.invalid)
       return a_model
 
     # the road's geometry at the current speed, not the plan's speeds, which flicker. The path
@@ -417,7 +505,9 @@ class SetSpeedAssistController:
     self.floor = a_chill
     # the model's decision, now and over its plan: a gentle coast toward a stop still lets go
     radar_state = sm['radarState']
-    self.plan_fade = float(np.interp(-planned_decel(v_ego, vel, radar_state.leadOne), GAIN_BP, [0., 1.]))
+    self.preview_fade = preview_fade(v_ego, vel)
+    self.near_fade = float(np.interp(-planned_decel(v_ego, vel, radar_state.leadOne), GAIN_BP, [0., 1.]))
+    self.plan_fade = min(self.near_fade, self.preview_fade)
     speed_gain = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
     launch_gain = float(np.interp(a_model, [0., FULL_LAUNCH_ACCEL], [0., 1.]))
     gap = max(0., self.floor - a_model)
@@ -448,8 +538,12 @@ class SetSpeedAssistController:
               not (lead1.present or lead2.present) and not position_predicts_launch(md.position, v_ego)):
             bias = 0.
       launch_gain = max(launch_gain, min(max(bias, prompt_lift), gap) / gap)
-    self.gain = (min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) *
-                 max(speed_gain, launch_gain))
+    # When both the immediate request and the near plan call for braking, combine
+    # their reductions. Each alone keeps its original response. The distant preview
+    # can only lower the result, without counting the same speed loss twice.
+    model_gain = float(np.interp(a_model, GAIN_BP, [0., 1.]))
+    braking_gain = max(0., model_gain - (1. - self.near_fade))
+    self.gain = min(braking_gain, self.preview_fade) * max(speed_gain, launch_gain)
     fade = float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.]))
     fade_step = self.fade_jerk * self.dt / max(gap, MIN_GAP)
     self.fade = fade if self._fresh else float(np.clip(fade, self.fade - fade_step, self.fade + fade_step))
@@ -506,6 +600,11 @@ class SetSpeedAssistController:
         launch_gain > 0. and (self.lead_scale >= .5 or fast_lead_recovery)):
       launch_jerk = float(np.interp(v_ego, LAUNCH_JERK_SPEED_BP, [LAUNCH_REENGAGE_JERK, self.reengage_jerk]))
       jerk = max(jerk, launch_jerk)
+    # The hook limits the combined candidate too, including recovery of a rising floor.
+    # Restore the ordinary authority rate only after the existing clear-road checks qualify.
+    cruise_jerk = self.reengage_jerk if self.clear_seconds >= recovery.LARGE_STEADY_SETTLE_SECONDS else CANDIDATE_RISE_JERK
+    self.rise_jerk = float(np.interp(v_ego, LAUNCH_JERK_SPEED_BP, [jerk, cruise_jerk]))
+    self.prompt_lift = 0.
     self.authority = min(authority, self.authority + jerk * self.dt / max(gap, MIN_GAP))
     target = self.authority * gap
     # Normally the lift eases off at LIFT_FALL. When the model starts to brake the gain drops, and
@@ -514,6 +613,7 @@ class SetSpeedAssistController:
     self.lift = rate_limit(target, self.lift, -fall, op_long_cruise_jerk(v_ego) * self.dt)
     if prompt_lift > 0. and self.inhibit == Inhibit.none:
       prompt = prompt_lift * self.plan_fade * self.fade * self.lead_scale
+      self.prompt_lift = prompt
       self.lift = max(self.lift, prompt)
       # Start the next frame's ramp here so a rising model request cannot cause a dip.
       self.authority = max(self.authority, prompt / gap)

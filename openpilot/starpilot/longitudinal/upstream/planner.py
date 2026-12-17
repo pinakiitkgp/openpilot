@@ -248,6 +248,7 @@ class LongitudinalPlanner:
       follow_seconds=(float(self.mpc.params[0, 4]) if self.crv_follow_distance.enabled and self.allow_throttle and not self.fcw and
                       self.mpc.solution_status == 0 else None),
       accel_boost_enabled=self.accel_boost.poll_enabled(),
+      previous_target=float(a_prev),
       lead_gate=self.boost_lead_gate, curve_offset=curve_offset,
       lead_released=self.bosch_a_stop_gap.lead_released(sm['radarState'].leadOne, sm['radarState'].leadTwo))
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)
@@ -318,5 +319,7 @@ class LongitudinalPlanner:
     longitudinalPlan.allowBrake = True
     longitudinalPlan.allowThrottle = bool(self.allow_throttle)
     longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost_added)
+    if self.set_speed_assist_active:
+      self.set_speed_assist.fill(longitudinalPlan.init('setSpeedAssist'))
 
     pm.send('longitudinalPlan', plan_send)

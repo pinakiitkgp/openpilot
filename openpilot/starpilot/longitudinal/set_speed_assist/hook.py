@@ -11,8 +11,8 @@ import math
 
 from openpilot.selfdrive.controls.lib.accel_boost import get_accel_boost
 from openpilot.starpilot.longitudinal.set_speed_assist.approach import approach_accel
-from openpilot.starpilot.longitudinal.set_speed_assist.controller import (FULL_LAUNCH_ACCEL, FULL_SPEED, SetSpeedAssistController,
-                                                                           launch_ready, rolling_allowance)
+from openpilot.starpilot.longitudinal.set_speed_assist.controller import (FULL_LAUNCH_ACCEL, FULL_SPEED, Inhibit,
+                                                                        SetSpeedAssistController, launch_ready, rolling_allowance)
 
 
 def raw_personality(personality) -> int:
@@ -23,6 +23,7 @@ def raw_personality(personality) -> int:
 def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model: float, a_mpc: float,
                   a_cruise_prev: float, a_cruise: float, v_target: float, is_e2e: bool,
                   reset_state: bool, should_stop: bool, lead_gate: bool = False, curve_offset: float = 0.0,
+                  previous_target: float | None = None, curve_active: bool = False,
                   follow_seconds: float | None = None, lead_released: bool = False, accel_boost_enabled: bool = True) -> tuple[float, bool]:
   """The e2e candidate acceleration, and whether Set Speed Assist owns it this frame.
 
@@ -35,6 +36,8 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   reset_state: the planner is not engaged or the driver is controlling the speed.
   should_stop: any active planner candidate still requests a stop.
   lead_gate: the planner's Bosch-A lead-gate flag (bosch_a_toggles.vehicle_supported); gates the lift.
+  previous_target: final acceleration target published on the last planner frame.
+  curve_active: StarPilot will apply its curve offset downstream.
   follow_seconds: active CR-V MPC headway, including the distance-button override.
   curve_offset: the Curve Speed offset already inside a_model (0.0 where the planner has none); AccelBoost's input.
 
@@ -53,24 +56,38 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   approach_limit = approach_accel(v_ego, v_target, personality)
   planner_limit = min(float(a_mpc), float(a_cruise_prev), float(a_cruise))
   a_chill = min(planner_limit, approach_limit)
-  stopping = should_stop or sm['controlsState'].forceDecel or car.brakePressed or car.gasPressed
-  if not all(math.isfinite(value) for value in (a_mpc, a_cruise_prev, a_cruise, v_target, approach_limit, curve_offset)):
-    reset_state = True
-  if is_e2e and not (reset_state or stopping) and (car.standstill or v_ego < FULL_SPEED):
-    reset_state = not launch_ready(sm, follow_seconds, lead_released=lead_released)
-  bias, _ = get_accel_boost(sm['selfdriveState'].personality)
-  # Stock Curve Speed has already reduced a_model. Clear residual lift so it cannot undo that reduction.
-  candidate = assist.update(sm, a_model, a_chill, is_e2e, reset_state or curve_offset < 0., steer_lat_accel, bool(lead_gate),
-                            should_stop=stopping, launch_bias_cap=bias if curve_offset == 0. else 0.,
-                            follow_seconds=follow_seconds, speed_gap=v_target - v_ego if curve_offset == 0. else 0.,
-                            a_cruise=a_cruise, lead_released=lead_released)
-  if is_e2e and not (reset_state or stopping):
+  reason = Inhibit.none
+  if not is_e2e or reset_state:
+    reason = Inhibit.inactive
+  elif previous_target is not None and not math.isfinite(previous_target):
+    reason = Inhibit.invalid
+  elif not all(math.isfinite(value) for value in (a_mpc, a_cruise_prev, a_cruise, v_target, approach_limit, curve_offset)):
+    reason = Inhibit.invalid
+  elif car.brakePressed or car.gasPressed:
+    reason = Inhibit.pedal
+  elif should_stop or sm['controlsState'].forceDecel or sm['modelV2'].action.shouldStop:
+    reason = Inhibit.stopping
+  elif curve_active or curve_offset < 0.:
+    reason = Inhibit.curve
+  elif lead_gate and v_ego < FULL_SPEED and (car.leftBlinker or car.rightBlinker):
+    reason = Inhibit.turn
+  elif not launch_ready(sm, follow_seconds, lead_released=lead_released):
+    reason = Inhibit.inputs
+
+  if reason != Inhibit.none:
+    assist.reset(reason)
+    candidate = a_model
+  else:
+    bias, _ = get_accel_boost(sm['selfdriveState'].personality)
+    candidate = assist.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, bool(lead_gate),
+                              launch_bias_cap=bias, follow_seconds=follow_seconds, speed_gap=v_target - v_ego,
+                              a_cruise=a_cruise, lead_released=lead_released)
     # Bound residual lift even while switching off. Preserve a stronger model request.
     candidate = min(candidate, max(a_model, a_chill))
   # Only raise a binding approach ceiling after the ordinary lift is fully
   # established. Never carry this increase in the controller's fading lift.
   room = 0.
-  if (is_e2e and not (reset_state or stopping) and assist.enabled and assist.authority == 1. and
+  if (assist.inhibit == Inhibit.none and assist.enabled and assist.authority == 1. and
       lead_gate and follow_seconds is not None and curve_offset == 0. and v_ego < FULL_SPEED and
       FULL_LAUNCH_ACCEL < a_model < approach_limit < planner_limit and candidate >= approach_limit - 1e-6):
     allowance = rolling_allowance(sm, follow_seconds, steer_lat_accel)
@@ -78,4 +95,7 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
       ceiling = approach_accel(v_ego, v_target, personality, pace_increase=allowance)
       # Taper as the model returns to coasting or reaches the ordinary pace.
       room = min(ceiling - approach_limit, planner_limit - approach_limit, 2.5 * (a_model - FULL_LAUNCH_ACCEL), approach_limit - a_model)
-  return candidate + assist.rolling_increase(sm, room), True
+  candidate += assist.rolling_increase(sm, room)
+  return assist.finish(candidate, model=a_model, previous_target=previous_target, target_speed=v_target,
+                       mpc=a_mpc, cruise=a_cruise, previous_cruise=a_cruise_prev, approach=approach_limit,
+                       follow_seconds=follow_seconds, lead_released=lead_released), True

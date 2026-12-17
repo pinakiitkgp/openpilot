@@ -22,6 +22,7 @@ from openpilot.selfdrive.controls.lib import longitudinal_planner as starpilot_p
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.starpilot.longitudinal.encouragement import NudgePreferences
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
+from openpilot.starpilot.longitudinal.set_speed_assist.export import rows
 from openpilot.starpilot.longitudinal.set_speed_assist.tests.helpers import T_IDXS, FakeParams
 from openpilot.starpilot.longitudinal.tests.test_encouragement import frame
 from openpilot.starpilot.longitudinal.upstream import planner as upstream_planner
@@ -146,6 +147,7 @@ class PlannerRun:
     pm = Mock()
     self.planner.publish(sm, pm)
     plan = next(call.args[1] for call in pm.send.call_args_list if call.args[0] == 'longitudinalPlan')
+    self.message = plan
     published = plan.longitudinalPlan.accelBoost
     kwargs, (candidate, owned) = self.calls[-1]
     return {'candidate': candidate, 'owned': owned, 'args': kwargs, 'output': self.planner.output_a_target,
@@ -167,6 +169,37 @@ class HookTests:
 
   def new(self, cp, enabled, *, init_v=V_EGO):
     return PlannerRun(PLANNERS[self.kind], cp, enabled, kind=self.kind, init_v=init_v)
+
+  @over_cars('crv')
+  def test_ssa_telemetry_round_trip(self, cp):
+    with self.new(cp, True) as run:
+      for tick in range(40):
+        out = run.step(tick)
+      with log.Event.from_bytes(run.message.to_bytes()) as event:
+        plan = event.longitudinalPlan
+        self.assertTrue(plan._has('setSpeedAssist'))
+        data = plan.setSpeedAssist
+        self.assertTrue(data.enabled)
+        self.assertEqual(str(data.inhibit), 'none')
+        self.assertEqual(plan.accelBoost, 0.)
+        exported, = rows([event])
+        self.assertEqual(exported['modelMonoTime'], plan.modelMonoTime)
+        self.assertEqual(exported['candidate'], data.candidate)
+        self.assertEqual(exported['inhibit'], 'none')
+        self.assertAlmostEqual(plan.aTarget, out['output'], places=5)
+        self.assertAlmostEqual(data.candidate, out['candidate'], places=5)
+        self.assertAlmostEqual(data.previousTarget, out['args']['previous_target'], places=5)
+        self.assertAlmostEqual(data.lift, data.candidate - data.model, places=5)
+        self.assertGreater(data.lift, 0.)
+        self.assertEqual((data.nearFade, data.previewFade, data.planFade), (1., 1., 1.))
+      run.step(40, model_should_stop=True)
+      data = run.message.longitudinalPlan.setSpeedAssist
+      self.assertEqual(str(data.inhibit), 'stopping')
+      self.assertEqual((data.lift, data.openingLift, data.rollingIncrease, data.recoverySeconds), (0., 0., 0., 0.))
+    with self.new(cp, False) as run:
+      run.step(0)
+      self.assertFalse(run.message.longitudinalPlan._has('setSpeedAssist'))
+      self.assertEqual(list(rows([run.message])), [])
 
   @over_cars('crv')
   def test_saved_extra_boost_does_not_disable_set_speed_assist(self, cp):
@@ -251,7 +284,7 @@ class HookTests:
     self.assertAlmostEqual(outputs[2], 0.)
 
   @over_cars('crv')
-  def test_pulling_away_lead_restores_lift_before_the_lead_gate_recovers(self, cp):
+  def test_pulling_away_lead_restores_lift_when_mpc_and_previous_target_permit(self, cp):
     with self.new(cp, True) as run, patch.object(run.planner.crv_follow_distance, 'follow_seconds', return_value=1.25), patch(
         'openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns') as clock:
       for tick in range(40):
@@ -264,6 +297,12 @@ class HookTests:
         out = run.step(tick, lead=(58., 1.3), a_desired=.15)
       assist = run.planner.set_speed_assist
       self.assertEqual(assist.lead_scale, 1.)
+      # The first open MPC frame still has a low previous target. Let the model through,
+      # then restore the opening allowance on the very next frame.
+      self.assertTrue(assist.rise_limited)
+      self.assertEqual(out['candidate'], out['args']['a_model'])
+      out = run.step(52, lead=(58., 1.3), a_desired=.15)
+      self.assertAlmostEqual(out['candidate'], .17)
       self.assertGreater(assist.opening_lift, 0.)
       self.assertGreater(out['output'], out['args']['a_model'])
       self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
@@ -378,9 +417,11 @@ class HookTests:
           self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
           self.assertLessEqual(out['candidate'], run.planner.set_speed_assist.floor + EPS)
         if tick == 64:
-          self.assertAlmostEqual(out['output'], .45)
+          self.assertAlmostEqual(out['output'], .18)
+          self.assertAlmostEqual(run.planner.set_speed_assist.rise_jerk, .4)
         if tick == 72:
-          self.assertAlmostEqual(out['output'], .81)
+          self.assertAlmostEqual(out['output'], .42)
+          self.assertAlmostEqual(run.planner.set_speed_assist.rise_jerk, .6)
       self.assertAlmostEqual(out['candidate'], run.planner.set_speed_assist.floor)
 
   @over_cars(*BOTH_CARS)
@@ -490,7 +531,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
         self.assertEqual(braking['candidate'], braking['args']['a_model'])
 
   @over_cars('crv')
-  def test_distant_stop_forecast_keeps_lift_until_the_plan_starts_slowing(self, cp):
+  def test_sustained_distant_stop_withdraws_lift_and_clear_road_restores_it(self, cp):
     v_ego = 30. * CV.MPH_TO_MS
     distant_stop = np.interp(T_IDXS, [0., 6., 10.], [v_ego, v_ego, 0.]).tolist()
     nearer_stop = np.interp(T_IDXS, [0., 2., 6.], [v_ego, v_ego, 0.]).tolist()
@@ -498,8 +539,8 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
     with self.new(cp, True, init_v=v_ego) as run:
       for tick in range(80):
         distant = run.step(tick, **args, plan_v=distant_stop)
-      self.assertGreater(distant['output'], 0.)
-      self.assertEqual(run.planner.set_speed_assist.plan_fade, 1.)
+      self.assertEqual(distant["candidate"], distant["args"]["a_model"])
+      self.assertEqual(run.planner.set_speed_assist.preview_fade, 0.)
       nearer = run.step(80, **args, plan_v=nearer_stop)
       self.assertEqual(nearer['candidate'], nearer['args']['a_model'])
       self.assertEqual(run.planner.set_speed_assist.plan_fade, 0.)
@@ -507,7 +548,7 @@ class TestUpstreamPlannerHook(HookTests, unittest.TestCase):
       self.assertEqual(braking['candidate'], braking['args']['a_model'])
       self.assertLess(braking['output'], 0.)
       for tick in range(82, 162):
-        run.step(tick, **args, plan_v=distant_stop)
+        run.step(tick, **args)
       self.assertGreater(run.planner.set_speed_assist.lift, 0.)
       stopping = run.step(162, **args, plan_v=distant_stop, model_should_stop=True)
       self.assertEqual(stopping['candidate'], stopping['args']['a_model'])
@@ -592,6 +633,55 @@ class TestLaunchInputs(unittest.TestCase):
 
   def launch(self, sm, **limits):
     return self.hook(sm, **{'a_model': 0., 'a_mpc': .6, 'a_cruise': .6, 'follow_seconds': 1.45, **limits})[0]
+
+  def test_rise_after_a_one_frame_restriction(self):
+    for tick in range(60):
+      sm, self.clock.return_value = make_frame(tick, v_ego=15.)
+      out = self.launch(sm)
+    self.assertGreater(out, .4)
+    self.assertAlmostEqual(self.launch(sm, a_mpc=.05), .05)
+    self.assertAlmostEqual(self.launch(sm), .07)
+    self.assertTrue(self.assist.rise_limited)
+    self.assertAlmostEqual(self.launch(sm, previous_target=.01), .03)
+    self.assertLessEqual(self.assist.lift, .03 + EPS)
+    self.assertEqual(self.launch(sm, a_model=.8), .8)
+    self.assertEqual(self.launch(sm, a_model=-.4), -.4)
+
+  def test_preview_requires_two_adjacent_points_and_leaves_near_fade_intact(self):
+    for drop, samples, expected in ((4., 1, 1.), (1., 2, 1.), (2.25, 2, .5), (3., 2, 0.)):
+      with self.subTest(drop=drop, samples=samples):
+        vel = np.full_like(T_IDXS, 15.)
+        vel[-samples:] -= drop
+        sm, self.clock.return_value = make_frame(0, v_ego=15., plan_v=vel.tolist())
+        self.launch(sm)
+        self.assertEqual(self.assist.near_fade, 1.)
+        self.assertEqual(self.assist.preview_fade, expected)
+        self.assertEqual(self.assist.plan_fade, expected)
+    vel = np.full_like(T_IDXS, 15.)
+    vel[8] -= 2.
+    sm, self.clock.return_value = make_frame(1, v_ego=15., plan_v=vel.tolist())
+    self.assertEqual(self.launch(sm), 0.)
+    self.assertEqual((self.assist.near_fade, self.assist.preview_fade), (0., 1.))
+
+  def test_turn_stale_radar_and_downstream_curve_clear_lift(self):
+    for reason in ('turn', 'inputs', 'curve'):
+      with self.subTest(reason=reason):
+        speed = 4. if reason == 'turn' else 15.
+        for i in range(40):
+          sm, self.clock.return_value = make_frame(i, v_ego=speed, a_desired=.2)
+          value = self.launch(sm, a_model=.2)
+        self.assertGreater(value, .2)
+        if reason == 'turn':
+          sm['carState'].leftBlinker = True
+        if reason == 'inputs':
+          sm.logMonoTime['radarState'] -= 300_000_000
+        self.assertEqual(self.launch(sm, a_model=.2, curve_active=reason == 'curve'), .2)
+        self.assertEqual(self.assist.inhibit.name, reason)
+        self.assertEqual(self.assist.lift, 0.)
+        sm, self.clock.return_value = make_frame(41, v_ego=speed, a_desired=.2)
+        recovered = self.launch(sm, a_model=.2, previous_target=.2)
+        self.assertGreater(recovered, .2)
+        self.assertLessEqual(recovered, .2 + self.assist.rise_jerk * .05 + EPS)
 
   def test_blocked_launch_clears_both_short_and_long_plan_assistance(self):
     for event in ('hold', 'gas', 'brake', 'force_decel', 'inactive', 'can', 'errors', 'invalid', 'old_model', 'old_radar',

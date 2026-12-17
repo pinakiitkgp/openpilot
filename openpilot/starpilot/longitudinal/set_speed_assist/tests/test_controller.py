@@ -141,6 +141,13 @@ class TestController(unittest.TestCase):
     run(ctl, SETTLE_FRAMES, build_sm(V_EGO), a_model=c.GAIN_BP[0])
     self.assertEqual(ctl.lift, 0.)
 
+  def test_matching_model_and_near_plan_braking_release_the_lift(self):
+    ctl = self.settled()
+    sm = build_sm(V_EGO, plan_v=V_EGO - .2 * T_IDXS)
+    self.assertAlmostEqual(run(ctl, 1, sm, a_model=-.2), -.2, places=6)
+    self.assertAlmostEqual(ctl.near_fade, .5, places=6)
+    self.assertAlmostEqual(ctl.gain, 0., places=6)
+
   def test_never_lowers_the_model(self):
     # over the set speed, braking or a bend ahead: the e2e candidate is the model's or above
     for sm, a_model, a_cruise in [(build_sm(V_EGO), 0.2, -0.5), (build_sm(V_EGO), -1.5, A_CRUISE),

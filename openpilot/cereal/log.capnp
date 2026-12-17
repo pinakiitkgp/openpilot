@@ -1246,7 +1246,54 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   allowThrottle @38: Bool;
   allowBrake @39: Bool;
   accelBoost @40 :Float32;
+  setSpeedAssist @41 :SetSpeedAssist; # present only while SSA owns the model candidate
 
+  struct SetSpeedAssist {
+    # This is the model candidate before the planner minimum and downstream
+    # shaping. Compare with the parent aTarget for the final plan.
+    enabled @0 :Bool;
+    inhibit @1 :Inhibit;
+    model @2 :Float32; # acceleration fields in m/s^2
+    candidate @3 :Float32;
+    lift @4 :Float32; # candidate minus model, after restrictions
+    targetSpeed @5 :Float32; # m/s
+    mpc @6 :Float32;
+    cruise @7 :Float32;
+    previousCruise @8 :Float32;
+    approach @9 :Float32;
+    floor @10 :Float32;
+    gain @11 :Float32;
+    authority @12 :Float32;
+    curveFade @13 :Float32;
+    planFade @14 :Float32;
+    previewFade @15 :Float32;
+    leadScale @16 :Float32;
+    closingLift @17 :Float32;
+    openingLift @18 :Float32;
+    rollingIncrease @19 :Float32;
+    promptLift @20 :Float32;
+    recoverySeconds @21 :Float32;
+    riseLimited @22 :Bool;
+    previousTarget @23 :Float32;
+    riseJerk @24 :Float32; # m/s^3
+    riseBase @25 :Float32; # lower of previous constrained candidate and published target
+    requested @26 :Float32; # before candidate rise limiting
+    followSeconds @27 :Float32; # zero when CR-V headway assistance is unavailable
+    leadReleased @28 :Bool;
+    nearFade @29 :Float32; # three-second plan including closing lead
+    enum Inhibit {
+      none @0;
+      disabled @1;
+      inactive @2;
+      laneChange @3;
+      invalid @4;
+      stopping @5;
+      turn @6;
+      curve @7;
+      inputs @8;
+      pedal @9;
+    }
+  }
 
   solverExecutionTime @35 :Float32;
 

@@ -264,3 +264,31 @@ def test_sleeping_wheel_context_clears_when_dispatch_raises(sleeping_wheel, monk
     test.poll()
   assert not test.session._screen_off_wheel
   assert not test.session._favorite_authority()
+
+
+@pytest.mark.parametrize('profile', ['c3', 'c4'])
+def test_crv_tap_and_wheel_share_gap_and_leave_personality_alone(sleeping_wheel, tmp_path, monkeypatch, profile):
+  from openpilot.starpilot.ui.onroad_state import OnroadRequest
+  from openpilot.starpilot.ui.settings_state import Destination
+  from openpilot.starpilot.ui.shell import ShellRequest
+
+  test = sleeping_wheel
+  test.ui.CP = HondaInterface.get_params(HONDA.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+  test.panel(profile)
+  test.session.selected = Destination.STAR
+  test.session._mode = ShellMode.ONROAD
+  test.device.awake = True
+  monkeypatch.setattr(crv_follow_distance, 'DEFAULT_PATH', str(tmp_path / 'gap.json'))
+  selection = crv_follow_distance.CrvFollowDistance(test.ui.CP)
+  tap = ShellRequest('onroad', OnroadRequest('cycle_personality'))
+  test.session._emit(tap)
+  assert selection.follow_seconds() == 1.25
+  test.emit(action=CYCLE_FOLLOW_DISTANCE)
+  test.session._poll_wheel(test.clock[0])
+  assert selection.follow_seconds() == 1.75
+  test.session._emit(tap)
+  assert selection.follow_seconds() == 1.45
+  test.ui.params.put_bool('SafeMode', True, block=True)
+  test.session._emit(tap)
+  assert selection.follow_seconds() == 1.45
+  assert test.ui.params.get('LongitudinalPersonality') == 1

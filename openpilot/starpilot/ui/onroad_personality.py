@@ -65,11 +65,11 @@ class PersonalityWidget:
     self.draw(rect, personality=state.personality, has_lead=state.lead_detected,
               longitudinal_active=state.cruise_active, traffic_mode=state.traffic_selected or state.traffic_mode,
               gas_override=state.gas_pressed_override and driver_feedback, visible=routine,
-              follow_dial=state.follow_dial)
+              follow_dial=state.follow_dial, follow_bars=state.follow_bars)
 
   def draw(self, rect: rl.Rectangle, *, personality: int, has_lead: bool, longitudinal_active: bool,
            traffic_mode: bool = False, gas_override: bool = False, visible: bool = True, fit: bool = True,
-           follow_dial: int = 0) -> None:
+           follow_dial: int = 0, follow_bars: int = 0) -> None:
     self._prepare()
     assert self._lead_car is not None
     alpha = self._alpha_filter.update(visible)
@@ -82,8 +82,14 @@ class PersonalityWidget:
     self._draw_centered(self._lead_car[1], rect, 100, green_f.update(float(engaged_lead)) * alpha, fit=fit)
 
     now = rl.get_time()
-    # The stalk dial, when the car reports it, is the follow distance: show it in place of the personality.
-    shown = 10 + follow_dial if 1 <= follow_dial <= 7 else personality
+    # Highlight the selected gap even when driving personality stays the same.
+    if follow_bars:
+      # Traffic mode keeps its red color. CR-V bars always show the driver's saved choice.
+      shown = follow_bars - 1
+      count = follow_bars
+    else:
+      shown = 10 + follow_dial if 1 <= follow_dial <= 7 else personality
+      count = 1 if traffic_mode else (DIAL_BARS[follow_dial] if 1 <= follow_dial <= 7 else personality + 1)
     if self._personality is not None and shown != self._personality:
       self._personality_changed_time = now
     self._personality = shown
@@ -92,7 +98,6 @@ class PersonalityWidget:
       self._personality_changed_time = now
     highlight = now - self._personality_changed_time < HIGHLIGHT_TIME
     blink = 0.35 / 0.9 if gas_override and longitudinal_active and not traffic_mode and now % 0.375 > 0.1875 else 1.0
-    count = 1 if traffic_mode else (DIAL_BARS[follow_dial] if 1 <= follow_dial <= 7 else personality + 1)
     compact = self.fonts is not None and self.fonts.profile == Profile.COMPACT
     if compact:
       if count != self._gap_key:

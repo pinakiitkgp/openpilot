@@ -5,6 +5,7 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.cereal import log
 from opendbc.car.gm.values import bolt_pedal_in_drive_requires_low
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.starpilot.longitudinal.crv_follow_distance import hud_bars
 from openpilot.starpilot.ui.onroad_personality import PersonalityWidget
 from openpilot.system.ui.widgets import Widget
 
@@ -26,8 +27,10 @@ class LongIndicator(Widget):
          bolt_pedal_in_drive_requires_low(ui_state.CP, sm['carState'].gearShifter))):
       self.indicator.reset()
       return
+    control = sm['carControl'] if (sm.alive['carControl'] and sm.valid['carControl'] and sm.recv_frame['carControl'] >= ui_state.started_frame) else None
     self.indicator.draw(
       rect, personality=sm['selfdriveState'].personality.raw,
+      follow_bars=hud_bars(ui_state.CP, control),
       has_lead=bool(sm.alive['longitudinalPlan'] and sm['longitudinalPlan'].hasLead),
       longitudinal_active=bool(sm.alive['carControl'] and sm['carControl'].longActive),
       gas_override=any(e.name == log.OnroadEvent.EventName.gasPressedOverride for e in sm['onroadEvents']),

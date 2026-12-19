@@ -79,6 +79,7 @@ from openpilot.starpilot.lateral.gain_runtime import create_gain_owner
 from openpilot.starpilot.flm.global_runtime import GlobalRuntime
 from openpilot.starpilot.flm.evidence_hooks import control_message
 from openpilot.starpilot.flm.application_wire import write_application
+from openpilot.starpilot.longitudinal.crv_follow_distance import CrvGapDisplay, eligible as crv_gap_eligible
 from openpilot.starpilot.longitudinal.inputs import LongitudinalInputs
 from openpilot.starpilot.longitudinal.output_max import final_output
 
@@ -137,6 +138,7 @@ def tesla_pedal_sources_current(sm, now_ns: int) -> bool:
 class Controls:
   # defaults so a Controls built without __init__ (tests that set their own state) runs the stock path
   vgr_inverse = None
+  crv_gap_display: CrvGapDisplay | None = None
 
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
@@ -170,6 +172,8 @@ class Controls:
                                          not c.safetyParam & TeslaSafetyFlags.HW1 for c in self.CP.safetyConfigs))
     self.tesla_pedal_last_gas_ns = 0
     self.longitudinal_inputs = LongitudinalInputs(self.CP, self.params, lambda: self.sm)
+    if crv_gap_eligible(self.CP) and os.getenv("REPLAY") != "1":
+      self.crv_gap_display = CrvGapDisplay(self.CP)
     from opendbc.car.hyundai.software_cruise import selected as software_cruise_selected
     self.hyundai_software_cruise = software_cruise_selected(self.CP)
 
@@ -1037,7 +1041,8 @@ class Controls:
     hudControl.lanesVisible = CC.enabled
     hudControl.leadVisible = self.sm['longitudinalPlan'].hasLead
     hudControl.leadVisible = self.longitudinal_inputs.lead_visible(hudControl.leadVisible)
-    hudControl.leadDistanceBars = self.sm['selfdriveState'].personality.raw + 1
+    personality = self.sm['selfdriveState'].personality.raw
+    hudControl.leadDistanceBars = self.crv_gap_display.bars(personality) if self.crv_gap_display is not None else personality + 1
     hudControl.visualAlert = self.sm['selfdriveState'].alertHudVisual
 
     if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {SUBARU_CAR.SUBARU_LEGACY_2025}:
@@ -1199,9 +1204,13 @@ class Controls:
       publish_timing.mark()
 
   def run(self):
+    if self.crv_gap_display is not None:
+      self.crv_gap_display.start()
     try:
       self._run_loop()
     finally:
+      if self.crv_gap_display is not None:
+        self.crv_gap_display.close()
       self.save_pitch_offset(force=True)
 
   def _run_loop(self):

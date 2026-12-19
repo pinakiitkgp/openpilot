@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 
 from openpilot.common.utils import atomic_write
 
@@ -10,9 +11,9 @@ FOLLOW_SECONDS = (1.25, 1.45, 1.75)
 
 
 def eligible(cp, *, configuration_longitudinal=False):
-  return bool(cp is not None and cp.carFingerprint == "HONDA_CRV_5G" and
-              (cp.openpilotLongitudinalControl or configuration_longitudinal) and
-              not cp.passive and not cp.dashcamOnly and not cp.notCar)
+  return bool(getattr(cp, "carFingerprint", None) == "HONDA_CRV_5G" and
+              (getattr(cp, "openpilotLongitudinalControl", False) or configuration_longitudinal) and
+              getattr(cp, "passive", None) is False and getattr(cp, "dashcamOnly", None) is False and getattr(cp, "notCar", None) is False)
 
 
 class CrvFollowDistance:
@@ -49,3 +50,35 @@ class CrvFollowDistance:
     next_bar = ((personality if bar is None else bar) - 1) % len(FOLLOW_SECONDS)
     with atomic_write(self.path, encoding="utf-8", overwrite=True) as destination:
       json.dump({"bar": next_bar}, destination)
+
+
+class CrvGapDisplay:
+  """Read the planner's saved selection off the 100 Hz control loop. Only the HUD uses this cache."""
+
+  def __init__(self, cp):
+    self.selection = CrvFollowDistance(cp)
+    self._bar = self.selection.selected_bar()
+    self._stop = threading.Event()
+
+  def bars(self, personality: int) -> int:
+    bar = self._bar
+    return (personality if bar is None else bar) + 1
+
+  def start(self):
+    threading.Thread(target=self._run, name="crv-gap-display", daemon=True).start()
+
+  def _run(self):
+    while not self._stop.wait(.1):
+      self._bar = self.selection.selected_bar()
+
+  def close(self):
+    self._stop.set()
+
+
+def hud_bars(cp, control) -> int:
+  """Mirror the actual Honda HUD command on the comma screen. Zero keeps the usual widget behavior."""
+  if eligible(cp):
+    count = getattr(getattr(control, "hudControl", None), "leadDistanceBars", 0)
+    if type(count) is int and 1 <= count <= len(FOLLOW_SECONDS):
+      return count
+  return 0

@@ -283,3 +283,26 @@ def test_default_compact_lead_and_distance_feedback(display, monkeypatch):
   settle(display, replace(state, personality=2))
   assert display._draw_centered.call_args_list[-1].args[3] < .001
   assert display._draw_centered.call_args_list[-2].args[3] == pytest.approx(.9, abs=.001)
+
+
+@pytest.mark.parametrize('profile', list(Profile))
+@pytest.mark.parametrize('bars', (1, 2, 3))
+@pytest.mark.parametrize('traffic', (False, True))
+def test_crv_gap_draws_selected_bar_count_independently_of_personality(display, profile, bars, traffic):
+  display.fonts.profile = profile
+  state = road(personality=1, follow_bars=bars, traffic_selected=traffic)
+  draws = settle(display, state)
+  for i in range(3):
+    assert draws[2 + 2*i].args[3] == pytest.approx(.9 if i < bars else .35, abs=.001)
+    if traffic and i < bars:
+      assert draws[2 + 2*i].args[4] == (200, 32, 48)
+
+
+@pytest.mark.parametrize('profile', list(Profile))
+def test_crv_highlight_tracks_gap_changes_without_personality_changes(display, profile, monkeypatch):
+  display.fonts.profile = profile
+  settle(display, road(personality=1, follow_bars=2))
+  monkeypatch.setattr(rl, 'get_time', lambda: 1.1)
+  assert settle(display, road(personality=1, follow_bars=3))[7].args[3] > .999
+  monkeypatch.setattr(rl, 'get_time', lambda: 5.)
+  assert settle(display, road(personality=0, follow_bars=3))[7].args[3] < .001

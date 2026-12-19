@@ -84,7 +84,7 @@ from openpilot.starpilot.ui.onroad_dm import DriverMonitorLayer
 from openpilot.starpilot.favorites.owner import FavoritesOwner
 from openpilot.starpilot.controllers.cruise_action import CruiseActionPublisher, ui_authority as cruise_action_authority
 from openpilot.starpilot.controllers.wheel_actions import CYCLE_FOLLOW_DISTANCE, SCREEN_OFF_ACTION, WheelConsumer
-from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance
+from openpilot.starpilot.longitudinal.crv_follow_distance import CrvFollowDistance, eligible as crv_gap_eligible
 from openpilot.starpilot.ui.wheel_input import onroad_action_context
 from openpilot.starpilot.system.starport.projection_bookmark import BookmarkReceiver
 from openpilot.starpilot.system.starport.projection_slc_action import SlcActionReceiver
@@ -618,6 +618,16 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     finally:
       self._projection_tap = False
 
+  def _cycle_crv_gap(self) -> None:
+    try:
+      if not ui_state.has_longitudinal_control or ui_state.params.get_bool("SafeMode"):
+        return
+      raw, readable = read_saved(ui_state.params, "LongitudinalPersonality", 8)
+      if readable and raw in (None, b"0", b"1", b"2"):
+        CrvFollowDistance(ui_state.CP).cycle(1 if raw is None else int(raw))
+    except (OSError, RuntimeError, ValueError, TypeError):
+      self._unavailable("following distance")
+
   def _poll_wheel(self, now_ns):
     if getattr(ui_state, "replay_clock", None) is not None:
       return
@@ -654,10 +664,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
           if self._wheel_personality is not None:
             self._wheel_personality()
         elif command.action == CYCLE_FOLLOW_DISTANCE:
-          if ui_state.has_longitudinal_control and not ui_state.params.get_bool("SafeMode"):
-            raw, readable = read_saved(ui_state.params, "LongitudinalPersonality", 8)
-            if readable and raw in (None, b"0", b"1", b"2"):
-              CrvFollowDistance(ui_state.CP).cycle(1 if raw is None else int(raw))
+          self._cycle_crv_gap()
         elif command.action in (5, 7, 8):
           key = {5: EXPERIMENTAL, 6: TRAFFIC, 7: SWITCHBACK, 8: BOOKMARK}[command.action]
           action = self._native_favorite_actions().get(key)
@@ -1527,6 +1534,10 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     previous_destination = self.selected
     action = request.action
     if request.source == 'onroad' and getattr(action, 'kind', None) == 'cycle_personality':
+      if crv_gap_eligible(ui_state.CP):
+        if self._favorite_authority(allow_personality_notice=True):
+          self._cycle_crv_gap()
+        return
       self._native_favorite_actions()
       if self._wheel_personality is not None:
         self._wheel_personality()

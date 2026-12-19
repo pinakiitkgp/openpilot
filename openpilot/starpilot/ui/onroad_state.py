@@ -197,6 +197,7 @@ class OnroadState:
   e2e_preview_slowdown: str | None = None
   torque_utilization: float = 0.0
   personality: int = 1
+  follow_bars: int = 0  # Independent CR-V gap sent to the instrument cluster, 0 when unavailable
   follow_dial: int = 0  # Tesla pre-AP cruise-stalk distance dial 1..7, 0 = not reported
   lead_detected: bool = False
   gas_pressed_override: bool = False
@@ -284,6 +285,8 @@ class OnroadState:
       raise ValueError("Torque utilization must be normalized")
     if type(self.torque_is_demand) is not bool:
       raise ValueError("Steering demand kind must be Boolean")
+    if type(self.follow_bars) is not int or not 0 <= self.follow_bars <= 3:
+      raise ValueError("Follow bars must be a count 1..3 or 0")
     if type(self.follow_dial) is not int or not 0 <= self.follow_dial <= 7:
       raise ValueError("Follow dial must be a position 1..7 or 0")
     if not 0 <= self.personality <= 2:

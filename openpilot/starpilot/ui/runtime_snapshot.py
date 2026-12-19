@@ -28,6 +28,7 @@ from openpilot.starpilot.aol.wire import INTENT_SERVICE, decode_intent
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.conditional_mode.runtime_settings import ConditionalSettingsOwner
 from openpilot.starpilot.conditional_mode.status import settings_fingerprint
+from openpilot.starpilot.longitudinal.crv_follow_distance import hud_bars
 from openpilot.starpilot.longitudinal.profile_runtime import read_traffic_settings
 from openpilot.starpilot.parked_evidence import ParkedEvidence, RESUME_SKEW_NS, fresh_offroad, host_parked
 from openpilot.starpilot.ui.conditional_status import ConditionalDisplayProjector, ConditionalPerceptionProjector, configured_mode
@@ -1034,6 +1035,7 @@ class RuntimeSnapshotAdapter:
                                                              not display_car.brakePressed) else 0.,
                          personality=list(Personality).index(persona),
                          follow_dial=_follow_dial(drive_mode_source),
+                         follow_bars=hud_bars(cp, display_control),
                          lead_detected=display_lead,
                          gas_pressed_override=bool(display_events is not None and any(
                            e.name == log.OnroadEvent.EventName.gasPressedOverride for e in display_events)),

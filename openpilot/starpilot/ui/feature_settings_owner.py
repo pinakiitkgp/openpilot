@@ -35,7 +35,6 @@ from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY,
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
 from openpilot.selfdrive.controls.lib.accel_boost import KEY as ACCEL_BOOST_KEY
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
-from openpilot.starpilot.longitudinal.set_speed_assist.stop_go import KEY as STOP_GO_KEY
 from openpilot.selfdrive.car.cruise import (ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_DEFAULT_MPH, ENGAGE_SPEED_KEY, ENGAGE_SPEED_MAX_MPH,
                                             ENGAGE_SPEED_MIN_MPH)
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
@@ -126,7 +125,7 @@ EXCLUSIVE_PREFERENCES = {
   NUDGE_KEY: (SET_SPEED_ASSIST_KEY,),
 }
 GLOBAL_BOOL_PREFERENCES = frozenset((ACCEL_BOOST_KEY, LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET,
-                                     SET_SPEED_ASSIST_KEY, STOP_GO_KEY, ENGAGE_AT_SET_SPEED_KEY, "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
+                                     SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY, "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
 def cooling_available() -> bool:
@@ -817,7 +816,6 @@ class FeatureSettingsOwner:
       return "Turn on Accel Boost or Add Extra Boost to adjust this strength."
     parent = {
       "ForceStopDistanceOffset": ("ForceStops", "Enhanced Stops"),
-      STOP_GO_KEY: (SET_SPEED_ASSIST_KEY, "Set Speed Assist"),
       ENGAGE_SPEED_KEY: (ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental"),
       SURPLUS_KEY: (DOWNHILL_KEY, "Coast Downhills"),
       CURVE_NO_LEAD_KEY: (CURVE_MASTER_KEY, "Curve Speed Controller"),
@@ -1528,9 +1526,6 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
                                 reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
                                        "model holds back. Turns off Accel Boost and Add Extra Boost while on."))
-      rows.append(self._bool_row(STOP_GO_KEY, "CR-V Personalized Stop & Go", self.authority("preferences"),
-                                reason="On a fifth-generation CR-V in Experimental mode, softens Set Speed Assist after moving off, " +
-                                       "especially behind a lead. Keeps the existing stop hold and following distance."))
       engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
                                            reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
                                                   "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +

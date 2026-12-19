@@ -291,27 +291,3 @@ def test_accel_boost_is_locked_while_set_speed_assist_is_on(tmp_path, starpilot)
   assert stale_boost["value"] == "Off" and not stale_boost["available"]
   change("Set Speed Assist", "Off")
   check(boost=False, assist=False)
-
-
-@pytest.mark.parametrize("starpilot", [False, True], ids=["stock", "starpilot"])
-def test_crv_stop_go_is_opt_in_and_requires_ssa(tmp_path, starpilot):
-  params = Params(str(tmp_path))
-  cp = CarInterface.get_non_essential_params(CAR.HONDA_CRV_5G)
-  cp.openpilotLongitudinalControl = True
-  context = SimpleNamespace(sample=lambda: AuthorityContext(True, cp, b"crv-cp"))
-  gateway = SettingsGateway(params, Mock(wraps=context), clock=lambda: 10.0)
-  params.put_bool("UseStarPilotLongitudinalPlanner", starpilot, block=True)
-  label = "CR-V Personalized Stop & Go"
-  assert params.get_default_value("CrvPersonalizedStopGo") is False
-  assert not page_row(gateway, label)[2]["available"]
-  params.put_bool("SetSpeedAssist", True, block=True)
-  page, index, row = page_row(gateway, label)
-  assert row["available"] and row["value"] == row["defaultValue"] == "Off"
-  intent = gateway.preview(page["view"], index, 0, "session", b"generation", value="On")
-  assert gateway.confirm(intent["intent"], "session", b"generation")
-  assert Params(str(tmp_path)).get_bool("CrvPersonalizedStopGo")
-  assert params.get_bool("SetSpeedAssist")
-  params.put_bool("SetSpeedAssist", False, block=True)
-  assert not page_row(gateway, label)[2]["available"]
-  params.put_bool("SetSpeedAssist", True, block=True)
-  assert page_row(gateway, label)[2]["value"] == "On"

@@ -10,6 +10,8 @@ Parts of this follow zoompilot's update_e2e_target (commit e6baf0b50, 2e9506a87)
 import math
 
 from openpilot.selfdrive.controls.lib.accel_boost import get_accel_boost
+from openpilot.starpilot.longitudinal.bosch_a_stop_gap import STANDSTILL_V
+from openpilot.starpilot.longitudinal.set_speed_assist import stop_go
 from openpilot.starpilot.longitudinal.set_speed_assist.approach import approach_accel
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import (FULL_LAUNCH_ACCEL, FULL_SPEED, Inhibit,
                                                                         SetSpeedAssistController, launch_ready, rolling_allowance)
@@ -96,6 +98,14 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
       # Taper as the model returns to coasting or reaches the ordinary pace.
       room = min(ceiling - approach_limit, planner_limit - approach_limit, 2.5 * (a_model - FULL_LAUNCH_ACCEL), approach_limit - a_model)
   candidate += assist.rolling_increase(sm, room)
+  # Both planners supply a valid headway only on an eligible CR-V with a healthy MPC.
+  # Include rolling assistance in the limit before finish() records the applied lift.
+  if (assist.personalized_stop_go and assist.inhibit == Inhibit.none and lead_gate and candidate > a_model and
+      follow_seconds is not None and 1.25 <= follow_seconds <= 1.75 and
+      not car.standstill and STANDSTILL_V < v_ego < FULL_SPEED):
+    radar = sm['radarState']
+    candidate, assist.rise_jerk = stop_go.limit(v_ego, radar.leadOne.present or radar.leadTwo.present,
+                                               a_model, candidate, assist.rise_jerk, FULL_SPEED)
   return assist.finish(candidate, model=a_model, previous_target=previous_target, target_speed=v_target,
                        mpc=a_mpc, cruise=a_cruise, previous_cruise=a_cruise_prev, approach=approach_limit,
                        follow_seconds=follow_seconds, lead_released=lead_released), True

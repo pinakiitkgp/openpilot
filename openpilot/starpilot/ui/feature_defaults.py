@@ -10,6 +10,7 @@ from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_A
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as LEAD_TAKEOFF_KEY
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
+from openpilot.starpilot.longitudinal.set_speed_assist.stop_go import KEY as STOP_GO_KEY
 from openpilot.starpilot.speed_limits.runtime_settings import WHEEL_OVERRIDE_KEY
 
 AGGRESSIVE_COOLING_KEY = "AggressiveCoolingEnabled"
@@ -46,7 +47,8 @@ BOOL_DEFAULTS = {
   "ShowCSCStatus": False,
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   # This fork's own switches.
-  "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False, "HondaBoschCoast": True,
+  "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, STOP_GO_KEY: False,
+  ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False, "HondaBoschCoast": True,
   "HondaClearDashFaults": False,
 }
 FLOAT_SPECS = {

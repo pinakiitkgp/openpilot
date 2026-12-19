@@ -196,8 +196,8 @@ def test_galaxy_profiles_show_planner_support_in_the_compact_summary(tmp_path):
     'StarPilot planner only': {'ForceStops', 'ForceStopDistanceOffset', 'LeadApproachBuffer', 'FasterLeadTakeoff',
                                'ConvergeToSetSpeed', 'profile:global_acceleration', 'profile:global_braking',
                                'profile:stopped_gap', 'CustomPersonalities'},
-    'Both planners': {'AccelBoost', 'SetSpeedAssist', 'HondaBoschCoast', 'CoastDownhills', 'DownhillSpeedSurplus', 'LowSpeedCruiseOnSet',
-                      'LongitudinalPersonality', 'DisengageOnAccelerator', 'AlphaHondaXcpRadarAssist'},
+    'Both planners': {'AccelBoost', 'SetSpeedAssist', 'CrvPersonalizedStopGo', 'HondaBoschCoast', 'CoastDownhills', 'DownhillSpeedSurplus',
+                      'LowSpeedCruiseOnSet', 'LongitudinalPersonality', 'DisengageOnAccelerator', 'AlphaHondaXcpRadarAssist'},
   }
   for starpilot in (False, True):
     params.put_bool(planner_key, starpilot, block=True)

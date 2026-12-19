@@ -103,6 +103,8 @@ DESCRIPTIONS = {
                          'priority. Pauses while Set Speed Assist is on.'),
   'SetSpeedAssist': ('Both planners · In Experimental mode, helps you accelerate toward set speed when the model holds back. ' +
                      'It respects the planner’s limits for following traffic. Turning it on turns off Accel Boost and Add Extra Boost.'),
+  'CrvPersonalizedStopGo': ('Both planners · On a fifth-generation CR-V in Experimental mode, softens Set Speed Assist below 18 mph ' +
+                            'after moving off, especially behind a lead. Keeps the existing stop hold and following distance.'),
   'ExperimentalEngageAtSetSpeed': ('Stock planner only · In Experimental mode, SET uses the higher of your current speed and ' +
                                    'the speed below. Off keeps your current speed. Low-Speed Cruise Start can override the ' +
                                    'selected speed. Works with Set Speed Assist.'),

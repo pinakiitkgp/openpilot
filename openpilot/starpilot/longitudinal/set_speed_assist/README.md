@@ -25,3 +25,18 @@ The exporter retains the event validity flag. Filter invalid rows before computi
 - A curve offset in either planner clears stored assistance. A turn signal below 8 m/s on a supported Bosch-A Honda also clears assistance. Input health and freshness checks apply at all speeds. The final planner minimum, lead checks, stop requests and Honda stop hold still apply.
 
 Run the SSA tests with `pytest openpilot/starpilot/longitudinal/set_speed_assist/tests` in a built environment. Compare the planner output and measured acceleration separately. Replaying recorded inputs cannot establish how the vehicle would respond to modified commands.
+
+## CR-V Personalized Stop & Go
+
+In Galaxy, open **Long Planner**, enable **Set Speed Assist**, then turn on **CR-V Personalized Stop & Go**. The preference defaults to off. It applies in Experimental mode with either planner on a fifth-generation CR-V using openpilot longitudinal control. Switching SSA off suspends the profile and preserves its saved preference.
+
+The calibration uses one straight manual restart behind a lead and one straight departure without a lead. Turning and creeping examples were excluded. No route files are needed on the device. The profile is fixed and does not learn while you drive.
+
+| Seconds after first motion | 1 | 2 | 3 | 5 |
+| --- | ---: | ---: | ---: | ---: |
+| Following (mph) | 2.7 | 6.7 | 9.6 | 15.0 |
+| Clear (mph) | 4.1 | 8.6 | 12.1 | 18.0 |
+
+The speed changes give average accelerations for each interval. The profile interpolates these at the interval midpoint speeds to cap SSA additions, including rolling assistance. With either lead present, the ratio of following to clear speed also scales the allowed rate of increase. This is a tuning choice based on a small sample. These speeds are never commanded. The limits blend in above 0.3 m/s and fade out by 8 m/s (about 18 mph). They apply during low-speed rolling as well as departures.
+
+The profile leaves the model request, planner limits, following gap, stop hold and release checks in place. It cannot initiate a restart. Look at `requested`, `riseJerk`, `candidate` and `lift` alongside the final `aTarget`. Check on a closed course before relying on the behavior.

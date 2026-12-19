@@ -22,6 +22,7 @@
   "CameraView",
   "CoastDownhills",
   "ConvergeToSetSpeed",
+  "CrvPersonalizedStopGo",
   "CurveSpeedController",
   "CurveSpeedControllerNoLead",
   "CustomCruise",

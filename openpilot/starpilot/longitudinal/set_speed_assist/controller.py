@@ -53,6 +53,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.longitudinal import encouragement as recovery
 from openpilot.starpilot.longitudinal.bosch_a_stop_gap import (RELEASE_DV, RELEASE_GROWTH_LEAD_V, STANDSTILL_V,
                                                                pulling_away)
+from openpilot.starpilot.longitudinal.set_speed_assist import stop_go
 
 LaneChangeState = log.LaneChangeState
 
@@ -297,6 +298,7 @@ class SetSpeedAssistController:
     self.frame = -1
     self._polled = False
     self.enabled = False
+    self.personalized_stop_go = False
     self.reengage_jerk = REENGAGE_JERK
     self.fade_jerk = FADE_JERK
     self.reset(Inhibit.disabled)
@@ -432,18 +434,19 @@ class SetSpeedAssistController:
   def _update_params(self) -> None:
     if self.frame % self.params_frames == 0:
       self.enabled = self._read_enabled()
+      self.personalized_stop_go = self.enabled and self._read_enabled(stop_go.KEY)
       if not self.engaged and self.inhibit != Inhibit.disabled:
         # The planner skips update() once Accel Boost takes over.
         self.reset(Inhibit.disabled)
 
-  def _read_enabled(self) -> bool:
+  def _read_enabled(self, key: str = PARAM) -> bool:
     """The setting, off when unset, unreadable or unknown to a params library built before the key existed."""
     try:
       if self.params is None:
         self.params = Params()
       # Add Extra Boost already defers to Set Speed Assist. Honor the assist
       # when both settings are saved on, including on the stock planner.
-      return bool(self.params.get_bool(PARAM))
+      return bool(self.params.get_bool(key))
     except Exception:
       return False
 

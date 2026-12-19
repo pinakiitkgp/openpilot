@@ -444,34 +444,22 @@ class JoiningModelState:
 
   def _close_retired(self, retired, why: str) -> None:
     """Say goodbye over the retired large model's link, then close it if it
-    is dead or degraded to USB 2.0 high-speed on a lag demote. A live
-    SuperSpeed link stays on `Link` for the next attempt; a high-speed link
-    cannot sustain 20 Hz and is closed and bounced so the owner resets DWC3."""
+    is dead. A live one stays, on `Link`, for the next attempt, which is a
+    hello and a model request over it and not a reconnect: a model that fell
+    behind, or failed on the comma's side, leaves one. `retired` is the model
+    state, or the bare client of a build that failed."""
     try:
       # before the goodbye: its thread writes to this link, kept or not
       getattr(retired, 'stop_ahead', lambda: None)()
     except Exception:
       self._log.exception('jetlink: stopping the retired early warp')
     self._leave(retired, LEAVING.get(why, why))
-    client = getattr(retired, 'client', retired)
-    degraded_usb = (why in LAGS and gadget.link_kind() == 'usb'
-                    and gadget.usb_speed() == 'high-speed')
-    if not degraded_usb and not getattr(client, 'dead', True):
+    if not getattr(getattr(retired, 'client', retired), 'dead', True):
       return
-    if degraded_usb:
-      self._log.warning("jetlink: fell behind on USB high-speed (480 Mb/s); "
-                        "closing link and resetting USB controller for SuperSpeed")
     try:
       retired.close()
     except Exception:
       self._log.exception('jetlink: closing the retired link')
-    if degraded_usb:
-      bounce = getattr(getattr(client, 't', None), '_bounce', None)
-      if bounce is not None:
-        try:
-          bounce()
-        except Exception:
-          self._log.exception('jetlink: resetting USB controller after high-speed lag')
 
   def _leave(self, model, reason: str) -> None:
     """Tell the server why the large model `model` stops using its link, with

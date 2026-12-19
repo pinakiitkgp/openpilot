@@ -91,9 +91,6 @@ FETCH_WAITING = 3
 # it lets go. A refused open changes nothing in the kernel, so it is safe to
 # repeat; only a read of an endpoint no host has enabled is not (_ensure_epfiles)
 EP0_BUSY_RETRY = 1.0
-# settle delays around a Qualcomm msm-dwc3 controller/PHY cycle (udc stop -> start)
-UDC_RESET_SETTLE = 0.5
-UDC_START_SETTLE = 0.2
 
 # A crash loop re-enumerates the Jetson at every start, since the gadget goes
 # with the owner that held it. Each start is written down and a clean stop
@@ -300,16 +297,6 @@ class Owner:
     else:
       gadget.note_link('cable' if self.built_ios else 'usb', peer)
 
-  def _should_reset_udc(self) -> tuple[bool, str | None, str | None]:
-    """Cycle Qualcomm's msm-dwc3 glue (udc stop -> start) when a live USB host
-    either failed to enumerate or came back degraded at USB 2.0 high-speed
-    (e.g. after a mid-transfer brownout triggered 'failed to stop controller')."""
-    if self.built_ios or port.power_role() != 'sink' or not gadget.read(port.UDC_MODE):
-      return False, None, None
-    state = gadget.udc_state()
-    speed = gadget.usb_speed() if state == 'configured' else None
-    return (state != 'configured' or speed == 'high-speed'), state, speed
-
   def bounce_gadget(self) -> bool:
     """One unplug and replug, for a borrower whose write has no reader.
 
@@ -322,18 +309,6 @@ class Owner:
     if transport is None:
       return False
     try:
-      reset_udc, state, speed = self._should_reset_udc()
-      if reset_udc and transport.lendable:
-        udc = transport.bound_udc
-        gadget.log.warning("jetlink: resetting USB device controller (udc %s, speed %s)",
-                           state or 'unknown', speed or 'unknown')
-        transport.unbind()
-        port.run_udc('stop')
-        time.sleep(UDC_RESET_SETTLE)
-        port.run_udc('start')
-        time.sleep(UDC_START_SETTLE)
-        transport.bind(udc)
-        return True
       return bool(transport.rebind())
     except Exception:
       # rebind can fail after the unbind. Only the owner loop may replace

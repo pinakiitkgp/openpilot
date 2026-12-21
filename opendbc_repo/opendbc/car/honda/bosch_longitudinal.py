@@ -292,7 +292,8 @@ class BoschLongitudinal:
     self.crv_learner: CrvGasLearner | None = None
     self.crv_launch_ns: int | None = None
     self.crv_launch_accel = 0.0
-    self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
+    # CR-V 5G VSA tracks ACCEL_COMMAND without Civic brake-onset overshoot (route 00000114); Civic relief only delays hydraulic bite.
+    self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a and cp.carFingerprint != CAR.HONDA_CRV_5G else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune

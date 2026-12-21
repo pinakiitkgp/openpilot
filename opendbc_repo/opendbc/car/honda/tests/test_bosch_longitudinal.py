@@ -192,12 +192,14 @@ def test_civic_brake_edge_keeps_stopping_and_long_drop_behavior():
 def test_brake_fixes_run_on_bosch_a_harness_cars_only():
   for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD):
     controller = owner(identity)
-    assert controller.brake_edge is not None and controller.brake_onset is not None
+    assert controller.brake_edge is not None
+    assert (controller.brake_onset is not None) == (identity != CAR.HONDA_CRV_5G)
   for identity in CAR:
     cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
     if qualified(cp):
       controller = BoschLongitudinal(cp, CarControllerParams(cp))
-      assert (controller.brake_edge is not None) == (controller.brake_onset is not None) == bosch_a_harness(cp), identity
+      assert (controller.brake_edge is not None) == bosch_a_harness(cp), identity
+      assert (controller.brake_onset is not None) == (bosch_a_harness(cp) and identity != CAR.HONDA_CRV_5G), identity
   civic_2022 = owner(CAR.HONDA_CIVIC_2022)
   assert civic_2022.brake_edge is None and civic_2022.brake_onset is None
   cp = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)

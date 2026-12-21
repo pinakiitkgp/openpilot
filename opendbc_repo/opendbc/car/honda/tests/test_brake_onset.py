@@ -116,6 +116,14 @@ def test_accord_bosch_a_harness_command_is_compensated():
   assert accord.update(cc, cs, -1.5)[0] > -1.5
 
 
+def test_crv_5g_skips_civic_brake_onset_compensation():
+  crv = bosch(CAR.HONDA_CRV_5G)
+  assert crv.brake_onset is None
+  cc, cs = frame()
+  crv.update(cc, cs, 0.0)
+  assert crv.update(cc, cs, -1.5)[0] == -1.5
+
+
 def test_other_bosch_cars_are_unchanged():
   # Civic 2022 is not a Bosch-A harness car.
   other = bosch(CAR.HONDA_CIVIC_2022)

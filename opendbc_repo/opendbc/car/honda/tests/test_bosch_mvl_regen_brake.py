@@ -63,7 +63,7 @@ def test_alpha_zero_is_identical_to_the_pre_port_gas_path(identity):
           assert controller.gas_alpha == 0.0
           # the upper clip is the panda's 3.5 (StarPilot 7.1.0 Faster Takeoffs); the planner keeps 2.0 unless that toggle asks
           clipped = float(np.clip(accel, controller.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
-          if controller.brake_onset is None:
+          if controller.brake_onset is None and controller.low_speed_brake is None:
             assert got_accel == clipped
           if controller.civic_learner is not None:
             wind = get_honda_bosch_wind_brake_mps2(v) * wind_before
@@ -305,7 +305,7 @@ def test_brake_pid_releases_at_point_zero_two_per_frame():
 @pytest.mark.parametrize("identity", (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD))
 def test_brake_pid_is_never_on_bosch_a_cars(identity):
   c = owner(identity)
-  assert c.brake_onset is not None and c.low_speed_brake is not None
+  assert c.low_speed_brake is not None and (c.brake_onset is not None) == (identity != CAR.HONDA_CRV_5G)
   assert c.brake_pid is None
   cc, cs = inputs(speed=2.0, measured=0.0)
   c.update(cc, cs, -0.3)  # runs without a PID

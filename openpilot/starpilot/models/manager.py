@@ -295,19 +295,6 @@ def verified_artifact(model_id: str, entries: dict[str, dict], root: Path = ROOT
     return None
 
 
-def onnx_sha256(row: dict) -> str | None:
-  """The ONNX Jetlink runs for this catalog entry."""
-  digests = row.get("source_sha256")
-  # The v29 manifest omits the ONNX for this build. Never infer it from the name alone.
-  if (digests is None and row.get("id") == "springbock" and
-      row.get("artifact_sha256") == "d6c8df05ad0a7514b814dde1e3966b642017932e0cd80113ccdc3c1b78d5ad4e"):
-    return SPRINGBOCK["oid"]
-  if not isinstance(digests, dict) or len(digests) != 1:
-    return None
-  digest = next(iter(digests.values()))
-  return digest if isinstance(digest, str) and SHA.fullmatch(digest) else None
-
-
 def jetlink_active_big(listed: list[dict], pick: dict | None) -> tuple[str, str]:
   """Active Big while Jetlink runs the big model: the Jetlink model it was told to run, and what none means,
   the Jetlink app's choice, named when it is one the comma's Jetlink list does not have."""

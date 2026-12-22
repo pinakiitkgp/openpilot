@@ -1,0 +1,43 @@
+name: Sync Biscuit-Labs Honda-ATM-Testing
+
+on:
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-biscuit-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mirror Biscuit-Labs/openpilot Honda-ATM-Testing
+        env:
+          PUSH_TOKEN: ${{ secrets.SYNC_PAT || github.token }}
+          UPSTREAM_URL: https://github.com/Biscuit-Labs/openpilot.git
+          BRANCH: Honda-ATM-Testing
+        run: |
+          set -euo pipefail
+          UPSTREAM_SHA=$(git ls-remote "$UPSTREAM_URL" "refs/heads/$BRANCH" | awk '{print $1}')
+          if [ -z "$UPSTREAM_SHA" ]; then
+            echo "::error::Could not resolve $BRANCH on $UPSTREAM_URL"
+            exit 1
+          fi
+          TARGET_URL="https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          CURRENT_SHA=$(git ls-remote "$TARGET_URL" "refs/heads/$BRANCH" | awk '{print $1}')
+          echo "Upstream $BRANCH: $UPSTREAM_SHA"
+          echo "Fork     $BRANCH: ${CURRENT_SHA:-<missing>}"
+          if [ "$UPSTREAM_SHA" = "$CURRENT_SHA" ]; then
+            echo "Already up to date."
+            exit 0
+          fi
+          git init --bare mirror.git
+          cd mirror.git
+          git fetch --no-tags "$UPSTREAM_URL" "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          git push --force "$TARGET_URL" "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          echo "Synced $BRANCH to $UPSTREAM_SHA"

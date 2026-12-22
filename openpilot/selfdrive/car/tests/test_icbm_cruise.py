@@ -273,3 +273,69 @@ def test_res_after_burst_restores_floor_not_8():
 def test_icbm_off_still_clips_at_v_cruise_min():
   h = _helper(icbm=False)
   assert h.floor_kph == 8
+
+
+def _custom_steps(short=5.0, held=10.0):
+  from openpilot.starpilot.longitudinal.cruise_intervals import CruiseIntervals
+  h = _helper()
+  h.intervals = CruiseIntervals(short, held)
+  return h
+
+
+def _engaged_mph(h, mph):
+  kph = round(mph * 1.6, 1)
+  h.update_v_cruise(_cs(kph), False, False)
+  h.update_v_cruise(_cs(kph), True, False)
+  return kph
+
+
+def _press(h, kind, dash_kph, hold_frames=0):
+  """A driver press through update_v_cruise: rising edge, optional held frames, release."""
+  down = car.CarState.ButtonEvent(type=kind, pressed=True)
+  up = car.CarState.ButtonEvent(type=kind, pressed=False)
+  h.update_v_cruise(_cs(dash_kph, events=[down]), True, False)
+  for _ in range(hold_frames):
+    h.update_v_cruise(_cs(dash_kph), True, False)
+  h.update_v_cruise(_cs(dash_kph, events=[up]), True, False)
+
+
+def test_icbm_custom_steps_short_press_steps_ceiling_by_short_interval():
+  h = _custom_steps()
+  dash = _engaged_mph(h, 55)
+  h.update_v_cruise(_cs(dash), True, False)
+  _press(h, ButtonType.accelCruise, dash)
+  assert abs(h.v_cruise_kph - 60 * 1.6) < 1e-6
+  _press(h, ButtonType.decelCruise, dash + 1.6)  # stock dash moved by its own 1 mph step; the ceiling does not follow it
+  assert abs(h.v_cruise_kph - 55 * 1.6) < 1e-6
+
+
+def test_icbm_custom_steps_long_press_steps_ceiling_by_held_interval():
+  h = _custom_steps()
+  dash = _engaged_mph(h, 60)
+  h.update_v_cruise(_cs(dash), True, False)
+  _press(h, ButtonType.accelCruise, dash, hold_frames=60)  # past CRUISE_LONG_PRESS: one held step, release ends the long press
+  assert abs(h.v_cruise_kph - 70 * 1.6) < 1e-6
+  assert h.v_cruise_cluster_kph == h.v_cruise_kph
+
+
+def test_icbm_custom_steps_stop_at_honda_floor():
+  h = _custom_steps()
+  _engaged_mph(h, 35)
+  h.adjust_v_cruise(ButtonType.decelCruise, _cs(56.0), False, long_press=True)
+  assert round(h.v_cruise_kph * CV.KPH_TO_MPH) == 30  # partial-interval snap uses the exact mph factor (48.3 kph), still 30 mph on the dash
+  h.adjust_v_cruise(ButtonType.decelCruise, _cs(56.0), False, long_press=True)
+  assert abs(h.v_cruise_kph - 25 * 1.6) < 1e-6  # 20 mph requested, clipped at the 25 mph dash floor
+  h.adjust_v_cruise(ButtonType.decelCruise, _cs(56.0), False)
+  assert abs(h.v_cruise_kph - 25 * 1.6) < 1e-6
+  h.adjust_v_cruise(ButtonType.accelCruise, _cs(56.0), False)
+  assert round(h.v_cruise_kph * CV.KPH_TO_MPH) == 30
+
+
+def test_icbm_custom_steps_metric_floor_is_40_kph():
+  h = _custom_steps()
+  h.update_v_cruise(_cs(50.0), False, True)
+  h.update_v_cruise(_cs(50.0), True, True)
+  h.adjust_v_cruise(ButtonType.decelCruise, _cs(50.0), True, long_press=True)
+  assert h.v_cruise_kph == 40.0
+  h.adjust_v_cruise(ButtonType.decelCruise, _cs(50.0), True)
+  assert h.v_cruise_kph == 40.0

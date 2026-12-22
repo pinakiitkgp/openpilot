@@ -157,7 +157,7 @@ class LaneChangeFeature:
                     level=SettingLevel.ADVANCED),
             replace(common, key=CLOSE, label="Close lane-change gap", value="On" if policy.close_gap else "Off",
                     choices=("Off", "On"), available=allowed and long_available,
-                    reason="Temporarily reduces following time during a lane change when the lane and lead gap are clear; requires StarPilot speed control"),
+                    reason="Temporarily reduces following time during a lane change when the lane and lead gap are clear; needs openpilot long"),
             replace(common, key=GAP, label="Lane-change follow gap", value=str(round(policy.close_gap_seconds, 2)),
                     step=0.05, minimum=0.75, maximum=1.0, unit="s", available=allowed and long_available,
                     reason="Following time while Close lane-change gap is active. Higher values leave more space; returns to the normal gap afterward.",

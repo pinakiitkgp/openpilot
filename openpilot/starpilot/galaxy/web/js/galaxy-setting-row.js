@@ -50,6 +50,31 @@ export function laneStrengthSaved(value, row) {
   return Math.round(display <= 5 ? min + (display - 1) * (100 - min) / 4 : 100 + (display - 5) * (max - 100) / 5)
 }
 
+// A run in progress (XCP setup/lock) sends {step, steps, label}; anything malformed draws no bar.
+export function rowProgress(row) {
+  const p = row?.progress, step = Number(p?.step), steps = Number(p?.steps)
+  if (!p || !Number.isInteger(step) || !Number.isInteger(steps) || steps < 1 || step < 1 || step > steps) return null
+  return { step, steps, label: typeof p.label === "string" ? p.label : "", text: `Step ${step} of ${steps}${p.label ? " · " + p.label : ""}` }
+}
+
+// The script output tail (XCP setup/lock) the server sends as row.log: strings only, newest last, at most 200 lines.
+export function rowLog(row) {
+  return Array.isArray(row?.log) ? row.log.filter(line => typeof line === "string").slice(-200) : []
+}
+
+// The finished-run headline under the row, toned by the result status; nothing while a run is live or when there is no text.
+export function rowHeadline(row) {
+  if (rowProgress(row) || typeof row?.headline !== "string" || !row.headline) return null
+  const status = typeof row.headlineStatus === "string" ? row.headlineStatus : ""
+  return { text: row.headline, tone: ["ok", "warning", "failed", "timeout", "refused"].includes(status) ? status : "info" }
+}
+
+// Terminal box scroll rule: keep following the newest line while the reader is at (or within `slack` px of) the bottom;
+// once they scroll up to read, stop moving it.
+export function atBottom(el, slack = 24) {
+  return !el || el.scrollHeight - el.scrollTop - el.clientHeight <= slack
+}
+
 export function presentedSetting(row) {
   if (row.displayScale === "selected-profile") {
     const display = value => value === "StarPilot Default" ? "Normal" : value
@@ -83,6 +108,9 @@ export const GalaxySettingRow = {
     lockKind() { return this.row.cableRequired ? "cable" : this.row.alphaLong ? "alpha" : "" },
     lockText() { return { cable: "CAN Cable Required", alpha: "Alpha Long Required" }[this.lockKind] || "" },
     presentedRow() { return presentedSetting(this.row) },
+    progress() { return rowProgress(this.row) },
+    logText() { return rowLog(this.row).join("\n") },
+    headline() { return rowHeadline(this.row) },
     control() { return settingControl(this.row) },
     showDefault() {
       const source = this.row.displayScale === "selected-profile" ? this.row : this.presentedRow
@@ -108,6 +136,16 @@ export const GalaxySettingRow = {
   },
   methods: {
     showAlphaWhy,
+    onLogScroll() { this.followLog = atBottom(this.$refs.terminal) },
+    // Re-render only swaps the text node, which keeps the reader's scroll position; just follow new lines when they were at the bottom.
+    scrollLog() {
+      const el = this.$refs.terminal
+      // A new run (empty log, or the previous last line is gone: the log is a rolling tail, so earlier lines may drop off) follows again.
+      const lines = this.logText ? this.logText.split("\n") : []
+      if (!lines.length || (this.lastLogLine !== null && !lines.includes(this.lastLogLine))) this.followLog = true
+      this.lastLogLine = lines.length ? lines.at(-1) : null
+      if (el && this.followLog) el.scrollTop = el.scrollHeight
+    },
     async previewSound() {
       if (this.locked || this.testingSound || !this.testAlert || !this.row.previewSound) return
       this.testingSound = true
@@ -235,17 +273,24 @@ export const GalaxySettingRow = {
       }
     },
   },
-  beforeUnmount() { this.clearHoldTimer() },
+  created() { this.followLog = true; this.lastLogLine = null }, // not reactive on purpose: scrolling must not trigger a render
+  mounted() { this.scrollLog() },
+  updated() { this.scrollLog() },
+  beforeUnmount() { this.clearHoldTimer(); this.followLog = true; this.lastLogLine = null },
   template: `
     <div class="gx-row" :data-setting="row.id || row.key || undefined" :class="{ disabled: dimmed, 'gx-row--alpha': lockKind, 'gx-row--alpha-set': lockKind && !dimmed, 'gx-row--stack': control === 'slider', 'gx-row--heading': row.heading }" :role="row.heading ? 'heading' : undefined" :aria-level="row.heading ? 3 : undefined" :inert="busy || updating" :aria-busy="busy || updating || undefined">
       <button v-if="lockKind && dimmed" type="button" class="gx-alpha-cover" :aria-label="row.label + ': ' + lockText + '. Show why'" aria-haspopup="dialog" @click="showAlphaWhy($event.currentTarget, false, lockKind)"></button>
       <div class="gx-row__info">
         <span class="gx-row__label" :class="{ 'gx-row__label--alpha': lockKind }"><span>{{ row.label }}</span> <span v-if="row.level === 'advanced'" class="gx-setting-level" role="img" aria-label="Advanced control" title="Advanced control"></span><button v-if="lockKind && !dimmed" type="button" class="gx-alpha-lock gx-alpha-lock--button" :aria-label="lockText + ': show why'" aria-haspopup="dialog" @click="showAlphaWhy($event.currentTarget, false, lockKind)"><i class="bi bi-lock-fill" aria-hidden="true"></i></button><i v-else-if="lockKind" class="bi bi-lock-fill gx-alpha-lock" aria-hidden="true"></i></span>
-        <span v-if="presentedRow.reason && !row.heading && !compact" class="gx-row__desc">{{ ' ' + presentedRow.reason.replace('https://firestar.link/discord', '') }}</span>
-        <template v-if="compact && presentedRow.reason && !row.heading"><span class="gx-row__desc">{{ presentedRow.reason.split('. ')[0] + (presentedRow.reason.includes('. ') ? '.' : '') }}</span><details class="gx-row__help"><summary>What this changes</summary><p>{{ presentedRow.reason }}</p></details></template>
+        <span v-if="presentedRow.reason && !row.heading && !compact && !progress" class="gx-row__desc"
+          :class="{ 'gx-row__desc--paragraphs': row.id === 'AlphaLongitudinalEnabled' }">{{ ' ' + presentedRow.reason.replace('https://firestar.link/discord', '') }}</span>
+        <template v-if="compact && presentedRow.reason && !row.heading"><span class="gx-row__desc">{{ presentedRow.reason.split('. ')[0] + (presentedRow.reason.includes('. ') ? '.' : '') }}</span><details class="gx-row__help gx-disclosure"><summary>What this changes</summary><p>{{ presentedRow.reason }}</p></details></template>
         <a v-if="presentedRow.reason?.includes('https://firestar.link/discord')" class="gx-btn gx-btn--tonal" href="https://firestar.link/discord" target="_blank" rel="noopener">StarPilot Discord</a>
         <span v-if="row.links?.length" class="gx-row__links"><a v-for="link in row.links" :key="link.url" class="gx-btn gx-btn--tonal" :href="link.url" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> {{ link.label }}</a></span>
-        <span v-if="control === 'group' || control === 'action'" class="gx-row__desc">{{ presentedRow.value }}</span>
+        <span v-if="(control === 'group' || control === 'action') && !progress" class="gx-row__desc">{{ presentedRow.value }}</span>
+        <div v-if="progress" class="gx-row__progress"><div class="gx-progress" role="progressbar" :aria-label="row.label + ' progress'" aria-valuemin="0" :aria-valuenow="progress.step" :aria-valuemax="progress.steps" :aria-valuetext="progress.text"><div class="gx-progress__fill" :style="{ width: (progress.step / progress.steps * 100) + '%' }"></div></div><span class="gx-progress__text" role="status" aria-live="polite">{{ progress.text }}</span></div>
+        <p v-if="headline" class="gx-row__headline" :class="'gx-row__headline--' + headline.tone">{{ headline.text }}</p>
+        <pre v-if="logText" ref="terminal" class="gx-terminal" role="log" aria-live="off" aria-atomic="false" :aria-label="row.label + ' output'" tabindex="0" @scroll="onLogScroll">{{ logText }}</pre>
       </div>
       <button v-if="control !== 'slider' && showDefault && !row.heading" type="button"
           class="gx-btn gx-btn--tonal gx-setting-default" :disabled="dimmed || !row.resetAvailable"

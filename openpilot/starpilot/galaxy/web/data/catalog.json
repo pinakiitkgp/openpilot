@@ -201,6 +201,14 @@
           "availability": "local-only"
         }
       ]
+    },
+    {
+      "name": "EPS Flasher",
+      "path": "/eps_flash",
+      "icon": "bi-lightning-charge",
+      "description": "Flash Honda and Acura EPS firmware from an .rwd image, with a dry run first",
+      "availability": "local-only",
+      "visibility": "authenticated"
     }
   ]
 }

@@ -4,7 +4,9 @@ from unittest.mock import Mock
 from openpilot.common.test import require_value
 from openpilot.starpilot.galaxy.settings import ContextSource
 from pathlib import Path
+import json
 import tempfile
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -80,7 +82,7 @@ class TestControllerFeature(unittest.TestCase):
     self.cp = interfaces[HONDA.HONDA_FIT_4G].get_non_essential_params(HONDA.HONDA_FIT_4G)
     self.assertEqual(self.cp.lateralTuning.which(), 'torque')
     self.assertEqual(self.require_row().choices, ('Stock Controller', 'StarPilot Controller'))
-    self.assertEqual(self.require_row().value, 'StarPilot Controller')
+    self.assertEqual(self.require_row().value, 'Stock Controller')   # StarPilot Controller is not available on Honda
     learning = self.require_row('ForceAutoTuneOff')
     self.assertEqual(learning.label, 'Use StarPilot Auto Learn')
     self.assertEqual(learning.value, 'On')
@@ -89,6 +91,52 @@ class TestControllerFeature(unittest.TestCase):
     self.assertFalse(read_preference(self.params, self.cp).enabled)
     self.assertIsNone(self.params.get('ForceAutoTuneOff'))
     self.assertIsNone(self.params.get(DOCUMENT_KEY))
+
+  def test_honda_starpilot_controller_is_grayed_out_and_refused(self):
+    from openpilot.starpilot.car.honda import steer_learner
+    from openpilot.starpilot.ui.controller_feature import HONDA_OTHER_REASON, HONDA_REASON, HONDA_TORQUE_REASON
+    for learner in (True, False):
+      for vehicle, expected in ((HONDA.HONDA_FIT_4G, HONDA_REASON + HONDA_TORQUE_REASON), (HONDA.HONDA_CIVIC, HONDA_REASON + HONDA_OTHER_REASON)):
+        with self.subTest(learner=learner, vehicle=vehicle), mock.patch.object(steer_learner, 'enabled', return_value=learner):
+          self.cp = interfaces[vehicle].get_non_essential_params(vehicle)
+          row = self.require_row()
+          self.assertIn('StarPilot Controller', row.choices)   # shown, but apply() refuses it
+          self.assertEqual(row.value, 'Stock Controller' if vehicle == HONDA.HONDA_FIT_4G else row.value)
+          self.assertNotEqual(row.value, 'StarPilot Controller')
+          self.assertEqual(row.reason, expected)
+          self.assertEqual('steering learner' in row.reason, vehicle == HONDA.HONDA_FIT_4G)
+          self.assertEqual(row.disabled_choices, ('StarPilot Controller',))   # drawn grayed and unselectable
+          self.assertFalse(self.owner.apply(replace(required_change(row), value='StarPilot Controller')))
+          self.assertIsNone(self.params.get(DOCUMENT_KEY))
+
+  def test_honda_selection_never_resolves_to_starpilot(self):
+    from openpilot.starpilot.lateral.controller_selection import default_selection, replace_mode, selection_from_bytes
+    from openpilot.starpilot.car.honda import steer_learner
+    for learner in (True, False):
+      with mock.patch.object(steer_learner, 'enabled', return_value=learner):
+        for vehicle in (HONDA.HONDA_FIT_4G, HONDA.HONDA_CIVIC):
+          with self.subTest(learner=learner, vehicle=vehicle):
+            cp = interfaces[vehicle].get_non_essential_params(vehicle)
+            self.assertEqual(default_selection(cp).mode, ControllerMode.STANDARD)
+            saved = replace_mode(None, cp, ControllerMode.STARPILOT, force_torque=vehicle == HONDA.HONDA_CIVIC)
+            selected = selection_from_bytes(cp, saved)
+            self.assertEqual((selected.mode, selected.force_torque), (ControllerMode.STANDARD, vehicle == HONDA.HONDA_CIVIC))
+    self.cp = interfaces[HONDA.HONDA_CIVIC].get_non_essential_params(HONDA.HONDA_CIVIC)
+    self.params.put(DOCUMENT_KEY, json.loads(replace_mode(None, self.cp, ControllerMode.STARPILOT, force_torque=True)), block=True)
+    self.assertEqual(self.require_row().value, 'Torque Controller')
+
+  def test_starpilot_controller_stays_selectable_off_honda(self):
+    from openpilot.starpilot.car.honda import steer_learner
+    from openpilot.starpilot.lateral.controller_selection import default_selection
+    with mock.patch.object(steer_learner, 'enabled', return_value=True):
+      for vehicle in (HYUNDAI.HYUNDAI_IONIQ_6, TOYOTA.TOYOTA_COROLLA_TSS2):
+        with self.subTest(vehicle=vehicle):
+          self.cp = interfaces[vehicle].get_non_essential_params(vehicle)
+          self.assertEqual(default_selection(self.cp).mode, ControllerMode.STARPILOT)
+          row = self.require_row()
+          self.assertEqual(row.disabled_choices, ())
+          self.assertEqual((row.value, row.choices), ('StarPilot Controller', ('Stock Controller', 'StarPilot Controller')))
+          self.assertIn('next drive', row.reason)
 
   def test_subaru_hides_learning_with_saved_preference_and_torque_controller(self):
     from opendbc.car.interfaces import CarInterfaceBase
@@ -121,7 +169,7 @@ class TestControllerFeature(unittest.TestCase):
     self.assertEqual(self.cp.lateralTuning.which(), 'pid')
     original = self.cp.as_reader().as_builder().to_bytes()
     self.assertEqual(self.require_row().choices, ('Stock Controller', 'Torque Controller', 'StarPilot Controller'))
-    self.assertEqual(self.require_row().value, 'Stock Controller')
+    self.assertEqual(self.require_row().value, 'Torque Controller')   # a PID Honda defaults to the stock torque controller
     self.assertIsNone(self.row('ForceAutoTuneOff'))
     self.assertTrue(read_preference(self.params, self.cp).enabled)
     self.assertIsNone(self.params.get('ForceAutoTuneOff'))

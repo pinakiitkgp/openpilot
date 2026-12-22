@@ -34,7 +34,7 @@ class LaneChangePolicy:
   auto_lane_change: bool = False
   auto_delay_s: float = 1.0
   minimum_lane_width_m: float = DEFAULT_LANE_WIDTH_M
-  close_gap: bool = False
+  close_gap: bool = True  # default On (owner 2026-12-17); an explicitly saved closeGap false still reads Off
   close_gap_seconds: float = 0.75
   duration_s: float = 3.0 + 25.0 / 9.0
   turn_signal_guidance: bool = True

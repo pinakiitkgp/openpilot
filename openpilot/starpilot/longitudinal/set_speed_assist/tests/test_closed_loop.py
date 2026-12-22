@@ -21,7 +21,7 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL as DT
 from openpilot.selfdrive.controls.lib.longitudinal_planner import get_cruise_accel
 from openpilot.starpilot.longitudinal.set_speed_assist.approach import approach_accel, approach_ceiling
-from openpilot.starpilot.longitudinal.set_speed_assist.controller import LIFT_FALL, SetSpeedAssistController, op_long_cruise_jerk
+from openpilot.starpilot.longitudinal.set_speed_assist.controller import LIFT_FALL, RISE_JERK, SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.tests.helpers import ENGAGED, FakeParams, build_sm, plan_ramp
 
 V_PREF = 20.  # m/s, the model's own pace
@@ -93,9 +93,8 @@ class TestClosedLoop(unittest.TestCase):
     # the model never brakes in this run, so the lift never takes the gain's faster drop
     log = simulate(True)
     lift = log[:, 3] - log[:, 2]
-    jerk = np.diff(lift) / DT
-    self.assertGreaterEqual(jerk.min(), -LIFT_FALL - 1e-6)
-    self.assertLessEqual(jerk.max(), op_long_cruise_jerk(0.) + 1e-6)
+    self.assertGreaterEqual((np.diff(lift) / DT).min(), -LIFT_FALL - 1e-6)
+    self.assertLessEqual((np.diff(log[:, 3]) / DT).max(), RISE_JERK + 1e-6)  # the candidate's rise
     self.assertGreaterEqual(lift.min(), 0.)
 
   def test_yields_to_a_slowdown_within_half_a_second(self):

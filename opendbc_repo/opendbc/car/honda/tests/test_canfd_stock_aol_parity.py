@@ -9,6 +9,8 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, HondaFlags
 from openpilot.common.prefix import OpenpilotPrefix
 
+pytestmark = pytest.mark.usefixtures("stock_pid_startup")
+
 IDENTITIES = (CAR.HONDA_CRV_6G, CAR.HONDA_PILOT_4G, CAR.HONDA_PASSPORT_4G,
               CAR.ACURA_MDX_4G_MMR, CAR.ACURA_TLX_2G_MMR)
 

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from opendbc.car.honda.values import CAR, HondaFlags
 import openpilot.starpilot.car.honda.xcp_radar_logger as xcp_mod
+from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
   NUM_SLOTS,
   REC0,
@@ -54,7 +55,7 @@ def test_decode_flags_and_seed_key():
     "conf_band": "low",
     "ghost": False,
     "in_path": True,
-    "trust_accel": False,
+    "trust_accel": True,
   }
   assert decode_flags(0xE0C0, 0x0400, 20) == {
     "stage": "measured",
@@ -69,6 +70,8 @@ def test_decode_flags_and_seed_key():
   assert decode_flags(0xA0C0, 0x0400, 20)["trust_accel"] is False
   assert decode_flags(0x6080, 0x0000, 0)["stage"] == "birth"
   assert decode_flags(0xE0E0, 0x0400, 20)["ghost"] is True
+  assert decode_flags(0xE0E0, 0x0400, 20)["trust_accel"] is False
+  assert decode_flags(0xF060, 0x0400, 20)["trust_accel"] is False
   assert decode_flags(0xE0C0, 0x0400, 4)["trust_accel"] is False
 
 
@@ -563,347 +566,6 @@ def test_fast_inactive_probe_when_op_lead_unmatched():
   logger.close()
 
 
-def test_wayb_1hz_probe_reads_a150_bases_and_preserves_lead_rate(monkeypatch):
-  rows = _capture_events(monkeypatch)
-  monkeypatch.setattr(xcp_mod, "WAYB_PROBE_ENABLED", True)  # Way B is off by default (Peter 2026-11-23); this test exercises the inert probe code
-  ram = bytearray(NUM_SLOTS * STRIDE)
-  _write_slot(ram, 4, {"x": 32.0, "vx": -1.5, "ax": -0.8, "y": 0.1, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 35, "qual": 25, "cls": 85})
-
-  assert not any(name.startswith("WAYB_PTR_") for name in dir(xcp_mod))
-  assert not hasattr(xcp_mod, "WAYB_SEL_CAM_OFFSET")
-  assert not hasattr(xcp_mod, "WAYB_P_WIN_START")
-  assert not hasattr(xcp_mod, "WAYB_T1_DUMP_CHUNK_SIZE")
-  t1_base = 0x40032AEC
-  out18_base = 0x4003681C
-  p_base = 0x400397FC
-  t1_slot = 7
-  assert xcp_mod.WAYB_DEFAULT_T1_BASE == t1_base
-  assert xcp_mod.WAYB_DEFAULT_OUT18_BASE == out18_base
-  assert xcp_mod.WAYB_DEFAULT_P_BASE == p_base
-
-  # Mock bounded A150 SRAM for P (0x400397FC), core T1[7], and OUT18[0..31]+16.
-  t1_slot7 = bytearray(bytes((i & 0xFF) for i in range(104)))
-  t1_slot7[24:30] = (
-    int(round(32.0 * 128)).to_bytes(2, "big", signed=True)
-    + (0).to_bytes(2, "big", signed=True)
-    + int(round(-1.5 * 256)).to_bytes(2, "big", signed=True)
-  )
-  t1_slot7[40:44] = int(round(-15.0 * 256)).to_bytes(2, "big", signed=True) + (0).to_bytes(2, "big", signed=True)
-  t1_slot7[86:92] = (0x8800).to_bytes(2, "big") + bytes([0, 0, 0, 4])
-  out18_table = {s: bytes([0, 0]) for s in range(32)}
-  out18_table[t1_slot] = bytes([22, 0x03])
-
-  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
-  logger = XcpRadarLogger(cp, probe_wayb=True)
-  assert logger._wayb_probe_enabled is True
-  t = _unlock_logger(logger, 1_000_000_000, v_ego=15.0)
-  rd = SimpleNamespace(points=[SimpleNamespace(trackId=22, dRel=28.6, yRel=0.1, vRel=-1.5)])
-
-  wayb_p0_reads = 0
-  lead_kin_reads = 0
-  for i in range(180):  # 3.6 s at 20 ms RTT
-    if i >= 15:
-      logger.observe_radar_tracks(rd, t)
-    sends = logger.next_can_sends(t)
-    if sends:
-      pkt = bytes(sends[0].dat)
-      sz = pkt[1]
-      addr = int.from_bytes(pkt[4:8], "big")
-      if REC0 <= addr < REC0 + NUM_SLOTS * STRIDE:
-        off = addr - REC0
-        if (off // STRIDE) == 4 and (off % STRIDE) == 16 and i >= 20:
-          lead_kin_reads += 1
-        rep = b"\xFF" + bytes(ram[off : off + sz])
-      elif addr == p_base + 2 and sz == 7:
-        wayb_p0_reads += 1
-        rep = b"\xFF" + bytes([0x00, 0x01, 0x00, 0x02, 5, t1_slot, 0])
-      elif (t1_base + 104 * t1_slot) <= addr and (addr + sz) <= (t1_base + 104 * (t1_slot + 1)):
-        off = addr - (t1_base + 104 * t1_slot)
-        assert (off, sz) in ((24, 6), (40, 4), (86, 6))
-        rep = b"\xFF" + bytes(t1_slot7[off : off + sz])
-      elif sz == 2 and ((addr - out18_base) % 18) == 16 and 0 <= ((addr - out18_base) // 18) < 32:
-        s = (addr - out18_base) // 18
-        rep = b"\xFF" + out18_table[s]
-      else:
-        raise AssertionError(f"Unexpected XCP probe address {addr:#x} size={sz}")
-      logger.observe_can([(t, [(XCP_DTO, rep, XCP_BUS)])], t + 19_000_000, v_ego=15.0)
-    t += 20_000_000
-
-  assert logger.state == "READY"
-  logger.close()
-
-  assert 3 <= wayb_p0_reads <= 4
-  assert lead_kin_reads >= 45
-  wb = rows[-1].get("wayb_probe")
-  assert wb is not None
-  assert "ptrs_raw" not in wb
-  assert "sel_cam_id" not in wb and "sel_flags" not in wb and "sel_state" not in wb
-  assert "p_win" not in wb and "t1_dump" not in wb
-  assert wb["t1_base"] == hex(t1_base)
-  assert wb["out18_base"] == hex(out18_base)
-  assert wb["p_base"] == hex(p_base)
-  assert wb["p0_valid"] == 5
-  assert wb["p0_t1_slot"] == t1_slot
-  assert wb["p0_slot_queried"] == t1_slot
-  assert wb["t1_x_raw"] == int(round(32.0 * 128))
-  assert wb["t1_vx28_raw"] == int(round(-1.5 * 256))
-  assert wb["t1_vx40_raw"] == int(round(-15.0 * 256))
-  assert wb["t1_flags"] == 0x8800
-  assert wb["t1_valid"] == 4
-  assert wb["out18_cam_id"] == 22
-  assert wb["out18_cam_flags"] == 0x03
-  assert len(wb["out18_scan"]) == 4
-  assert wb["last_err"] is None
-  assert wb["last_err_addr"] is None
-
-
-def test_wayb_1hz_probe_idle_oob_slot_and_error_isolation(monkeypatch):
-  rows = _capture_events(monkeypatch)
-  monkeypatch.setattr(xcp_mod, "WAYB_PROBE_ENABLED", True)  # Way B is off by default (Peter 2026-11-23); this test exercises the inert probe code
-  ram = bytearray(NUM_SLOTS * STRIDE)
-  _write_slot(ram, 4, {"x": 32.0, "vx": -1.5, "ax": -0.8, "y": 0.1, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 35, "qual": 25, "cls": 85})
-
-  t1_base = 0x40032AEC
-  out18_base = 0x4003681C
-  slot0_t1 = bytes(104)
-
-  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
-  logger = XcpRadarLogger(cp, probe_wayb=True)
-  t = _unlock_logger(logger, 1_000_000_000, v_ego=15.0)
-  rd = SimpleNamespace(points=[SimpleNamespace(trackId=22, dRel=28.6, yRel=0.1, vRel=-1.5)])
-
-  # Round 1: idle p0 (p0_valid=0, p0_t1_slot=255) -> must query slot 0 (slot_source="idle0")
-  # Round 2: out-of-range slot (p0_valid=1, p0_t1_slot=32) -> must clamp/fallback to slot 0 (slot_source="idle0")
-  # Round 3: XCP 0xFE error on p0 -> must log last_err="fe22", last_err_addr="0x400397fe", clear _wayb_queue, stay READY
-  p0_replies = [
-    b"\xFF" + bytes([0x00, 0x00, 0x00, 0x00, 0, 255, 0]),
-    b"\xFF" + bytes([0x00, 0x01, 0x00, 0x02, 1, 32, 0]),
-    b"\xFE\x22",
-  ]
-  p0_round = 0
-  seen_slot0_t1 = 0
-  seen_slot0_out18 = 0
-
-  for i in range(160):  # 3.2 s at 20 ms RTT
-    if i >= 10:
-      logger.observe_radar_tracks(rd, t)
-    sends = logger.next_can_sends(t)
-    if sends:
-      pkt = bytes(sends[0].dat)
-      sz = pkt[1]
-      addr = int.from_bytes(pkt[4:8], "big")
-      if REC0 <= addr < REC0 + NUM_SLOTS * STRIDE:
-        off = addr - REC0
-        rep = b"\xFF" + bytes(ram[off : off + sz])
-      elif addr == 0x400397FE and sz == 7:
-        rep = p0_replies[min(p0_round, len(p0_replies) - 1)]
-        p0_round += 1
-      elif t1_base <= addr and (addr + sz) <= t1_base + 104:
-        off = addr - t1_base
-        assert (off, sz) in ((24, 6), (40, 4), (86, 6))
-        if off == 24:
-          seen_slot0_t1 += 1
-        rep = b"\xFF" + slot0_t1[off : off + sz]
-      elif sz == 2 and ((addr - out18_base) % 18) == 16 and 0 <= ((addr - out18_base) // 18) < 32:
-        if addr == out18_base + 16:
-          seen_slot0_out18 += 1
-        rep = b"\xFF" + bytes(2)
-      else:
-        raise AssertionError(f"Out-of-bounds or unexpected Way B address {addr:#x} size={sz}")
-      logger.observe_can([(t, [(XCP_DTO, rep, XCP_BUS)])], t + 19_000_000, v_ego=15.0)
-    t += 20_000_000
-
-  assert logger.state == "READY"
-  assert p0_round >= 3
-  assert seen_slot0_t1 == 2
-  assert seen_slot0_out18 == 3  # 2 core out18 reads + 1 round-1 out18_scan read on slot 0
-  assert len(logger._wayb_queue) == 0
-  logger.close()
-
-  wb = rows[-1].get("wayb_probe")
-  assert wb is not None
-  assert wb["p0_slot_queried"] == 0
-  assert wb["slot_source"] == "idle0"
-  assert wb["last_err"] == "fe22"
-  assert wb["last_err_addr"] == "0x400397fe"
-  assert wb["updated_ns"] > 0
-
-  # Verify first-read 0xFE error alone sets updated_ns > 0 and emits wayb_probe
-  rows.clear()
-  logger2 = XcpRadarLogger(cp, probe_wayb=True)
-  t2 = _unlock_logger(logger2, 1_000_000_000, v_ego=15.0)
-  for _ in range(30):
-    sends = logger2.next_can_sends(t2)
-    if sends:
-      pkt = bytes(sends[0].dat)
-      sz = pkt[1]
-      addr = int.from_bytes(pkt[4:8], "big")
-      if REC0 <= addr < REC0 + NUM_SLOTS * STRIDE:
-        rep = b"\xFF" + bytes(ram[addr - REC0 : addr - REC0 + sz])
-      elif addr == 0x400397FE:
-        rep = b"\xFE\x22"
-      else:
-        raise AssertionError(f"Unexpected address {addr:#x}")
-      logger2.observe_can([(t2, [(XCP_DTO, rep, XCP_BUS)])], t2 + 19_000_000, v_ego=15.0)
-    t2 += 20_000_000
-  assert logger2.state == "READY"
-  assert len(logger2._wayb_queue) == 0
-  logger2.close()
-  wb2 = rows[-1].get("wayb_probe")
-  assert wb2 is not None and wb2["last_err"] == "fe22" and wb2["last_err_addr"] == "0x400397fe" and wb2["updated_ns"] > 0
-
-  # Verify 0xFE error on an out18_scan read (o18s:1) drops only the rest of round 1 and advances cursor in round 2
-  rows.clear()
-  logger3 = XcpRadarLogger(cp, probe_wayb=True)
-  t3 = _unlock_logger(logger3, 1_000_000_000, v_ego=15.0)
-  p0_count = 0
-  r1_out18_slots: list[int] = []
-  r2_out18_slots: list[int] = []
-  saw_r1_core = False
-  scan_err_addr = out18_base + 18 * 1 + 16  # 0x4003683e (o18s:1)
-  for _ in range(95):  # 1.9 s -> completes rounds 1 and 2 before round 3 starts at +2.0 s
-    sends = logger3.next_can_sends(t3)
-    if sends:
-      pkt = bytes(sends[0].dat)
-      sz = pkt[1]
-      addr = int.from_bytes(pkt[4:8], "big")
-      if REC0 <= addr < REC0 + NUM_SLOTS * STRIDE:
-        rep = b"\xFF" + bytes(ram[addr - REC0 : addr - REC0 + sz])
-      elif addr == 0x400397FE and sz == 7:
-        p0_count += 1
-        rep = b"\xFF" + bytes([0, 0, 0, 0, 0, 255, 0])
-      elif t1_base <= addr and (addr + sz) <= t1_base + 104:
-        off = addr - t1_base
-        assert (off, sz) in ((24, 6), (40, 4), (86, 6))
-        if p0_count == 1 and off == 24:
-          saw_r1_core = True
-        rep = b"\xFF" + slot0_t1[off : off + sz]
-      elif sz == 2 and ((addr - out18_base) % 18) == 16 and 0 <= ((addr - out18_base) // 18) < 32:
-        s = (addr - out18_base) // 18
-        if p0_count == 1:
-          r1_out18_slots.append(s)
-        elif p0_count == 2:
-          r2_out18_slots.append(s)
-        rep = b"\xFE\x22" if addr == scan_err_addr else b"\xFF" + bytes(2)
-      else:
-        raise AssertionError(f"Unexpected address {addr:#x} size={sz}")
-      logger3.observe_can([(t3, [(XCP_DTO, rep, XCP_BUS)])], t3 + 19_000_000, v_ego=15.0)
-    t3 += 20_000_000
-  assert logger3.state == "READY"
-  assert len(logger3._wayb_queue) == 0
-  logger3.close()
-  assert p0_count == 2
-  assert saw_r1_core
-  assert r1_out18_slots == [0, 0, 1]  # core slot 0 + o18s:0 + o18s:1 (0xFE drops o18s:2..3)
-  assert r2_out18_slots == [0, 4, 5, 6, 7]  # core slot 0 + o18s:4..7
-  wb3 = rows[-1].get("wayb_probe")
-  assert wb3 is not None and wb3["last_err"] == "fe22" and wb3["last_err_addr"] == hex(scan_err_addr)
-  assert [s for s, _, _ in wb3["out18_scan"]] == [4, 5, 6, 7]
-
-
-def test_wayb_1hz_out18_scan_locks_inlane_lead_slot_and_releases_on_change(monkeypatch):
-  rows = _capture_events(monkeypatch)
-  monkeypatch.setattr(xcp_mod, "WAYB_PROBE_ENABLED", True)  # Way B is off by default (Peter 2026-11-23); this test exercises the inert probe code
-  ram = bytearray(NUM_SLOTS * STRIDE)
-  _write_slot(ram, 4, {"x": 28.4, "vx": -1.0, "ax": -0.2, "y": 0.2, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 35, "qual": 25, "cls": 85})
-
-  t1_base = 0x40032AEC
-  out18_base = 0x4003681C
-  lead_slot = 13
-
-  t1_tables: dict[int, bytearray] = {s: bytearray(104) for s in range(32)}
-  t1_tables[lead_slot][24:30] = (
-    int(round(25.0 * 128)).to_bytes(2, "big", signed=True)
-    + (0).to_bytes(2, "big", signed=True)
-    + int(round(0.2 * 128)).to_bytes(2, "big", signed=True)
-  )
-  t1_tables[lead_slot][40:44] = int(round(-1.0 * 256)).to_bytes(2, "big", signed=True) + (0).to_bytes(2, "big", signed=True)
-  t1_tables[lead_slot][86:92] = (0x4C50).to_bytes(2, "big") + bytes([0, 0, 0, 4])
-
-  out18_table: dict[int, bytes] = {s: bytes([0, 0]) for s in range(32)}
-  out18_table[lead_slot] = bytes([42, 0x40])
-
-  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
-  logger = XcpRadarLogger(cp, probe_wayb=True)
-  t = _unlock_logger(logger, 1_000_000_000, v_ego=15.0)
-  rd = SimpleNamespace(points=[SimpleNamespace(trackId=42, dRel=25.0, yRel=0.2, vRel=-1.0)])
-
-  # Phase 1: 6.2 s (6 rounds) while p0 is idle -> round 4 scans slots 12..15, locking slot=13 on rounds 5..6
-  phase1_snapshots: list[dict] = []
-  last_snap_upd = 0
-  for i in range(310):
-    if i >= 10:
-      logger.observe_radar_tracks(rd, t)
-    sends = logger.next_can_sends(t)
-    if sends:
-      pkt = bytes(sends[0].dat)
-      sz = pkt[1]
-      addr = int.from_bytes(pkt[4:8], "big")
-      if REC0 <= addr < REC0 + NUM_SLOTS * STRIDE:
-        rep = b"\xFF" + bytes(ram[addr - REC0 : addr - REC0 + sz])
-      elif addr == 0x400397FE and sz == 7:
-        rep = b"\xFF" + bytes([0, 0, 0, 0, 0, 255, 0])
-      elif t1_base <= addr and (addr + sz) <= t1_base + 32 * 104:
-        s = (addr - t1_base) // 104
-        off = (addr - t1_base) % 104
-        assert (off, sz) in ((24, 6), (40, 4), (86, 6))
-        rep = b"\xFF" + bytes(t1_tables[s][off : off + sz])
-      elif sz == 2 and ((addr - out18_base) % 18) == 16 and 0 <= ((addr - out18_base) // 18) < 32:
-        rep = b"\xFF" + out18_table[(addr - out18_base) // 18]
-      else:
-        raise AssertionError(f"Unexpected address {addr:#x} size={sz}")
-      logger.observe_can([(t, [(XCP_DTO, rep, XCP_BUS)])], t + 19_000_000, v_ego=15.0)
-    wb_cur = rows[-1].get("wayb_probe") if rows else None
-    if wb_cur and wb_cur["updated_ns"] != last_snap_upd:
-      last_snap_upd = wb_cur["updated_ns"]
-      phase1_snapshots.append(wb_cur)
-    t += 20_000_000
-
-  locked = [w for w in phase1_snapshots if w.get("slot_source") == "lead_scan"]
-  assert len(locked) >= 2
-  last_locked = locked[-1]
-  assert "p_win" not in last_locked and "t1_dump" not in last_locked
-  assert last_locked["lead_slot"] == lead_slot
-  assert last_locked["lead_cam_id"] == 42
-  assert last_locked["p0_slot_queried"] == lead_slot
-  assert last_locked["t1_x_raw"] == int(round(25.0 * 128))
-  assert last_locked["t1_vx40_raw"] == int(round(-1.0 * 256))
-  assert last_locked["t1_flags"] == 0x4C50
-
-  # Phase 2: clear OUT18[13] and run 2 more rounds -> must release lock back to idle0 / slot 0
-  out18_table[lead_slot] = bytes([0, 0])
-  for _ in range(110):
-    logger.observe_radar_tracks(rd, t)
-    sends = logger.next_can_sends(t)
-    if sends:
-      pkt = bytes(sends[0].dat)
-      sz = pkt[1]
-      addr = int.from_bytes(pkt[4:8], "big")
-      if REC0 <= addr < REC0 + NUM_SLOTS * STRIDE:
-        rep = b"\xFF" + bytes(ram[addr - REC0 : addr - REC0 + sz])
-      elif addr == 0x400397FE and sz == 7:
-        rep = b"\xFF" + bytes([0, 0, 0, 0, 0, 255, 0])
-      elif t1_base <= addr and (addr + sz) <= t1_base + 32 * 104:
-        s = (addr - t1_base) // 104
-        off = (addr - t1_base) % 104
-        assert (off, sz) in ((24, 6), (40, 4), (86, 6))
-        rep = b"\xFF" + bytes(t1_tables[s][off : off + sz])
-      elif sz == 2 and ((addr - out18_base) % 18) == 16 and 0 <= ((addr - out18_base) // 18) < 32:
-        rep = b"\xFF" + out18_table[(addr - out18_base) // 18]
-      else:
-        raise AssertionError(f"Unexpected address {addr:#x} size={sz}")
-      logger.observe_can([(t, [(XCP_DTO, rep, XCP_BUS)])], t + 19_000_000, v_ego=15.0)
-    t += 20_000_000
-
-  wb_rel = rows[-1].get("wayb_probe")
-  assert wb_rel is not None
-  assert wb_rel["lead_slot"] is None
-  assert wb_rel["lead_cam_id"] is None
-  assert wb_rel["slot_source"] == "idle0"
-  assert wb_rel["p0_slot_queried"] == 0
-  logger.close()
-
-
 def test_match_openpilot_tracks_keeps_locked_closing_lead_and_railed_u11():
   cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
   logger = XcpRadarLogger(cp)
@@ -1050,6 +712,7 @@ def test_fast_assist_shm_gated_by_param_and_skipped_on_card_loop_when_io_thread_
     passive=False,
     dashcamOnly=False,
   )
+  cp_with_radar_fw(cp)  # the assist gate needs the connected radar FW to match the unlock state's
 
   ui_off = tmp_path / "points_off.json"
   assist_off = tmp_path / "assist_off.json"
@@ -1205,7 +868,7 @@ def test_kin_changed_ns_and_value_changes_counter_skip_duplicate_reads(monkeypat
   logger.close()
 
 
-def test_timeout_drain_discards_late_wayb_reply_without_corrupting_lead_kin(monkeypatch, tmp_path):
+def test_timeout_drain_discards_late_reply_without_corrupting_lead_kin(monkeypatch, tmp_path):
   _capture_events(monkeypatch)
   ram = bytearray(NUM_SLOTS * STRIDE)
   _write_slot(ram, 4, {"x": 32.0, "vx": -1.5, "ax": -0.8, "y": 0.1, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 35, "qual": 25, "cls": 85})
@@ -1213,7 +876,6 @@ def test_timeout_drain_discards_late_wayb_reply_without_corrupting_lead_kin(monk
   cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
   logger = XcpRadarLogger(
     cp,
-    probe_wayb=True,
     shm_path=tmp_path / "points.json",
     assist_shm_path=tmp_path / "assist.json",
     assist_fast_publish=True,
@@ -1241,22 +903,20 @@ def test_timeout_drain_discards_late_wayb_reply_without_corrupting_lead_kin(monk
   assert logger.slot_cache[4]["Vx_raw"] == int(round(-1.5 * 256))
   logger._assist_shm_dirty = False
 
-  # Simulate in-flight 6-byte WAYB t1_kin read timing out at 150 ms, followed by its late reply at 160 ms.
+  # Simulate an in-flight 6-byte F4 read of a non-lead slot timing out at 150 ms, followed by its late reply at 160 ms.
   t_sent = t + 20_000_000
   with logger._lock:
-    logger.in_flight = ("WAYB", "t1_kin", xcp_mod.WAYB_DEFAULT_T1_BASE + 104 * 7 + 24, 6, t_sent)
-    logger._wayb_queue.append(("t1_vx", xcp_mod.WAYB_DEFAULT_T1_BASE + 104 * 7 + 40, 4))
+    logger.in_flight = ("F4", 7, 16, 6, t_sent)
 
   t_to = t_sent + xcp_mod.F4_TIMEOUT_NS
   assert logger.next_can_sends(t_to) == []
   assert logger.in_flight is None
   assert logger.consecutive_f4_timeouts == 1
-  assert len(logger._wayb_queue) == 0
 
   # During the 50 ms drain window, next_can_sends must stay silent so no fresh F4 CTO is in flight.
   assert logger.next_can_sends(t_to + 1_000_000) == []
 
-  # Late 6-byte WAYB t1_kin reply arrives 10 ms after timeout (160 ms after t_sent) and must be discarded.
+  # Late 6-byte kin reply arrives 10 ms after timeout (160 ms after t_sent) and must be discarded.
   t_late = t_to + 10_000_000
   late_t1_reply = (
     b"\xFF"
@@ -1312,7 +972,7 @@ def test_timeout_and_drain_discard_counters_logged_in_20hz_event(monkeypatch):
   _write_slot(ram, 4, {"x": 32.0, "vx": -1.5, "ax": -0.8, "y": 0.1, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 35, "qual": 25, "cls": 85})
 
   cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
-  logger = XcpRadarLogger(cp, probe_wayb=True)
+  logger = XcpRadarLogger(cp)
   t = _unlock_logger(logger, 1_000_000_000, v_ego=15.0)
   for _ in range(15):
     sends = logger.next_can_sends(t)
@@ -1325,19 +985,18 @@ def test_timeout_and_drain_discard_counters_logged_in_20hz_event(monkeypatch):
       logger.observe_can([(t, [(XCP_DTO, rep, XCP_BUS)])], t + 10_000_000, v_ego=15.0)
     t += 20_000_000
 
-  # 1) WAYB timeout -> wayb_timeout_count=1, consecutive_f4_timeouts=1, logged while consecutive > 0.
+  # 1) F4 timeout -> f4_timeout_count=1, consecutive_f4_timeouts=1, logged while consecutive > 0.
   t_wb = t + 20_000_000
   with logger._lock:
-    logger.in_flight = ("WAYB", "t1_kin", xcp_mod.WAYB_DEFAULT_T1_BASE + 24, 6, t_wb)
+    logger.in_flight = ("F4", 7, 16, 6, t_wb)
   t_wb_to = t_wb + xcp_mod.F4_TIMEOUT_NS
   assert logger.next_can_sends(t_wb_to) == []
-  assert logger.wayb_timeout_count == 1
+  assert logger.f4_timeout_count == 1
   assert logger.consecutive_f4_timeouts == 1
   epoch1 = max(t_wb_to + 5_000_000, logger.last_log_ns + xcp_mod.EPOCH_NS)
   logger.observe_can([], epoch1, v_ego=15.0)
-  assert rows[-1]["wayb_timeouts"] == 1
   assert rows[-1]["consecutive_f4_timeouts"] == 1
-  assert rows[-1]["f4_timeouts"] == 0
+  assert rows[-1]["f4_timeouts"] == 1
   assert rows[-1]["handshake_timeouts"] == 0
   assert rows[-1]["drain_discards"] == 0
 
@@ -1351,13 +1010,13 @@ def test_timeout_and_drain_discard_counters_logged_in_20hz_event(monkeypatch):
   logger.observe_can([(t_after_drain, [(XCP_DTO, b"\xFF" + bytes(6), XCP_BUS)])], t_after_drain, v_ego=15.0)
   assert logger.drain_discard_count == 1
 
-  # 2) F4 timeout -> f4_timeout_count=1, consecutive_f4_timeouts=2; late 0xFE during drain -> drain_discards=2, stays READY.
+  # 2) F4 timeout -> f4_timeout_count=2, consecutive_f4_timeouts=2; late 0xFE during drain -> drain_discards=2, stays READY.
   t_f4 = t_after_drain + 5_000_000
   with logger._lock:
     logger.in_flight = ("F4", 4, 16, 6, t_f4)
   t_f4_to = t_f4 + xcp_mod.F4_TIMEOUT_NS
   assert logger.next_can_sends(t_f4_to) == []
-  assert logger.f4_timeout_count == 1
+  assert logger.f4_timeout_count == 2
   assert logger.consecutive_f4_timeouts == 2
   logger.observe_can([(t_f4_to + 10_000_000, [(XCP_DTO, b"\xFE\x22", XCP_BUS)])], t_f4_to + 10_000_000, v_ego=15.0)
   assert logger.drain_discard_count == 2
@@ -1397,8 +1056,7 @@ def test_timeout_and_drain_discard_counters_logged_in_20hz_event(monkeypatch):
   logger.observe_can([], epoch2, v_ego=15.0)
   ev = rows[-1]
   assert ev["consecutive_f4_timeouts"] == 0
-  assert ev["f4_timeouts"] == 1
-  assert ev["wayb_timeouts"] == 1
+  assert ev["f4_timeouts"] == 2
   assert ev["handshake_timeouts"] == 1
   assert ev["drain_discards"] == 2
   logger.close()
@@ -1524,179 +1182,6 @@ def test_inpath_fallback_lead_not_starved_by_offpath_op_match(monkeypatch):
   logger2.close()
 
 
-def test_cutin_prio1_outranks_far_inpath_preempts_near_moving_and_yields_wayb(monkeypatch):
-  rows = _capture_events(monkeypatch)
-  monkeypatch.setattr(xcp_mod, "WAYB_PROBE_ENABLED", True)  # Way B is off by default (Peter 2026-11-23); this test exercises the inert probe code
-  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
-  logger = XcpRadarLogger(cp, probe_wayb=True)
-  logger.state = "READY"
-  logger.last_v_ego = 18.0
-  t0 = 20_000_000_000
-
-  def _seed(s: int, *, x: float, y: float, vx: float, vy: float, flags: int = 0xE0C0, kin_ts: int = t0, lat_ts: int = t0) -> None:
-    logger.slot_cache[s].update({
-      "X_raw": int(round(x * 128)),
-      "Y_raw": int(round(y * 128)),
-      "Vx_raw": int(round(vx * 256)),
-      "Vy_raw": int(round(vy * 256)),
-      "age": 30,
-      "flags": flags,
-      "subflags": 0x0400 if abs(y) < 1.8 else 0x0000,
-      "flags_updated_ns": t0,
-      "age_updated_ns": t0,
-      "lat_updated_ns": lat_ts,
-      "kin_updated_ns": kin_ts,
-      "qual_updated_ns": t0,
-    })
-    logger.active_slots[s] = logger.slot_cache[s]
-
-  # slot 2: matched in-path op_lead
-  # slot 7: near CAN-matched laterally moving cut-in (d=24 m, y=3.2 m, vy=-0.5 m/s)
-  # slot 8: closer laterally steady CAN-matched adjacent (d=20 m, y=-3.2 m, vy=0.0 m/s)
-  # slot 9: far CAN-matched slot (d=60 m, y=3.0 m, vy=-0.6 m/s)
-  # slot 10: far unmatched in-path slot (d=70 m, y=0.5 m, vy=0.0 m/s)
-  # slot 11: stale near_moving_other competing for bandwidth (kin_age = 500 ms)
-  _seed(2, x=45.0, y=0.2, vx=-1.0, vy=0.0)
-  _seed(7, x=24.0, y=3.2, vx=-2.0, vy=-0.5)
-  _seed(8, x=20.0, y=-3.2, vx=-1.5, vy=0.0)
-  _seed(9, x=60.0, y=3.0, vx=-2.0, vy=-0.6)
-  _seed(10, x=70.0, y=0.5, vx=-1.0, vy=0.0)
-  _seed(11, x=35.0, y=-4.5, vx=-1.0, vy=0.0, kin_ts=t0 - 500_000_000, lat_ts=t0 - 500_000_000)
-
-  # 1) Ranking: near moving cut-in (slot 7) wins prio[1] over far in-path (10), far match (9), and steady match (8).
-  logger._op_lead_slot = 2
-  logger._op_matched_slots = [2, 8, 9, 7]
-  assert logger._select_priority_slots_locked() == [2, 7]
-
-  # 2) Scheduler anti-starvation vs meta promotion:
-  # When another near_moving_other (slot 11) is stale on kin/lat, it runs ahead of cut-in slot 7 at 110 ms.
-  logger._last_probe_seq = logger._read_seq
-  logger.slot_cache[7]["kin_updated_ns"] = t0 - xcp_mod.LEAD2_KIN_INTERVAL_NS
-  assert logger._next_read_task_locked(t0) == (11, 22, 6)
-
-  # Once near_moving_others are fresh on kin/lat (only stale on meta), cut-in slot 7 runs kin/lat ahead of meta.
-  logger.slot_cache[11]["kin_updated_ns"] = t0
-  logger.slot_cache[11]["lat_updated_ns"] = t0
-  logger.slot_cache[11]["age_updated_ns"] = t0 - 1_500_000_000
-  assert logger._next_read_task_locked(t0) == (7, 16, 6)
-  logger.slot_cache[7]["kin_updated_ns"] = t0
-  logger.slot_cache[7]["lat_updated_ns"] = t0 - xcp_mod.LEAD2_LAT_INTERVAL_NS
-  assert logger._next_read_task_locked(t0) == (7, 22, 6)
-
-  # Non-cut-in prio[1] (far off-path d=60 m, y=8.0 m) does NOT preempt near_moving_others meta (slot 11).
-  logger.slot_cache[7]["lat_updated_ns"] = t0
-  logger._op_matched_slots = [2, 12]
-  _seed(12, x=60.0, y=8.0, vx=-1.5, vy=0.0, kin_ts=t0 - xcp_mod.LEAD2_KIN_INTERVAL_NS - 50_000_000)
-  assert logger._select_priority_slots_locked() == [2, 12]
-  assert logger._next_read_task_locked(t0) == (11, 2, 6)
-
-  # 3) Direct Way B cut-in yield in _build_next_cto_locked: primary urgency stays False;
-  # yields single Way B read when cut-in prio[1] kin_age >= 140 ms while leaving _wayb_queue queued.
-  logger._tx_armed = True
-  logger._tx_armed_ns = t0 - 1_000_000_000
-  logger.in_flight = None
-  logger.slot_cache[2]["kin_updated_ns"] = t0
-  logger._op_matched_slots = [2, 7]
-  wayb_entry = ("t1_kin", xcp_mod.WAYB_DEFAULT_T1_BASE + 24, 6)
-  logger._wayb_queue.append(wayb_entry)
-  logger.slot_cache[7]["kin_updated_ns"] = t0 - (xcp_mod.CUTIN_WAYB_YIELD_NS - 1_000_000)
-  assert logger._primary_lead_urgent_locked(t0) is False
-  assert logger._build_next_cto_locked(t0) is not None
-  assert logger.in_flight is not None and logger.in_flight[0] == "WAYB"
-  assert len(logger._wayb_queue) == 0
-
-  logger.in_flight = None
-  logger._wayb_queue.append(wayb_entry)
-  logger.slot_cache[7]["kin_updated_ns"] = t0 - xcp_mod.CUTIN_WAYB_YIELD_NS
-  assert logger._primary_lead_urgent_locked(t0) is False
-  assert logger._build_next_cto_locked(t0) is not None
-  assert logger.in_flight is not None and logger.in_flight[:4] == ("F4", 7, 16, 6)
-  assert len(logger._wayb_queue) == 1
-
-  logger.in_flight = None
-  logger._op_matched_slots = [2, 12]
-  logger.slot_cache[12]["kin_updated_ns"] = t0 - 500_000_000
-  assert logger._build_next_cto_locked(t0) is not None
-  assert logger.in_flight is not None and logger.in_flight[0] == "WAYB"
-  logger.close()
-
-  # 4) End-to-end 3.6 s loop at 20 ms RTT: Way B still completes rounds and cut-in prio[1] stays fresh (<200 ms)
-  # despite 4 competing near_moving_others and 1 Hz Way B rounds.
-  rows.clear()
-  ram = bytearray(NUM_SLOTS * STRIDE)
-  _write_slot(ram, 2, {"x": 42.0, "vx": -1.0, "ax": 0.0, "y": 0.1, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 35, "qual": 25, "cls": 85})
-  _write_slot(ram, 7, {"x": 22.0, "vx": -2.5, "ax": -0.2, "y": 2.9, "vy": -0.6, "flags": 0xE0C0, "sub": 0x0000, "age": 25, "qual": 25, "cls": 80})
-  for s in range(12, 16):
-    _write_slot(
-      ram,
-      s,
-      {"x": 20.0 + s, "vx": -1.5, "ax": 0.0, "y": -4.2 if s % 2 == 0 else 4.5, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0000, "age": 20, "qual": 20, "cls": 70},
-    )
-
-  t1_base = xcp_mod.WAYB_DEFAULT_T1_BASE
-  out18_base = xcp_mod.WAYB_DEFAULT_OUT18_BASE
-  p_base = xcp_mod.WAYB_DEFAULT_P_BASE
-  t1_slot = 7
-  t1_slot7 = bytearray(104)
-  t1_slot7[86:92] = (0x8800).to_bytes(2, "big") + bytes([0, 0, 0, 4])
-
-  e2e = XcpRadarLogger(cp, probe_wayb=True)
-  t = _unlock_logger(e2e, 1_000_000_000, v_ego=18.0)
-  t_unlock = t
-  rd = SimpleNamespace(points=[
-    SimpleNamespace(trackId=101, dRel=38.6, yRel=0.1, vRel=-1.0),
-    SimpleNamespace(trackId=202, dRel=18.6, yRel=2.9, vRel=-2.5),
-  ])
-
-  wayb_p0_reads = 0
-  probe: list[float] = []  # true per-tick kin age of cut-in slot 7 (ms), independent of snapshot cadence
-  lead_probe: list[float] = []  # true per-tick kin age of primary lead slot 2 (ms)
-  for i in range(180):  # 3.6 s at 20 ms RTT
-    if i >= 15:
-      e2e.observe_radar_tracks(rd, t)
-    sends = e2e.next_can_sends(t)
-    if sends:
-      pkt = bytes(sends[0].dat)
-      sz = pkt[1]
-      addr = int.from_bytes(pkt[4:8], "big")
-      if REC0 <= addr < REC0 + NUM_SLOTS * STRIDE:
-        off = addr - REC0
-        rep = b"\xFF" + bytes(ram[off : off + sz])
-      elif addr == p_base + 2 and sz == 7:
-        wayb_p0_reads += 1
-        rep = b"\xFF" + bytes([0x00, 0x01, 0x00, 0x02, 5, t1_slot, 0])
-      elif (t1_base + 104 * t1_slot) <= addr and (addr + sz) <= (t1_base + 104 * (t1_slot + 1)):
-        off = addr - (t1_base + 104 * t1_slot)
-        rep = b"\xFF" + bytes(t1_slot7[off : off + sz])
-      elif sz == 2 and ((addr - out18_base) % 18) == 16 and 0 <= ((addr - out18_base) // 18) < 32:
-        rep = b"\xFF" + (bytes([101, 0x03]) if ((addr - out18_base) // 18) == t1_slot else bytes(2))
-      else:
-        raise AssertionError(f"Unexpected XCP probe address {addr:#x} size={sz}")
-      e2e.observe_can([(t, [(XCP_DTO, rep, XCP_BUS)])], t + 19_000_000, v_ego=18.0)
-    if t >= t_unlock + 1_200_000_000:
-      with e2e._lock:
-        probe.append((t - e2e.slot_cache[7]["kin_updated_ns"]) / 1e6)
-        lead_probe.append((t - e2e.slot_cache[2]["kin_updated_ns"]) / 1e6)
-    t += 20_000_000
-
-  assert wayb_p0_reads >= 3
-  post = [r for r in rows if r["mono_ns"] >= t_unlock + 1_200_000_000]
-  assert len(post) >= 40
-  assert all(r["lead"] is not None and r["lead"]["slot"] == 2 and r["lead"]["stage"] == "measured" for r in post)
-  assert max(r["lead"]["kin_age_ms"] for r in post) <= 120.0
-  assert max(lead_probe) <= 120.0
-  cutin_targets = [next((tgt for tgt in r["targets"] if tgt["slot"] == 7), None) for r in post]
-  assert all(tgt is not None for tgt in cutin_targets)
-  cutin_ka = sorted(tgt["kin_age_ms"] for tgt in cutin_targets if tgt is not None)
-  # Anti-starvation fair share keeps competing near_moving_others alive (tested above) while
-  # direct Way B yield + CUTIN_URGENT_KIN_NS floor hold cut-in p50 <= 140 ms and true per-tick max <= 400 ms.
-  assert cutin_ka[len(cutin_ka) // 2] <= 140.0
-  assert sum(1 for ka in cutin_ka if ka > 200.0) <= 12
-  assert cutin_ka[-1] <= 400.0
-  assert max(probe) <= 400.0
-  e2e.close()
-
-
 def _capture_all(monkeypatch) -> list[tuple[str, dict]]:
   rows: list[tuple[str, dict]] = []
   monkeypatch.setattr(xcp_mod.cloudlog, "event", lambda name, **kw: rows.append((name, kw)))
@@ -1706,7 +1191,7 @@ def _capture_all(monkeypatch) -> list[tuple[str, dict]]:
 def _ready_logger(monkeypatch):
   rows = _capture_all(monkeypatch)
   cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
-  logger = XcpRadarLogger(cp, probe_wayb=True)
+  logger = XcpRadarLogger(cp)
   t = _unlock_logger(logger, 1_000_000_000, v_ego=15.0)
   rows.clear()
   with logger._lock:
@@ -1750,43 +1235,6 @@ def test_20hz_grid_stall_does_not_burst(monkeypatch):
   logger.close()
 
 
-def test_xcp_reads_records_f4_wayb_timeout(monkeypatch):
-  logger, rows, t = _ready_logger(monkeypatch)
-  t += 1_000_000_000
-  with logger._lock:
-    logger._next_reads_flush_ns = t + 250_000_000  # hold the first flush so all 3 records land in one event
-  # F4 reply: sent at t, received 7 ms later
-  with logger._lock:
-    logger.in_flight = ("F4", 4, 16, 6, t)
-  logger.observe_can([(t, [(XCP_DTO, b"\xFF" + bytes([1, 2, 3, 4, 5, 6]), XCP_BUS)])], t + 7_000_000, v_ego=15.0)
-  # Way B reply
-  tw = t + 20_000_000
-  with logger._lock:
-    logger.in_flight = ("WAYB", "t1_kin", xcp_mod.WAYB_DEFAULT_T1_BASE + 24, 3, tw)
-  logger.observe_can([(tw, [(XCP_DTO, b"\xFF" + bytes([0xAA, 0xBB, 0xCC]), XCP_BUS)])], tw + 9_000_000, v_ego=15.0)
-  # F4 timeout
-  tt = tw + 100_000_000
-  with logger._lock:
-    logger.in_flight = ("F4", 5, 20, 2, tt)
-  t_to = tt + xcp_mod.F4_TIMEOUT_NS
-  assert logger.next_can_sends(t_to) == []
-  assert not [r for r in rows if r[0] == "xcp_reads"]  # nothing flushed before the grid time
-  logger.observe_can([], t_to + 300_000_000, v_ego=15.0)
-  reads = [kw for n, kw in rows if n == "xcp_reads"]
-  assert len(reads) == 1
-  ev = reads[0]
-  assert ev["n"] == 3 and ev["dropped"] == 0 and ev["debug"] is True
-  assert ev["base_ns"] == t + 7_000_000
-  r0, r1, r2 = ev["records"]
-  assert r0 == [0, 0, 7000, 4, 16, 6, "010203040506"]
-  assert r1 == [1, (tw + 9_000_000 - ev["base_ns"]) // 1000, 9000, "t1_kin", xcp_mod.WAYB_DEFAULT_T1_BASE + 24, 3, "aabbcc"]
-  assert r2 == [2, (t_to - ev["base_ns"]) // 1000, xcp_mod.F4_TIMEOUT_NS // 1000, "F4", 5, 20, 2]
-  # buffer was swapped: no repeat flush, no event while empty
-  logger.observe_can([], t_to + 900_000_000, v_ego=15.0)
-  assert len([1 for n, _ in rows if n == "xcp_reads"]) == 1
-  logger.close()
-
-
 def test_xcp_reads_overflow_counts_dropped(monkeypatch):
   logger, rows, t = _ready_logger(monkeypatch)
   t += 1_000_000_000
@@ -1827,7 +1275,7 @@ def test_20hz_event_kwargs_keys_unchanged(monkeypatch):
   assert evs
   assert set(evs[0]) == {
     "mono_ns", "v_ego", "lead", "targets", "op_tracks", "consecutive_f4_timeouts",
-    "f4_timeouts", "wayb_timeouts", "handshake_timeouts", "drain_discards", "debug",
+    "f4_timeouts", "handshake_timeouts", "drain_discards", "debug",
   }
   logger.close()
 
@@ -1934,29 +1382,8 @@ def test_cutin_protect_yields_to_init_after_guard_wait(monkeypatch):
   logger.close()
 
 
-def test_wayb_probe_disabled_by_default_issues_zero_reads(monkeypatch):
-  _capture_events(monkeypatch)
-  assert xcp_mod.WAYB_PROBE_ENABLED is False
-  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
-  logger = XcpRadarLogger(cp, probe_wayb=True)
-  assert logger._wayb_probe_enabled is False
-  logger.state = "READY"
-  logger.last_v_ego = 18.0
-  t0 = 20_000_000_000
-  logger._wayb_queue.append(("t1_kin", xcp_mod.WAYB_DEFAULT_T1_BASE + 24, 6))
-  for i in range(200):
-    now = t0 + i * 20_000_000
-    logger.in_flight = None
-    logger._build_next_cto_locked(now)
-    if logger.in_flight is not None:
-      assert logger.in_flight[0] != "WAYB"
-  assert logger._next_wayb_task_locked(t0) is None
-  assert logger._wayb_pending_locked(t0 + 5_000_000_000) is False
-
-
-def test_build_cto_skips_lead_urgent_ranking_when_wayb_off_and_keeps_read_order(monkeypatch):
-  # Step 1 read-efficiency (2026-11-23): the cheap Way B check runs first, so with Way B off the lead-urgent ranking
-  # is not evaluated per read; the chosen read is the plain scheduler's choice.
+def test_build_cto_skips_lead_urgent_ranking_and_keeps_read_order(monkeypatch):
+  # Step 1 read-efficiency (2026-11-23): the lead-urgent ranking is not evaluated per read; the chosen read is the plain scheduler's choice.
   logger, seed, t0 = _protect_logger(monkeypatch)
   logger._tx_armed = True
   logger._tx_armed_ns = 0
@@ -1972,19 +1399,6 @@ def test_build_cto_skips_lead_urgent_ranking_when_wayb_off_and_keeps_read_order(
   slot, off, size = expected
   assert logger.in_flight[:4] == ("F4", slot, off, size)
   assert pkt == bytes([0xF4, size, 0x00, 0x00]) + (xcp_mod.REC0 + xcp_mod.STRIDE * slot + off).to_bytes(4, "big")
-  logger.close()
-
-
-def test_build_cto_lead_urgent_still_preempts_wayb_when_enabled(monkeypatch):
-  monkeypatch.setattr(xcp_mod, "WAYB_PROBE_ENABLED", True)  # Way B is off by default; this checks the operand order keeps lead priority
-  logger, seed, t0 = _protect_logger(monkeypatch)
-  logger._wayb_probe_enabled = True
-  logger._tx_armed = True
-  logger._tx_armed_ns = 0
-  logger._wayb_queue.append(("t1_kin", xcp_mod.WAYB_DEFAULT_T1_BASE + 24, 6))
-  logger.slot_cache[2]["kin_updated_ns"] = t0 - xcp_mod.LEAD_KIN_INTERVAL_NS
-  logger._build_next_cto_locked(t0)
-  assert logger.in_flight[:4] == ("F4", 2, 16, 6)
   logger.close()
 
 
@@ -2063,8 +1477,8 @@ def test_pipeline_issues_second_cto_only_while_first_outstanding_and_caps_at_dep
 
 def _sched_state(logger):
   return (logger._read_seq, logger._last_probe_seq, logger.scan_cursor, logger._stationary_init_skip_count,
-          logger._wayb_last_round_ns, list(logger._protect_hist), list(logger._init_queue),
-          sorted(logger._init_queued), dict(logger._init_stamp), list(logger._wayb_queue))
+          list(logger._protect_hist), list(logger._init_queue),
+          sorted(logger._init_queued), dict(logger._init_stamp))
 
 
 def test_pipeline_second_request_must_target_a_different_slot_offset(monkeypatch):
@@ -2368,20 +1782,19 @@ def test_depth2_accepted_reply_resets_the_mismatch_streak():
 
 
 def test_0xfe_with_outstanding_tail_arms_the_quiet_drain_and_clear_session_keeps_it():
-  for cmd in ("F4", "WAYB"):
-    lg, seed, t0 = _protect_logger(__import__("pytest").MonkeyPatch())
-    lg._pipeline_depth = 2
-    head = ("F4", 5, 16, 6, t0) if cmd == "F4" else ("WAYB", "t1_kin", REC0, 6, t0)
-    lg._arm_outstanding_locked(head)
-    lg._arm_outstanding_locked(("F4", 7, 22, 6, t0))
-    lg._process_dto_locked(b"\xFE\x20", t0 + 1_000_000)
-    assert lg._outstanding_count_locked() == 0
-    assert lg._timeout_drain_until_ns == t0 + 1_000_000 + xcp_mod.F4_TIMEOUT_DRAIN_NS
-    lg._process_dto_locked(b"\xFF" + bytes(6), t0 + 2_000_000)  # the dropped tail's reply is discarded
-    assert lg.drain_discard_count == 1
-    lg._clear_session_locked("NEED_CONNECT")
-    assert lg._timeout_drain_until_ns == t0 + 1_000_000 + xcp_mod.F4_TIMEOUT_DRAIN_NS
-    lg.close()
+  lg, seed, t0 = _protect_logger(__import__("pytest").MonkeyPatch())
+  lg._pipeline_depth = 2
+  head = ("F4", 5, 16, 6, t0)
+  lg._arm_outstanding_locked(head)
+  lg._arm_outstanding_locked(("F4", 7, 22, 6, t0))
+  lg._process_dto_locked(b"\xFE\x20", t0 + 1_000_000)
+  assert lg._outstanding_count_locked() == 0
+  assert lg._timeout_drain_until_ns == t0 + 1_000_000 + xcp_mod.F4_TIMEOUT_DRAIN_NS
+  lg._process_dto_locked(b"\xFF" + bytes(6), t0 + 2_000_000)  # the dropped tail's reply is discarded
+  assert lg.drain_discard_count == 1
+  lg._clear_session_locked("NEED_CONNECT")
+  assert lg._timeout_drain_until_ns == t0 + 1_000_000 + xcp_mod.F4_TIMEOUT_DRAIN_NS
+  lg.close()
 
 
 def test_depth2_probe_cursor_stays_on_a_blocked_slot():
@@ -2557,7 +1970,6 @@ def test_crv_tla_depth2_widens_18_and_24_and_does_not_mutate_civic_globals(monke
   lg = XcpRadarLogger(cp_crv, pipeline_depth=2)
   lg.state = "READY"
   lg.last_v_ego = 18.0
-  assert (lg._wayb_t1_base, lg._wayb_out18_base, lg._wayb_p_base) == (0x40030818, 0x40034358, 0x40039834)
   assert (xcp_mod.ARRAY_B_BASE, xcp_mod.REC0) == (0x400371A4, 0x400371B4)
 
   t0 = 20_000_000_000
@@ -2608,3 +2020,48 @@ def test_crv_tla_depth2_widens_18_and_24_and_does_not_mutate_civic_globals(monke
   lg_civic = XcpRadarLogger(cp_civic)
   assert (lg_civic._array_b_base, lg_civic._rec0, lg_civic._kin_offset, lg_civic._lat_offset) == (0x400371A4, 0x400371B4, 16, 22)
   lg_civic.close()
+
+
+def test_dto_frames_returns_only_xcp_dto_payloads():
+  """Reader fast path: only bus-XCP_BUS/XCP_DTO payloads survive, order preserved, others skipped."""
+  from openpilot.cereal import log
+
+  def _event(frames):
+    msg = log.Event.new_message()
+    can = msg.init("can", len(frames))
+    for i, (addr, src, dat) in enumerate(frames):
+      can[i].address = addr
+      can[i].src = src
+      can[i].dat = dat
+    return msg.to_bytes()
+
+  evs = [
+    _event([(XCP_DTO, XCP_BUS, b"\x01\x02"), (XCP_DTO, XCP_BUS + 1, b"\xff"), (0x123, XCP_BUS, b"\xee")]),
+    _event([]),
+    _event([(XCP_DTO, XCP_BUS, b"\x03")]),
+  ]
+  assert xcp_mod._dto_frames(evs) == [b"\x01\x02", b"\x03"]
+  assert xcp_mod._dto_frames([]) == []
+
+
+def test_emptied_slot_is_not_published_as_a_target():
+  # An emptied radar slot reads X/Vx/Ax all zero while lateral/flags (polled separately) still hold old target state.
+  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
+  logger = XcpRadarLogger(cp)
+  t0 = 2_000_000_000
+  base = {
+    "Y_raw": int(round(0.2 * 128)), "Vy_raw": 0, "age": 80, "flags": 0xE0D0, "subflags": 0, "qual": 128, "cls_conf": 128,
+    "kin_updated_ns": t0 - 6_000_000, "lat_updated_ns": t0 - 60_000_000, "age_updated_ns": t0 - 60_000_000,
+    "flags_updated_ns": t0 - 60_000_000, "updated_ns": t0 - 6_000_000, "last_rtt_ns": 10_000_000,
+  }
+  logger.slot_cache[9].update({**base, "X_raw": 0, "Vx_raw": 0, "Ax_raw": 0, "radar_track_id": 2273})
+  logger.active_slots[9] = logger.slot_cache[9]
+  logger.slot_cache[20].update({**base, "X_raw": int(round(7.8 * 128)), "Vx_raw": int(round(0.56 * 256)), "Ax_raw": 0, "radar_track_id": 2287})
+  logger.active_slots[20] = logger.slot_cache[20]
+  # A target with nonzero range and zero speed/accel is still a valid target.
+  logger.slot_cache[21].update({**base, "X_raw": int(round(4.3 * 128)), "Vx_raw": 0, "Ax_raw": 0, "radar_track_id": 2288})
+  logger.active_slots[21] = logger.slot_cache[21]
+  with logger._lock:
+    _, _, targets, _ = logger._collect_targets_locked(t0)
+  assert sorted(t["slot"] for t in targets) == [20, 21]
+  logger.close()

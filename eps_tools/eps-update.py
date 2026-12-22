@@ -1,4 +1,5 @@
 import gzip
+import json
 import math
 import os
 import struct
@@ -12,6 +13,29 @@ from rwd_format.x5a import x5a
 from panda import Panda
 from opendbc.car.uds import UdsClient, SESSION_TYPE, ACCESS_TYPE, ROUTINE_CONTROL_TYPE, ROUTINE_IDENTIFIER_TYPE, DATA_IDENTIFIER_TYPE, RESET_TYPE, NegativeResponseError, MessageTimeoutError
 from unittest import mock
+
+# --events: one machine-readable line per milestone, for the Galaxy flasher (flash_worker.py). Human output is unchanged.
+EVENT_PREFIX = "@@EPS_EVENT "
+_EVENTS = False
+_LAST_DOWNLOAD_EMIT = 0.0
+
+
+def emit(event, **fields):
+  if _EVENTS:
+    print(EVENT_PREFIX + json.dumps({"event": event, **fields}), flush=True)
+
+
+def checksum_detail(fw):
+  """What check_rwd verified for this image, in a few words (validate_fw has already passed)."""
+  from check_rwd import is_t6z, rom_crc_definitions, shadow_family
+  if is_t6z(fw):
+    return "V850 bank sums OK · validate sum OK"
+  parts = ["sum OK", "negative-sum OK"]
+  if rom_crc_definitions(fw):
+    parts.append("ROM CRC OK")
+  if shadow_family(fw):
+    parts.append("monitor shadows OK")
+  return " · ".join(parts)
 
 # Honda EPS firmware decryption-key DID. Not present in stock opendbc
 # DATA_IDENTIFIER_TYPE (only the old flasher-branch opendbc defined it).
@@ -65,6 +89,7 @@ def transfer_block(uds_client, seq, data, retries):
       if attempt == retries:
         raise
       print(f"\n  block {seq:#04x}: no reply, resending ({attempt + 1}/{retries})")
+      emit("resend", seq=seq, attempt=attempt + 1, retries=retries)
 
 
 def auto_int(i):
@@ -170,6 +195,7 @@ def request_seed(uds_client, timeout_s):
     attempt += 1
     try:
       seed = uds_client.security_access(ACCESS_TYPE.REQUEST_SEED)
+      emit("seed_granted", attempts=attempt, waited_s=round(time.monotonic() - started))
       if attempt > 1:
         print(f"  seed granted after {time.monotonic() - started:.0f}s ({attempt} attempts)")
       return seed
@@ -179,11 +205,13 @@ def request_seed(uds_client, timeout_s):
       reason = SEED_DELAY_NRCS[e.error_code]
       remaining = deadline - time.monotonic()
       if remaining <= 0:
+        emit("seed_locked", reason=reason, attempts=attempt, timeout_s=timeout_s)
         print(f"  still refused ({reason}) after {timeout_s:.0f}s over {attempt} attempts.")
         print("  The EPS security-access lockout has not expired. Leave the ignition ON")
         print("  (engine OFF) and retry with a longer --seed-timeout.")
         raise
       wait = min(SEED_RETRY_INTERVAL_S, remaining)
+      emit("seed_wait", reason=reason, attempt=attempt, wait_s=round(wait), remaining_s=round(remaining), timeout_s=timeout_s)
       print(f"  attempt {attempt}: {reason} — waiting {wait:.0f}s "
             f"({remaining:.0f}s of {timeout_s:.0f}s budget left)")
       keep_session_alive(uds_client, wait)
@@ -193,8 +221,22 @@ def leave_diagnostic_session(uds_client):
   try:
     uds_client.diagnostic_session_control(SESSION_TYPE.DEFAULT)
     print("Returned EPS to default diagnostic session.")
+    emit("session_exit", how="default")
+  except NegativeResponseError as e:
+    # The V850 RAM loader refuses 10 01 once a flash has started (7F 10 7E); 11 01 or a power cycle are its only exits,
+    # and until then the EPS gives no assist. After a failed write the reset boots the recovery server (same IDs), so
+    # the flash can be retried straight away.
+    print(f"EPS refused the default session ({e}); resetting it (11 01).")
+    try:
+      uds_client.ecu_reset(RESET_TYPE.HARD)
+      print("EPS reset.")
+      emit("session_exit", how="reset")
+    except Exception as e2:
+      print(f"Could not reset the EPS ({e2}) — power-cycle the car.")
+      emit("session_exit", how="failed")
   except Exception as e:
     print(f"Could not return EPS to default session ({e}) — power-cycle the car.")
+    emit("session_exit", how="failed")
 
 
 if __name__ == "__main__":
@@ -207,22 +249,35 @@ if __name__ == "__main__":
   parser.add_argument("--seed-timeout", default=DEFAULT_SEED_TIMEOUT_S, type=float,
                       help=f"Seconds to keep retrying the security-access seed request while the EPS "
                            f"reports a delay/lockout (default {DEFAULT_SEED_TIMEOUT_S:.0f})")
+  parser.add_argument("--events", action="store_true", help=f"Also print '{EVENT_PREFIX}<json>' progress lines (Galaxy flasher)")
   args = parser.parse_args()
+  _EVENTS = args.events
 
+  emit("stage", stage="validate")
   try:
     fw = x5a(read_file(args.rwd))
     validate_fw(fw)
   except (OSError, ValueError) as e:
+    emit("checksums", ok=False, detail=str(e))
+    emit("error", stage="validate", message=f"Image validation failed: {e}", kind="ValidationError")
     raise SystemExit(f"Image validation failed: {e}") from e
+  emit("checksums", ok=True, detail=checksum_detail(fw))
 
   print(fw)
 
   can_addr = get_can_address(fw)
   print(f"Connecting to CAN address 0x{can_addr:08X}")
-  uds_client = get_uds_client(can_addr, args.bus, args.mock)
+  emit("stage", stage="tester_present")
+  try:
+    uds_client = get_uds_client(can_addr, args.bus, args.mock)
+  except SystemExit as e:
+    emit("error", stage="connect", message=str(e), kind="PandaError")
+    raise
+  emit("client", real=not isinstance(uds_client, mock.Mock), can_addr=can_addr, bus=args.bus)
   # --danger must never proceed on the mock fallback — it would "succeed" without
   # programming the EPS.
   if args.danger and isinstance(uds_client, mock.Mock):
+    emit("error", stage="connect", message="--danger requires a real Panda connection (got mock client)")
     raise SystemExit("ERROR: --danger requires a real Panda connection (got mock client)")
 
   debug_output = list()
@@ -230,20 +285,24 @@ if __name__ == "__main__":
   if v850 and not isinstance(uds_client, mock.Mock):
     space_consecutive_frames(uds_client, V850_CF_SPACING_S)
 
-  print("tester present ...")
-  uds_client.tester_present()
-
   try:
+    print("tester present ...")
+    uds_client.tester_present()
+
     print("Getting software version")
+    emit("stage", stage="app_id")
     app_id = uds_client.read_data_by_identifier(DATA_IDENTIFIER_TYPE.APPLICATION_SOFTWARE_IDENTIFICATION)
     print(f"Application Software ID = {app_id}")
+    emit("app_id", value=bytes(app_id).decode("latin-1", "replace").strip("\x00").strip() if app_id else "")
 
     print("Set diagnostic session type to 3 (extended diagnostic)")
+    emit("stage", stage="extended_session")
     data = uds_client.diagnostic_session_control(SESSION_TYPE.EXTENDED_DIAGNOSTIC)
     debug_output = debug_output + [data]
     time.sleep(SESSION_SETTLE_S)
 
     print("Security access request key for seed 1")
+    emit("stage", stage="seed")
     data = request_seed(uds_client, args.seed_timeout)
     debug_output = debug_output + [data]
     secret_key = get_seed_secret(fw, app_id)
@@ -253,10 +312,12 @@ if __name__ == "__main__":
     print("key = ", key)
 
     print("Security access send key for seed 1")
+    emit("stage", stage="send_key")
     data = uds_client.security_access(ACCESS_TYPE.SEND_KEY, key)
     debug_output = debug_output + [data]
 
     print("Set diagnostic session type to programming")
+    emit("stage", stage="programming_session")
     data = uds_client.diagnostic_session_control(SESSION_TYPE.PROGRAMMING)
     debug_output = debug_output + [data]
 
@@ -265,17 +326,22 @@ if __name__ == "__main__":
         # the V850 loader is now running from RAM and refuses 10 01; reset back into the app (nothing erased)
         print("V850: leaving the loader with ECU reset (nothing erased, the app restarts)")
         uds_client.ecu_reset(RESET_TYPE.HARD)
+        emit("session_exit", how="reset")
+      emit("dry_run_ok")
       raise RuntimeError('Safe mode: aborting before mutating actions')
 
     print("Erasing flash")
+    emit("stage", stage="erase")
     data = uds_client.routine_control(ROUTINE_CONTROL_TYPE.START, ROUTINE_IDENTIFIER_TYPE.ERASE_MEMORY)
     debug_output = debug_output + [data]
 
     print("Setting firmware decryption key")
+    emit("stage", stage="set_key")
     data = uds_client.write_data_by_identifier(FLASH_DECRYPTION_KEY, fw.keys)
     debug_output = debug_output + [data]
 
     print("Requesting download")
+    emit("stage", stage="request_download")
     if len(fw.firmware_blocks) != 1:
       raise ValueError("exactly one firmware block is required")
     block = fw.firmware_blocks[0]
@@ -286,7 +352,8 @@ if __name__ == "__main__":
       # A zero chunk would never advance the transfer loop below.
       raise ValueError(f"ECU reported an unusable max block length ({max_chunk_size + 2} bytes)")
 
-    with tqdm.tqdm(total=length, unit='B', unit_scale=True) as t:
+    emit("download", done=0, total=length)
+    with tqdm.tqdm(total=length, unit='B', unit_scale=True, disable=_EVENTS) as t:
       cursor = 0x0
       seq = 1
       while cursor < length:
@@ -298,18 +365,25 @@ if __name__ == "__main__":
         seq = (seq + 1) & 0xFF
         cursor += block_size
         t.update(block_size)
+        if time.monotonic() - _LAST_DOWNLOAD_EMIT >= 0.25 or cursor >= length:
+          _LAST_DOWNLOAD_EMIT = time.monotonic()
+          emit("download", done=cursor, total=length)
 
     print("Requesting transfer exit")
+    emit("stage", stage="transfer_exit")
     data = uds_client.request_transfer_exit()
     debug_output = debug_output + [data]
 
     print("Checking programming dependencies")
+    emit("stage", stage="check_dependencies")
     data = uds_client.routine_control(ROUTINE_CONTROL_TYPE.START, ROUTINE_IDENTIFIER_TYPE.CHECK_PROGRAMMING_DEPENDENCIES)
     debug_output = debug_output + [data]
 
     print("Resetting ECU")
+    emit("stage", stage="reset")
     data = uds_client.ecu_reset(RESET_TYPE.HARD)
     debug_output = debug_output + [data]
+    emit("flash_ok")
 
   except Exception as e:
     expected_abort = isinstance(e, RuntimeError) and str(e) == "Safe mode: aborting before mutating actions"
@@ -317,6 +391,9 @@ if __name__ == "__main__":
       print(str(e))
     else:
       print(traceback.format_exc())
+      if "cursor" in globals() and "length" in globals():
+        emit("download", done=cursor, total=length)  # where the write stopped
+      emit("error", stage="uds", message=f"{type(e).__name__}: {e}", kind=type(e).__name__)
     if not isinstance(uds_client, mock.Mock) and not (v850 and expected_abort):
       leave_diagnostic_session(uds_client)
     # Dry-run intentionally raises here; treat that as success. Any other failure

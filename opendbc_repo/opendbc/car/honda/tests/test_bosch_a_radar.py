@@ -14,6 +14,8 @@ from opendbc.car.honda.radar_interface import RadarInterface
 from opendbc.car.honda.stock_aol import ALT_RADAR_STOCK
 from opendbc.car.honda.values import CAR
 
+pytestmark = pytest.mark.usefixtures("stock_pid_startup")
+
 BOSCH_A_DIRECT_VREL_INVALID = 0x7FE
 
 

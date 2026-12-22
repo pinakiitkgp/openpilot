@@ -2,9 +2,6 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from opendbc.car import gen_empty_fingerprint
-from opendbc.car.honda.interface import CarInterface as HondaInterface
-from opendbc.car.honda.values import CAR as HONDA
 from opendbc.car.structs import car
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
@@ -12,8 +9,7 @@ from openpilot.selfdrive.car.card import Car
 from openpilot.selfdrive.car.tests.publication_fixture import initialize_publication_sources
 from openpilot.selfdrive.car.cruise import CRUISE_LONG_PRESS, VCruiseHelper
 from openpilot.selfdrive.car.tests.test_hyundai_aol import candidate
-from openpilot.starpilot.conditional_mode.manual import read_button_map
-from openpilot.starpilot.controllers.wheel_actions import ACTIONS, CYCLE_FOLLOW_DISTANCE, SCREEN_OFF_ACTION, KEYS, WheelConsumer, WheelPublisher, capture
+from openpilot.starpilot.controllers.wheel_actions import ACTIONS, KEYS, SCREEN_OFF_ACTION, WheelConsumer, WheelPublisher, capture
 
 
 TYPE = car.CarState.ButtonEvent.Type
@@ -57,30 +53,16 @@ def context(tmp_path):
 
 def test_exact_catalog_and_missing_vs_saved_off(context):
   params, _ = context
-  assert sorted(ACTIONS.values()) == list(range(17))
-  assert CYCLE_FOLLOW_DISTANCE == 15  # Existing PBM assignments must survive upgrades.
+  assert sorted(ACTIONS.values()) == [*range(5), *range(6, 16)]
   assert ACTIONS["Toggle Screen Off"] == SCREEN_OFF_ACTION
   assert len(KEYS) == 15
   assert capture(params)['DistanceButtonControl'] == 1
-  assert capture(params)['LongDistanceButtonControl'] == 5
+  assert capture(params)['LongDistanceButtonControl'] == 0
+  params.put('LongDistanceButtonControl', 5, block=True)
+  assert capture(params)['LongDistanceButtonControl'] == 0
   assert capture(params)['VeryLongDistanceButtonControl'] == 6
   params.put('DistanceButtonControl', 0, block=True)
   assert capture(params)['DistanceButtonControl'] == 0
-
-
-@pytest.mark.parametrize('saved', [None, 1, CYCLE_FOLLOW_DISTANCE])
-def test_crv_distance_short_sends_follow_gap_for_default_and_saved_assignments(context, saved):
-  params, _ = context
-  cp = HondaInterface.get_params(HONDA.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
-  if saved is not None:
-    params.put('DistanceButtonControl', saved, block=True)
-  assert read_button_map(params, cp=cp) is not None
-  owner = WheelPublisher(params)
-  owner.observe(params, cp, state(), now_ns=NOW, drive_id=DRIVE)
-  owner.observe(params, cp, state(True), now_ns=NOW + 10_000_000, drive_id=DRIVE)
-  assert owner.observe(params, cp, state(False), now_ns=NOW + 20_000_000, drive_id=DRIVE) == (
-    ('DistanceButtonControl', CYCLE_FOLLOW_DISTANCE),)
-  assert owner.suppress_distance_release
 
 
 def test_screen_off_is_directly_assignable_without_longitudinal_control(context):
@@ -107,6 +89,10 @@ def test_real_distance_short_delivers_once_and_claims_serialized_release(context
   owner.observe(params, cp, state(), now_ns=NOW, drive_id=DRIVE)
   assert not any(action for _, action in owner.observe(params, cp, state(True), now_ns=NOW + 10_000_000, drive_id=DRIVE))
   commands = owner.observe(params, cp, state(False), now_ns=NOW + 20_000_000, drive_id=DRIVE)
+  if code == 5:
+    assert commands == ()
+    assert owner.suppress_distance_release
+    return
   assert commands == ((key, code),)
   assert owner.suppress_distance_release
   assert not any(action for _, action in owner.observe(params, cp, state(), now_ns=NOW + 30_000_000, drive_id=DRIVE))
@@ -114,6 +100,7 @@ def test_real_distance_short_delivers_once_and_claims_serialized_release(context
 
 def test_held_long_then_very_long_exactly_once_no_short_release(context):
   params, cp = context
+  params.put("LongDistanceButtonControl", 2, block=True)
   owner = WheelPublisher()
   owner.observe(params, cp, state(), now_ns=NOW, drive_id=DRIVE)
   observed = []
@@ -121,7 +108,7 @@ def test_held_long_then_very_long_exactly_once_no_short_release(context):
     commands = owner.observe(params, cp, state(True) if frame == 1 else state(),
                              now_ns=NOW + frame * 10_000_000, drive_id=DRIVE)
     observed.extend((frame, key, action) for key, action in commands if action)
-  assert observed == [(CRUISE_LONG_PRESS, 'LongDistanceButtonControl', 5),
+  assert observed == [(CRUISE_LONG_PRESS, 'LongDistanceButtonControl', 2),
                       (CRUISE_LONG_PRESS * 5, 'VeryLongDistanceButtonControl', 6)]
   assert not any(action for _, action in owner.observe(params, cp, state(False),
                 now_ns=NOW + (CRUISE_LONG_PRESS * 5 + 4) * 10_000_000, drive_id=DRIVE))

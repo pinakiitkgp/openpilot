@@ -79,7 +79,22 @@ def test_smooth_launch_does_not_stack_with_crv_ramp(identity):
   assert c.launch_window is not None and c.launch_learner is not None and not c.launch_tune_enabled
   c.observe_orientation((0.0, 0.0, 0.0))
   c.update(*frame(v=0.0), 0.5)
-  assert c.launch_open
+  if c.gas_response is not None:
+    assert c.launch_window is None and c.launch_learner is None and not c.launch_open
+  else:
+    assert c.launch_window is not None and c.launch_learner is not None and not c.launch_tune_enabled
+    assert c.launch_open
+
+
+def test_alt_radar_bosch_a_cars_are_in_bosch_a_and_keep_odyssey_smooth_launch_off():
+  for identity in (CAR.HONDA_ODYSSEY_5G_MMR, CAR.ACURA_RDX_3G_MMR, CAR.ACURA_MDX_4G, CAR.ACURA_TLX_2G):
+    assert identity in BOSCH_A
+    c, _ = make(identity)
+    assert c.brake_edge is not None and c.coast_learner is not None
+    c.set_coast(True)
+    assert c.coast_enabled
+  ody, _ = make(CAR.HONDA_ODYSSEY_5G_MMR)
+  assert ody.gas_response is not None and ody.launch_window is None and ody.launch_learner is None
 
 
 def _launch_factors(c, monkeypatch=None):

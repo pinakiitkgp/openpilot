@@ -111,8 +111,10 @@ FW_VERSIONS = {
       b'39990-TVA-A140\x00\x00',
       b'39990-TVA-A150\x00\x00',
       b'39990-TVA-A160\x00\x00',
+      b'39990+TVA+A150\x00\x00',  # angle PTM image on the stock A150 app
       b'39990+TVA+A160\x00\x00',  # angle PTM image (EPS build 0x15, stock A160 app)
       b'39990-TVA-A340\x00\x00',
+      b'39990+TVA+A340\x00\x00',  # angle PTM image on the stock A340 app
       b'39990-TVA-X030\x00\x00',
       b'39990-TVA-X040\x00\x00',
       b'39990-TVE-H130\x00\x00',
@@ -199,6 +201,7 @@ FW_VERSIONS = {
       b'39990-TBA-A030\x00\x00',
       b'39990+TBA+A030\x00\x00',  # angle PTM image (EPS build 0x0C on)
       b'39990-TBG-A030\x00\x00',
+      b'39990+TBG+A030\x00\x00',  # angle PTM image (EPS build 0x0C on)
       b'39990-TEA-T020\x00\x00',
       b'39990-TEG-A010\x00\x00',
       b'39990+TEG+A010\x00\x00',  # angle PTM image (EPS build 0x0C on)
@@ -470,6 +473,7 @@ FW_VERSIONS = {
       b'77959-TLA-A410\x00\x00',
       b'77959-TLA-A420\x00\x00',
       b'77959-TLA-Q040\x00\x00',
+      b'77959-TLA-X110\x00\x00',
       b'77959-TLA-Z040\x00\x00',
       b'77959-TMM-F040\x00\x00',
     ],
@@ -541,6 +545,7 @@ FW_VERSIONS = {
     ],
     (Ecu.eps, 0x18da30f1, None): [
       b'39990-T5R-C020\x00\x00',
+      b'39990+T5R+C020\x00\x00',  # angle PTM image (EPS build 0x0C on)
       b'39990-T5R-C030\x00\x00',
       b'39990+T5R+C030\x00\x00',  # angle PTM image (EPS build 0x0C on)
     ],

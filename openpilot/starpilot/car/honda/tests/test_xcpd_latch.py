@@ -7,13 +7,14 @@ from typing import Any
 from opendbc.car import gen_empty_fingerprint
 from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
+from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.system.manager import process_config
 
 KEY = "AlphaHondaXcpRadarAssist"
 
 
 def _civic_cp():
-  return HondaInterface.get_params(HondaCAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+  return cp_with_radar_fw(HondaInterface.get_params(HondaCAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False))
 
 
 class _Params:
@@ -57,5 +58,21 @@ def test_xcpd_starts_once_carparams_arrive():
     assert process_config.xcpd_enabled(True, params, empty) is False
     params.on = False  # mid-drive flip after the latch: ignored
     assert process_config.xcpd_enabled(True, params, _civic_cp()) is True
+  finally:
+    process_config._xcpd_latch = None
+
+
+def test_xcpd_stays_off_when_connected_radar_fw_differs_from_unlock_state():
+  # H1: the unlock state belongs to another car's radar (device moved): fail closed, and no radar FW yet = not started yet.
+  params: Any = _Params(True)
+  process_config._xcpd_latch = None
+  try:
+    other = cp_with_radar_fw(_civic_cp(), "36802-OTHER-0000")
+    assert process_config.xcpd_enabled(True, params, other) is False
+    assert process_config.xcpd_enabled(True, params, _civic_cp()) is False  # decided (off) for this drive, like the toggle
+    assert process_config.xcpd_enabled(False, params, _civic_cp()) is False
+    no_fw = HondaInterface.get_params(HondaCAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+    assert process_config.xcpd_enabled(True, params, no_fw) is False  # no radar FW in carFw yet: not decided, not started
+    assert process_config.xcpd_enabled(True, params, _civic_cp()) is True  # decided once a radar FW is there
   finally:
     process_config._xcpd_latch = None

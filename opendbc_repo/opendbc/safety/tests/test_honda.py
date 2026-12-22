@@ -1429,7 +1429,7 @@ class TestHondaNidecProfileAngleSafety(_HondaAngleStandardTests, TestHondaNidecP
 
 class TestHondaNidecCivicLinearAngleSafety(TestHondaNidecProfileAngleSafety):
   """
-    Civic (Nidec, 2016-18: TBA-A030, TEG-A010) on the SH-2A linear-angle EPS build 0x0C, its own row 2 (on-center ratio
+    Civic (Nidec, 2016-18: TBA-A030, TBG-A030, TEG-A010) on the SH-2A linear-angle EPS build 0x0C, its own row 2 (on-center ratio
     14.99 from paramsd on 16 TEG routes). Every Nidec PCM test still runs.
   """
   DBC = "honda_civic_touring_2016_can_generated"
@@ -1688,7 +1688,7 @@ class TestHondaBoschAccordLongLinearAngle(unittest.TestCase):
 
 class TestHondaNidecFitAngleSafety(_HondaAngleStandardTests, TestHondaNidecPcmAltSafety):
   """
-    Fit (T5R-C030) on angle-profile row 7 (PROVISIONAL: its CarSpecs model, no Fit routes): the profile rule (0x6A2 the RX
+    Fit (T5R-C020, T5R-C030) on angle-profile row 7 (PROVISIONAL: its CarSpecs model, no Fit routes): the profile rule (0x6A2 the RX
     check, the vehicle model) on the Nidec hooks with alt SCM messages. Every Nidec alt PCM test still runs.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_FIT]
@@ -1763,6 +1763,7 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
   SAFETY_PARAM = HondaSafetyFlags.BOSCH_LONG
 
   NO_GAS = -30000
+  MIN_GAS = 0
   MAX_GAS = 2000
   MAX_ACCEL = 3.5  # accel is used for brakes, but openpilot can set positive values
   MIN_ACCEL = -3.5
@@ -1796,10 +1797,10 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
 
   def test_gas_safety_check(self):
     for controls_allowed in [True, False]:
-      for gas in np.arange(self.NO_GAS, self.MAX_GAS + 2000, 100):
+      for gas in [*np.arange(self.NO_GAS, self.MAX_GAS + 2000, 100), self.MIN_GAS - 1, self.MIN_GAS, self.MIN_GAS + 1]:
         accel = 0 if gas < 0 else gas / 1000
         self.safety.set_controls_allowed(controls_allowed)
-        send = (controls_allowed and 0 <= gas <= self.MAX_GAS) or gas == self.NO_GAS
+        send = (controls_allowed and self.MIN_GAS <= gas <= self.MAX_GAS) or gas == self.NO_GAS
         self.assertEqual(send, self._tx(self._send_gas_brake_msg(gas, accel)), (controls_allowed, gas, accel))
 
   def test_brake_safety_check(self):
@@ -1818,6 +1819,13 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
         msg = self.packer.make_can_msg_safety("ACC_CONTROL", self.PT_BUS, values)
         self.assertFalse(self._tx(msg), msg=aeb_signals)
       self.assertTrue(self._tx(self._send_gas_brake_msg(self.NO_GAS, 0)))
+
+
+class TestHondaBoschLongOdysseySafety(TestHondaBoschLongSafety, TestHondaBoschAltBrakeSafetyBase):
+  """Covers Honda Bosch Odyssey 5G MMR safety mode with the -60 gas bridge."""
+  SAFETY_PARAM = HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.ODYSSEY_LONG
+  MAX_GAS = 2000
+  MIN_GAS = -60
 
 
 class TestHondaBoschRadarlessSafetyBase(TestHondaBoschSafetyBase, HondaBcanTurnSignalNotSentBase):

@@ -60,6 +60,18 @@ LEAD_DEPARTURE_BOOST_MAX_MS = 3.0 * CV.MPH_TO_MS
 LEAD_DEPARTURE_BOOST_FACTOR = 0.50
 LEAD_DEPARTURE_PLAN_POINTS = 3
 
+# Lead-free set speed (sunnypilot's ICBM never reads a lead: its target is min(cruise, curve, map, speed limit) and stock ACC
+# keeps the gap; sunnypilot/master openpilot/sunnypilot/selfdrive/controls/lib/longitudinal_planner.py:77-86). Here a lead
+# lowers the set speed only while it is slowing for traffic: filtered lead accel below LEAD_SLOWING_ACCEL_MS2, or closing at
+# LEAD_SLOWING_CLOSING_MS or more with LEAD_SLOWING_TTC_S or less to go. Anything else (steady or speeding up) keeps the
+# lead-free planner target and stock ACC follows the lead on its own. Replay evidence only, never driven.
+LEAD_SLOWING_ACCEL_MS2 = -0.3
+LEAD_SLOWING_CLOSING_MS = 1.0
+LEAD_SLOWING_TTC_S = 15.0
+# A plan that wants to go more than this far under the lead's speed is slowing for something other than the lead (red light, stop
+# sign, e2e slowdown) that shouldStop has not flagged yet, so the plan-derived target stays.
+LEAD_FREE_PLAN_BELOW_LEAD_MS = 2.0
+
 # Far lead (stock ACC only; always on for Honda ICBM since STATUS 128): the chill planner's speeds are ICBM's only lead input
 # and they do not come down for a slow or stopped lead 100 m out (route 25e 723-727 s, replay: the plan
 # stayed at the set speed until the lead was 83 m away, then wanted 22 -> 8 m/s in 3 s and the car's own
@@ -277,6 +289,19 @@ def select_icbm_target_speed(v_cruise_kph: float, speed_cluster_ms: float,
       return min(decrease_target_speed_ms, far_lead_target_ms)
 
   return min(target_speed_ms, far_lead_target_ms)
+
+
+def lead_slowing_for_traffic(lead) -> bool:
+  """True when radarState leadOne is decelerating or closing fast enough that the set speed should come down for it."""
+  if lead is None or not getattr(lead, "present", False):
+    return False
+  a_lead, v_rel, d_rel = float(getattr(lead, "aLeadK", 0.0)), float(lead.vRel), float(lead.dRel)
+  if not (math.isfinite(a_lead) and math.isfinite(v_rel) and math.isfinite(d_rel)):
+    return True  # unreadable lead: keep the lead-aware (lower) target
+  if a_lead < LEAD_SLOWING_ACCEL_MS2:
+    return True
+  closing = -v_rel
+  return closing >= LEAD_SLOWING_CLOSING_MS and d_rel <= closing * LEAD_SLOWING_TTC_S
 
 
 def get_lead_coast_buffer_ms(speed_cluster_ms: float, lead_distance_m: float, lead_rel_speed_ms: float) -> float:

@@ -163,6 +163,7 @@ def test_holds_one_connection_and_replaces_it_only_after_an_error():
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs Linux /proc")
 def test_closing_a_router_leaves_no_descriptor_behind():
+  import gc
   import socket
   from jeepney.io.threading import DBusConnection, DBusRouter
 
@@ -173,10 +174,11 @@ def test_closing_a_router_leaves_no_descriptor_behind():
     theirs.close()
 
   cycle()  # anything allocated once is counted in the baseline
+  gc.collect()  # drop descriptors earlier tests left for the collector, so they cannot close mid-count
   before = len(os.listdir("/proc/self/fd"))
   for _ in range(50):
     cycle()
-  assert len(os.listdir("/proc/self/fd")) == before
+  assert len(os.listdir("/proc/self/fd")) <= before  # a leak grows the count; unrelated descriptors may close
 
 
 def test_keeps_home_wifi_only_while_parked_with_the_hotspot_down(monkeypatch):

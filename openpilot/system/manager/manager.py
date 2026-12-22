@@ -18,7 +18,8 @@ from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.nvme_fallback import NvmeFallback
 from openpilot.system.manager.process import ensure_running
-from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.manager.process_config import eps_flash_active, managed_processes
+from openpilot.system.manager.xcp_auto_oneshot import ONESHOT as XCP_AUTO_SETUP
 from openpilot.system.athena.registration import register_at_startup, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
@@ -27,6 +28,21 @@ from openpilot.system import sentry
 from openpilot.starpilot.state_migration import prepare_manager_start
 from openpilot.starpilot.storage import starpilot_storage_root
 from openpilot.starpilot.software import save_me
+
+
+def exit_requests(params: Params, eps_flashing: bool, deferred: set[str]) -> list[str]:
+  """Uninstall/shutdown/reboot requests to act on now. While the Galaxy EPS flasher holds the panda they wait (logged
+  once each): losing power mid-write leaves the EPS without assist. They run as soon as the flash ends."""
+  if not eps_flashing:
+    deferred.clear()
+  requested = [param for param in ("DoUninstall", "DoShutdown", "DoReboot") if params.get_bool(param)]
+  if not eps_flashing:
+    return requested
+  for param in requested:
+    if param not in deferred:
+      deferred.add(param)
+      cloudlog.warning(f"{param} deferred until the EPS flash finishes")
+  return []
 
 
 def manager_init() -> None:
@@ -193,6 +209,7 @@ def manager_thread(nvme_fallback: NvmeFallback | None = None) -> bool:
   ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
 
   started_prev = False
+  eps_flash_deferred: set[str] = set()
   ignition_prev = False
 
   while True:
@@ -217,6 +234,8 @@ def manager_thread(nvme_fallback: NvmeFallback | None = None) -> bool:
     ignition_prev = ignition
 
     managed_processes['modeld'].observe(sm, started)
+    # Galaxy's "Set up XCP automatically": holds pandad off (pandad_allowed) while the one-shot runs, offroad only
+    XCP_AUTO_SETUP.step(started, lambda: managed_processes['pandad'].proc is not None and managed_processes['pandad'].proc.is_alive(), ignition)
     if nvme_fallback is not None:
       nvme_fallback.update(managed_processes, cloudlog)
     ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)
@@ -244,11 +263,10 @@ def manager_thread(nvme_fallback: NvmeFallback | None = None) -> bool:
 
     # Exit main loop when uninstall/shutdown/reboot is needed
     shutdown = False
-    for param in ("DoUninstall", "DoShutdown", "DoReboot"):
-      if params.get_bool(param):
-        shutdown = True
-        params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}", block=True)
-        cloudlog.warning(f"Shutting down manager - {param} set")
+    for param in exit_requests(params, eps_flash_active(), eps_flash_deferred):
+      shutdown = True
+      params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}", block=True)
+      cloudlog.warning(f"Shutting down manager - {param} set")
 
     if shutdown:
       return False

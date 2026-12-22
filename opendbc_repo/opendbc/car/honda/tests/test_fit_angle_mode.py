@@ -1,6 +1,7 @@
 """Fit (T5R-C030) angle mode on the linear-angle EPS build: panda row 7 = the Fit's own measured model (17.0 / 2.53 / -0.000973,
 one public T5R-C030 route, 6-18 m/s),
-Nidec, and the angle-only PTM image (39990+T5R+C030; no Fit torque-PTM image exists, so mode 0 is the stock torque mode).
+Nidec, and the angle-only PTM image (39990+T5R+C030, and 39990+T5R+C020: the same build with C020's ID bytes; no Fit
+torque-PTM image exists, so mode 0 is the stock torque mode).
 
 Same harness as the RDX (test_rdx_angle_mode.Car): the real Fit CarInterface / CarController / packer on the ILX-family DBC, and
 every 0xE4 through panda's own safety code (libsafety, hondaNidec with NIDEC_ALT, the angle bit and profile 7)."""
@@ -39,6 +40,18 @@ def test_angle_image_selects_angle_mode_with_profile_7():
   assert ci.CP.maxLateralAccel == 3.0
   assert ci.CC.angle_sender.profile == PROFILE
   assert ci.CS.eps_cal_status.enabled
+
+
+def test_c020_image_is_the_same_angle_build():
+  # 39990+T5R+C020 is the C030 angle build with C020's ID bytes (code and calibration identical): it selects row 7 exactly
+  # like +T5R+C030, and stock C020 stays in torque mode
+  ref, ci = fit(), fit(b'39990+T5R+C020\x00\x00')
+  assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
+  assert ci.CP.safetyConfigs[-1].safetyParam == ref.CP.safetyConfigs[-1].safetyParam
+  assert ci.CP.steerRatio == ref.CP.steerRatio and ci.CC.angle_sender.profile is ref.CC.angle_sender.profile
+  st = fit(b'39990-T5R-C020\x00\x00')
+  assert not st.CP.flags & (HondaFlags.MEPS_ANGLE_MODE | HondaFlags.EPS_MODIFIED)
+  assert st.CP.steerControlType == structs.CarParams.SteerControlType.torque
 
 
 @pytest.mark.parametrize("fw,angle", [(ANGLE_FW, False), (STOCK_FW, True)], ids=["setting_off", "stock"])

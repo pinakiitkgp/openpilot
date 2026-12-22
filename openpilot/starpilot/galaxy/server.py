@@ -107,7 +107,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                 remote_pairing=None, parked=None, camera_snapshot=None, clock=time.monotonic, starport_setup=None,
                 starport_client=None, navigation=None, offline_maps=None, drive_state=None, cloud_provider=None, cloud_offroad=None, projection_layout=None,
                 local_access=None, tmux_live=None, starport_logs=None, starport_log_sender=None, log_relay_stager=None, hotspot=None, toyota_tools=None,
-                replay_client=None, replay_root=None,
+                eps_flash=None, replay_client=None, replay_root=None,
                 spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None,
                 live_camera=None, replay_channel=None):
   from openpilot.starpilot.galaxy.local_hostnames import LocalHostnames
@@ -226,7 +226,11 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   from openpilot.starpilot.galaxy.reverse_proxy import ReverseProxySettings
   proxy_settings = ReverseProxySettings(access.root)
   from openpilot.starpilot.galaxy.live_camera import LiveCamera, LiveRejected, LiveUnavailable
-  live = live_camera if live_camera is not None else LiveCamera(access.root)
+  if live_camera is None:
+    live = LiveCamera(access.root)
+    live.warm()
+  else:
+    live = live_camera
   from openpilot.starpilot.galaxy.replay_channel import ReplayChannels
   replay_channels = replay_channel if replay_channel is not None else ReplayChannels(replay_api, live.path.parent, footage=lambda: local_media())
   pairing = remote_pairing if remote_pairing is not None else default_remote_pairing()
@@ -242,6 +246,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     evidence_source = EvidenceSource()
 
   monitor_source = monitor if monitor is not None else SystemMonitor(messages=evidence_source)
+  monitor_summary = SystemMonitor(messages=evidence_source, include_processes=False) if monitor is None else None
   weather_source = None
   weather_lock = threading.Lock()
 
@@ -286,6 +291,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   flm_backup_gateway = None
   vehicle_gateway = vehicle_selection
   toyota_source = toyota_tools
+  eps_flash_source = eps_flash
   model_source = models
   model_manager_source = model_manager
   plot_source = plots
@@ -368,6 +374,9 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       return software_operations_source
 
   def software_snapshot(*, include_history=True):
+    if software_source is None:
+      status, operations = software_owner().snapshot_with_status(include_history=include_history)
+      return {**status, 'operations': operations}
     result = (software_source if software_source is not None else SoftwareStatus()).snapshot()
     if software_source is None or software_operations_source is not None:
       operations = software_owner().snapshot() if include_history else software_owner().snapshot(include_history=False)
@@ -543,7 +552,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if settings_gateway is None:
         from openpilot.common.params import Params
         params = Params()
-        settings_gateway = SettingsGateway(params, context_source(params), starport=starport_client_owner)
+        settings_gateway = SettingsGateway(params, context_source(params), starport=starport_client_owner, share_reads=True)
         server.settings_source = settings_gateway
       return settings_gateway
 
@@ -601,6 +610,16 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         toyota_source = ToyotaTools(params, context_source(params))
         server.toyota_tools_source = toyota_source
       return toyota_source
+
+  def eps_flash_owner():
+    nonlocal eps_flash_source
+    with settings_lock:
+      if eps_flash_source is None:
+        from openpilot.common.params import Params
+        from openpilot.starpilot.galaxy.eps_flash import EpsFlash
+        eps_flash_source = EpsFlash(context_source(Params()))
+        server.eps_flash_source = eps_flash_source
+      return eps_flash_source
 
   def vehicle_choices():
     nonlocal vehicle_gateway
@@ -1066,13 +1085,16 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         result = weather_status()
         if self.require_session():
           self.json(200, result)
-      elif path == '/api/system/monitor':
+      elif path in ('/api/system/summary', '/api/system/monitor'):
         if not self.require_session():
           return
         try:
-          # CPU deltas and PID reuse tracking have one shared sample history.
-          with sample_lock:
-            result = monitor_source.sample()
+          if path.endswith('/summary') and monitor_summary is not None:
+            result = monitor_summary.sample()
+          else:
+            # CPU deltas and PID reuse tracking have one shared sample history.
+            with sample_lock:
+              result = monitor_source.sample()
         except OSError:
           self.json(503, {'error': 'System telemetry is unavailable'})
         else:
@@ -1353,6 +1375,20 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         except (OSError, RuntimeError, ValueError):
           self.json(503, {'error': 'Toyota settings are unavailable'})
         else:
+          self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
+      elif path == '/api/eps-flash':
+        if not self.require_session():
+          return
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        try:
+          result = eps_flash_owner().page()
+        except (OSError, RuntimeError, ValueError):
+          self.json(503, {'error': 'The EPS flasher is unavailable'})
+        else:
+          result['local'] = bool(self.direct_local())
           self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
       elif path == '/api/vehicle-selection':
         if not self.require_session():
@@ -1740,7 +1776,12 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(401, {'error': 'Sign in to Galaxy'})
           return
         try:
-          result = feature_settings().page(unquote(path.removeprefix('/api/settings/pages/')), *identity)
+          try:
+            known = parse_qs(urlsplit(self.path).query, max_num_fields=16).get('view', [''])[0]
+          except ValueError:
+            known = ''
+          held = {'known': known} if 0 < len(known) <= 64 else {}
+          result = feature_settings().page(unquote(path.removeprefix('/api/settings/pages/')), *identity, **held)
         except SettingsUnavailable:
           self.json(404, {'error': 'Settings page unavailable'})
         except SettingsChanged:
@@ -1771,6 +1812,44 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       path = urlsplit(self.path).path
       if path.startswith(LOCAL_ONLY_ROUTES) and not self.direct_local():
         self.json(403, {'error': 'Route video and files require a local Galaxy connection', 'code': 'local_only'})
+        return
+      if path.startswith('/api/eps-flash/') and not self.direct_local():
+        # Someone has to be at the car to switch it to accessory; a destructive EPS write never crosses the tunnel.
+        self.json(403, {'error': 'Flashing needs a local Galaxy connection (be at the car, on its network)', 'code': 'local_only'})
+        return
+      if path == '/api/eps-flash/upload':
+        if not self.require_session():
+          return
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        if self.headers.get('Transfer-Encoding') is not None or \
+           self.headers.get('Content-Type', '').lower() != 'application/octet-stream':
+          self.json(415, {'error': 'Binary .rwd upload required'})
+          return
+        try:
+          size = int(self.headers.get('Content-Length', ''))
+        except ValueError:
+          size = -1
+        from openpilot.starpilot.galaxy.eps_flash import MAX_UPLOAD_BYTES, EpsFlashRefused
+        if not 0 < size <= MAX_UPLOAD_BYTES:
+          self.json(413, {'error': 'EPS .rwd files are under 4 MB'})
+          return
+        old_timeout = self.connection.gettimeout()
+        try:
+          self.connection.settimeout(30.0)
+          result = eps_flash_owner().upload(self.headers.get('X-File-Name', ''), self.rfile, size)
+        except ValueError as error:
+          self.json(400, {'error': str(error)})
+        except EpsFlashRefused as error:
+          self.json(409, {'error': str(error)})
+        except (OSError, TimeoutError):
+          self.json(503, {'error': 'Upload failed'})
+        else:
+          self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
+        finally:
+          self.connection.settimeout(old_timeout)
         return
       if path == '/api/starport/upload':
         if not self.require_session():
@@ -1880,12 +1959,13 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/crash-reports/delete',
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/phone-trip', '/api/navigation/offline',
                       '/api/drive-state/action',
-                      '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm'):
+                      '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm',
+                      '/api/eps-flash/start', '/api/eps-flash/command'):
         self.json(405, {'error': 'Method unavailable'})
         return
       if (path.startswith(('/api/companion/', '/api/replay/', '/api/recordings/', '/api/connect/', '/api/cameras/', '/api/settings/', '/api/maps/',
                            '/api/bluetooth/', '/api/logs/',
-                           '/api/starport/', '/api/spotify/', '/api/controllers/', '/api/vehicle-selection/', '/api/toyota-tools/',
+                           '/api/starport/', '/api/spotify/', '/api/controllers/', '/api/vehicle-selection/', '/api/toyota-tools/', '/api/eps-flash/',
                            '/api/models/', '/api/ui/', '/api/favorites/', '/api/sounds/', '/api/software/',
                            '/api/drives/', '/api/navigation/', '/api/drive-state/', '/api/sentry/', '/api/crash-reports/')) and
           not self.require_session()):
@@ -2629,12 +2709,16 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
             if self.settings_session() != identity:
               self.json(401, {'error': 'Sign in to Galaxy'})
               return
-            result = software_owner().action(payload['action'], payload,
-                                              authorized=lambda: self.settings_session() == identity)
+            owner = software_owner()
+            if software_source is None:
+              status, result = owner.action_with_status(payload['action'], payload,
+                                                       authorized=lambda: self.settings_session() == identity)
+            else:
+              result = owner.action(payload['action'], payload, authorized=lambda: self.settings_session() == identity)
           if payload['action'] in ('save-me', 'restart'):
             self.json(200, result)
             return
-          result = {**(software_source if software_source is not None else SoftwareStatus()).snapshot(), 'operations': result}
+          result = {**(software_source.snapshot() if software_source is not None else status), 'operations': result}
         except SoftwareOperationError as error:
           if self.settings_session() == identity:
             self.json(error.status, {'error': str(error)})
@@ -2978,7 +3062,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
             self.json(401, {'error': 'Sign in to Galaxy'})
         return
       if path == '/api/starport/pairing':
-        if payload != {}:
+        if payload not in ({}, {'target': 'car'}):
           self.json(400, {'error': 'Invalid Android Auto pairing request'})
           return
         identity = self.settings_session()
@@ -3008,7 +3092,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           source = starport_source_registry().mint(identity)
           if self.settings_session() != identity or not configuration_allowed():
             raise ValueError('Galaxy session or Park state changed')
-          starport_client_owner().call('prepare_pairing', source=source)
+          starport_client_owner().call('prepare_pairing', source=source, **payload)
         except ValueError as error:
           if source is not None:
             starport_source_registry().revoke_source(source)
@@ -3093,6 +3177,24 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(409, {'error': 'Toyota settings changed; refresh saved values'})
         except (OSError, RuntimeError):
           self.json(503, {'error': 'Toyota settings are unavailable'})
+        else:
+          self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
+        return
+      if path in ('/api/eps-flash/start', '/api/eps-flash/command'):
+        from openpilot.starpilot.galaxy.eps_flash import EpsFlashRefused
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        try:
+          owner = eps_flash_owner()
+          result = owner.start(payload) if path.endswith('/start') else owner.command(payload)
+        except ValueError as error:
+          self.json(400, {'error': str(error)})
+        except EpsFlashRefused as error:
+          self.json(409, {'error': str(error)})
+        except (OSError, RuntimeError):
+          self.json(503, {'error': 'The EPS flasher is unavailable'})
         else:
           self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
         return
@@ -3537,6 +3639,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     server.pairing_authority = pairing_authority
   server.evidence_source = evidence_source
   server.replay_channel_source = replay_channels
+  server.live_camera_source = live
   server.map_source = map_source
   if recording_media_source is not None:
     server.recording_media_source = recording_media_source
@@ -3548,6 +3651,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     server.settings_source = settings_gateway
   if toyota_source is not None:
     server.toyota_tools_source = toyota_source
+  if eps_flash_source is not None:
+    server.eps_flash_source = eps_flash_source
   if bluetooth_source is not None:
     server.bluetooth_source = bluetooth_source
   if starport_setup_source is not None:
@@ -3565,6 +3670,14 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       remove_legacy_google_files()
   server.maintain_starport = maintain_starport
   server.start_drive_history = lambda: statistics_owner().start()
+  def warm_settings():
+    def run():
+      try:
+        feature_settings().warm()
+      except Exception:
+        cloudlog.exception('Galaxy settings warmup failed')
+    threading.Thread(target=run, name='galaxy-settings-warm', daemon=True).start()
+  server.warm_settings = warm_settings
   return server
 
 
@@ -3582,6 +3695,7 @@ def main():
   args = parser.parse_args()
   with make_server(port=args.port, host=args.host) as server:
     server.start_drive_history()
+    server.warm_settings()
     print(f'Galaxy listening on {args.host}:{server.server_port}', flush=True)
     try:
       server.serve_forever()

@@ -73,3 +73,16 @@ def test_long_inactive_cases():
     sm = IcbmSubMaster(FakeSM(**kw))
     assert sm["carControl"].longActive is False and sm["controlsState"].longControlState == LongCtrlState.off
 
+
+
+def test_planner_cp_accepts_capnp_builder_and_reader():
+  # card holds CI.CP as a builder after a fresh fingerprint; builders have no as_builder() (crashed card at startup)
+  from openpilot.cereal import log
+  from opendbc.car import structs
+  builder = log.Event.new_message().init('carParams')
+  builder.openpilotLongitudinalControl = False
+  dc = structs.CarParams(openpilotLongitudinalControl=False)
+  for src in (builder, builder.as_reader(), dc):
+    out = planner_cp(src)
+    assert out.openpilotLongitudinalControl is True
+  assert builder.openpilotLongitudinalControl is False and dc.openpilotLongitudinalControl is False

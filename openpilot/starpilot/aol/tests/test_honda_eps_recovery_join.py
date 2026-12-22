@@ -392,6 +392,56 @@ def test_brake_held_after_eps_clear_keeps_only_original_braked_episode():
   assert observe(case, stamp + 20_000_000)
 
 
+def unacknowledged_brake_clear_case():
+  # Route shape: the fault-time axis is withdrawn and unacknowledged, the brake is held, and the EPS fault clears.
+  case = braked_eps_case()
+  _, state, _, sm, _, stamp = case
+  change(sm, 'aolAxisState', lambda a: setattr(a, 'nativeAcknowledged', False))
+  change(sm, 'aolAxisState', lambda a: setattr(a, 'sequence', a.sequence + 1))
+  state.steerFaultTemporary = False
+  return case, stamp
+
+
+def test_brake_held_through_eps_clear_keeps_unacknowledged_withdrawn_intent():
+  case, stamp = unacknowledged_brake_clear_case()
+  _, state, feedback, _, native, _ = case
+  leases = feedback.lateral_baseline_ns, feedback.lateral_source_ns, feedback.lateral_native_ns, feedback.honda_eps_source_ns
+  assert not observe(case, stamp + 10_000_000)
+  assert not output(state, native).lateral_active
+  assert leases == (feedback.lateral_baseline_ns, feedback.lateral_source_ns, feedback.lateral_native_ns, feedback.honda_eps_source_ns)
+
+
+@pytest.mark.parametrize('fault', ['no_brake', 'expired_source', 'cancel', 'main_off', 'permanent_eps', 'wrong_session',
+                                   'wrong_producer', 'wrong_epoch', 'desired_lateral', 'unobserved_brake'])
+def test_unacknowledged_brake_clear_retention_keeps_independent_vetoes(fault):
+  case, stamp = unacknowledged_brake_clear_case()
+  _, state, feedback, sm, native, _ = case
+  now = stamp + 10_000_000
+  if fault == 'no_brake':
+    state.brakePressed = False
+    feedback.honda_eps_brake_event_ns = 0
+  elif fault == 'expired_source':
+    feedback.honda_eps_source_ns = stamp - 201_000_000
+  elif fault == 'cancel':
+    state.buttonEvents = [structs.CarState.ButtonEvent(type='cancel', pressed=True)]
+  elif fault == 'main_off':
+    state.cruiseState.available = False
+  elif fault == 'permanent_eps':
+    state.steerFaultPermanent = True
+  elif fault == 'wrong_session':
+    feedback.session = 'different'
+  elif fault == 'wrong_producer':
+    change(sm, 'aolAxisState', lambda a: setattr(a, 'intentProducerSessionId', 'different'))
+  elif fault == 'wrong_epoch':
+    change(sm, 'aolAxisState', lambda a: setattr(a, 'intentIntegrityEpoch', 2))
+  elif fault == 'desired_lateral':
+    change(sm, 'aolAxisState', lambda a: setattr(a, 'desiredLateral', True))
+  else:
+    feedback.honda_eps_brake_event_ns = 0
+  assert observe(case, now)
+  assert not output(state, native).lateral_active
+
+
 @pytest.mark.parametrize('fault', ['expired_source', 'wrong_producer', 'native_fault', 'native_long'])
 def test_recovered_native_grant_does_not_override_independent_vetoes(fault):
   case = stock_acc_recovery_case()

@@ -11,7 +11,7 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
 def test_downhill_toggle_and_slider_share_the_planner_settings(tmp_path, starpilot):
   params = Params(str(tmp_path))
   params.put_bool(PLANNER_KEY, starpilot)
-  owner = FeatureSettingsOwner(params, lambda group: group in ('long', 'parked_preferences', 'preferences'),
+  owner = FeatureSettingsOwner(params, lambda group: group in ('long', 'long_plan', 'parked_preferences', 'preferences'),
                                vehicle_fingerprint=lambda: 'TEST_CAR')
 
   def rows():

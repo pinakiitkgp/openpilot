@@ -29,7 +29,26 @@ class TestModifiedEpsPreferences(unittest.TestCase):
     settings = read_settings(self.params)
     self.assertEqual(settings.min_steer_speed_mph, 0)
     self.assertEqual(settings.angle_rate_limit_deg_s, ANGLE_RATE_LIMIT_MAX_DEG_S)   # 5000 reads as the 170 deg/s ceiling
-    self.assertEqual(set(settings.__dataclass_fields__), {"min_steer_speed_mph", "angle_rate_limit_deg_s"})   # no override settings
+    self.assertEqual(set(settings.__dataclass_fields__), {"min_steer_speed_mph", "angle_rate_limit_deg_s", "override_follow"})
+
+  def test_follow_wheel_during_override_is_read_for_the_accord_only(self):
+    self.assertFalse(DEFAULT_SETTINGS.override_follow)
+    self.assertTrue(read_settings(self.params, follow_car=True).override_follow)    # never saved: the registry default, on
+    self.assertFalse(read_settings(self.params).override_follow)                    # any other car: off
+    self.params.put_bool("HondaEpsOverrideFollow", False, block=True)
+    self.assertFalse(read_settings(self.params, follow_car=True).override_follow)
+    self.params.put_bool("HondaEpsOverrideFollow", True, block=True)
+    self.assertTrue(read_settings(self.params, follow_car=True).override_follow)
+    self.assertFalse(read_settings(self.params).override_follow)                    # saved on, other car: still off
+    self.assertTrue(ModifiedEpsPreferences(self.params, follow_car=True).current().override_follow)
+    self.assertFalse(ModifiedEpsPreferences(self.params).current().override_follow)
+
+  def test_a_store_without_the_switch_reads_as_on_for_the_accord(self):
+    class Bare:
+      def get(self, key, block=False, return_default=False):
+        return None
+    self.assertTrue(read_settings(Bare(), follow_car=True).override_follow)
+    self.assertFalse(read_settings(Bare()).override_follow)
 
   def test_refreshes_once_a_second(self):
     now = [0]

@@ -18,7 +18,6 @@ LABEL = "Experimental engage speed"
 @pytest.fixture
 def setup(tmp_path):
   params = Params(str(tmp_path))
-  params.put_bool("UseStarPilotLongitudinalPlanner", False, block=True)
   params.put_bool("ExperimentalEngageAtSetSpeed", True, block=True)  # the slider shows with the toggle on
   cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
   current = SimpleNamespace(parked=True, cp=cp, raw=b"current-honda-cp")
@@ -56,3 +55,4 @@ def test_galaxy_direction_saves_65_and_page_shows_it(setup, parked):
   assert gateway.confirm(intent["intent"], "session", b"generation")
   assert saved(params) == b"65"
   assert page_row(gateway)[2]["value"] == "65"
+

@@ -9,6 +9,8 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.stock_aol import qualified
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, DBC
 
+pytestmark = pytest.mark.usefixtures("stock_pid_startup")
+
 
 CASES = (
   (CAR.HONDA_CIVIC_BOSCH, False, False, 0),

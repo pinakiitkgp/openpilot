@@ -65,14 +65,15 @@ def test_every_registered_torque_tune_can_save_both_choices(monkeypatch):
     if not generic_torque_supported(cp):
       continue
     assert policy_for(cp) is not None, identity
-    if cp.brand != "ford":
-      assert default_selection(cp).mode == ControllerMode.STARPILOT, identity
+    if cp.brand != "ford":   # StarPilot Controller is not available on Honda: it resolves to the stock controller
+      assert default_selection(cp).mode == (ControllerMode.STANDARD if cp.brand == "honda" else ControllerMode.STARPILOT), identity
     for mode in ControllerMode:
       raw = replace_mode(None, cp, mode)
       assert parse_document(raw)['vehicles'][str(identity)]['brand'] == str(cp.brand)
       from openpilot.starpilot.lateral.controller_selection import selection_from_bytes
       selected = selection_from_bytes(cp, raw)
-      assert selected.mode == mode and selected.source == 'saved', identity
+      resolved = ControllerMode.STANDARD if cp.brand == "honda" else mode
+      assert selected.mode == resolved and selected.source == 'saved', identity
     checked.append(str(identity))
   assert str(CAR.KIA_NIRO_EV_2ND_GEN) in checked
   assert len(checked) > 100

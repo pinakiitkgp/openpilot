@@ -14,7 +14,7 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
   if cluster_capability is not None:
     from opendbc.car.honda.cluster_profile import CLUSTER_KEY
     row = self._bool_row(CLUSTER_KEY, "Honda Instrument Cluster",
-                         configurable and parked and self.authority("vehicle") and self.authority("parked_preferences"),
+                         configurable and parked and self.authority("parked_preferences"),
                          "Show StarPilot’s lane lines and lead car on the instrument cluster. Applies after restarting.")
     rows.append(replace(row, available=row.available and self._readable(CLUSTER_KEY), capability=cluster_capability))
   from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_capable
@@ -152,6 +152,7 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
   rows.extend(self.gm_truck.rows(parked))
   rows.extend(self.gm_ev_preset.rows(parked))
   rows.extend(self.volt_radar.rows())
+  rows.extend(self.honda_xcp_radar.rows())
   rows.extend(self.panda_wake.rows(parked))
   pedal_capability = self._pedal_setup_capability()
   if pedal_capability is not None:

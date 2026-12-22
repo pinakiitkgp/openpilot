@@ -236,9 +236,9 @@ def test_the_controller_passes_the_edge_the_wind_and_hill_terms_it_added_to_the_
   seen = []
   real = BL.BoschABrakeEdge.update
 
-  def spy(self, gas_pedal_force, stopping, long_active, coast_force=None, wind_force=0.0, hill_brake=0.0, *, accel):
+  def spy(self, gas_pedal_force, stopping, long_active, coast_force=None, wind_force=0.0, hill_brake=0.0, accel=0.0):
     seen.append((gas_pedal_force, coast_force, wind_force, hill_brake))
-    return real(self, gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake, accel=accel)
+    return real(self, gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake, accel)
 
   monkeypatch.setattr(BL.BoschABrakeEdge, "update", spy)
   controller = make(identity=identity, pitch=pitch)

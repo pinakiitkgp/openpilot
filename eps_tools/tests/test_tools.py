@@ -617,5 +617,18 @@ class FlashTests(unittest.TestCase):
         client.diagnostic_session_control.assert_called_with(modules['opendbc.car.uds'].SESSION_TYPE.DEFAULT)
 
 
+class WorkerTests(unittest.TestCase):
+    def test_diag_result_is_plain_words(self):
+        worker = load('flash_worker_test', 'flash_worker.py')
+        live = "EPS communication confirmed.\n  EPS software ID read live: 39990-TG7-A070\n"
+        self.assertEqual(worker.diag_result(0, live),
+                         {'ok': True, 'summary': 'EPS check passed: it answers and reports 39990-TG7-A070.',
+                          'software_id': '39990-TG7-A070'})
+        self.assertEqual(worker.diag_result(0, "EPS communication confirmed.\n")['summary'],
+                         'EPS check passed: the EPS answers.')
+        self.assertFalse(worker.diag_result(1, "EPS communication not confirmed.\n")['ok'])
+        self.assertIn("couldn't run", worker.diag_result(2, "EPS check could not run: x\n")['summary'])
+
+
 if __name__ == '__main__':
     unittest.main()

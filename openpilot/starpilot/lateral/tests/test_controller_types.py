@@ -10,7 +10,7 @@ from opendbc.car.car_helpers import interfaces
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.lateral_controller_factory import create_lateral_controller
 from openpilot.starpilot.lateral.controller_selection import (
-  DOCUMENT_KEY, ControllerMode, parse_document, prepare_controller, replace_mode,
+  DOCUMENT_KEY, ControllerMode, _default_selection, default_selection, honda_override, parse_document, prepare_controller, replace_mode,
   selection_from_bytes, torque_choice_cp,
 )
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
@@ -19,6 +19,7 @@ from openpilot.starpilot.vehicle_preferences import VehicleStartupPreferences
 
 PID_CARS = ('CHRYSLER_PACIFICA_2018_HYBRID', 'CHRYSLER_PACIFICA_2019_HYBRID',
             'HONDA_CIVIC', 'VOLKSWAGEN_GOLF_MK7')
+STOCK_DEFAULT_CARS = tuple(c for c in PID_CARS if c != 'HONDA_CIVIC')   # a PID Honda defaults to the torque controller
 
 
 def factory(identity):
@@ -33,7 +34,10 @@ def test_explicit_choice_selects_real_controller_and_preserves_authority(identit
   baseline = cp.to_dict()
   assert torque_choice_cp(cp) is not None
   assert cp.to_dict() == baseline
-  assert prepare_controller(cp, None).to_dict() == baseline
+  if identity == 'HONDA_CIVIC':
+    assert prepare_controller(factory(identity), None).lateralTuning.which() == 'torque'   # Honda default is the torque controller
+  else:
+    assert prepare_controller(cp, None).to_dict() == baseline
   raw = replace_mode(None, cp, mode, force_torque=True)
   prepared = VehicleStartupPreferences(controller_selection=raw).prepare(cp)
   actual = prepared.to_dict()
@@ -46,7 +50,9 @@ def test_explicit_choice_selects_real_controller_and_preserves_authority(identit
   ci = interfaces[identity](prepared)
   controller = create_lateral_controller(prepared.as_reader(), ci, DT_CTRL, mode=selection.mode)
   assert type(controller).__name__ == 'LatControlTorque'
-  assert (controller.starpilot_extension is not None) == (mode == ControllerMode.STARPILOT)
+  effective = ControllerMode.STANDARD if identity == 'HONDA_CIVIC' else mode   # Honda never resolves to StarPilot Controller
+  assert selection.mode == effective
+  assert (controller.starpilot_extension is not None) == (effective == ControllerMode.STARPILOT)
   assert controller.torque_params.to_dict() == prepared.lateralTuning.torque.to_dict()
   restored_raw = replace_mode(raw, prepared, ControllerMode.STANDARD)
   stock = prepare_controller(factory(identity), restored_raw)
@@ -55,7 +61,7 @@ def test_explicit_choice_selects_real_controller_and_preserves_authority(identit
   assert type(stock_controller).__name__ == 'LatControlPID'
 
 
-@pytest.mark.parametrize('identity', PID_CARS)
+@pytest.mark.parametrize('identity', STOCK_DEFAULT_CARS)
 def test_developer_choice_saved_and_startup_snapshot_is_frozen(tmp_path, identity):
   cp = factory(identity)
   params = Params(str(tmp_path))
@@ -78,7 +84,7 @@ def test_developer_choice_saved_and_startup_snapshot_is_frozen(tmp_path, identit
   assert not owner.apply(replace(request, value='Invented Controller'))
 
 
-@pytest.mark.parametrize('identity', PID_CARS)
+@pytest.mark.parametrize('identity', STOCK_DEFAULT_CARS)
 def test_reader_car_params_exposes_steering_controller_in_settings(tmp_path, identity):
   cp = factory(identity).as_reader()
   assert torque_choice_cp(cp) is not None
@@ -89,6 +95,58 @@ def test_reader_car_params_exposes_steering_controller_in_settings(tmp_path, ide
     current = next(r for r in state.rows if r.key == DOCUMENT_KEY)
     assert current.available and current.value == 'Stock Controller'
     assert current.choices == ('Stock Controller', 'Torque Controller', 'StarPilot Controller')
+
+
+def honda_default_state(tmp_path, cp, raw=None):
+  params = Params(str(tmp_path))
+  if raw is not None:
+    params.put(DOCUMENT_KEY, json.loads(raw), block=True)
+  owner = FeatureSettingsOwner(params, lambda _: True, vehicle_fingerprint=lambda: str(cp.carFingerprint), vehicle_params=lambda: cp)
+  state = owner.snapshot('torque/developer', parked=True, system_long=False, lateral_context=True, metric=False)
+  return next(r for r in state.rows if r.key == DOCUMENT_KEY)
+
+
+def test_pid_honda_defaults_to_the_stock_torque_controller(tmp_path):
+  cp = factory('HONDA_CIVIC')
+  selection = default_selection(cp)
+  assert (selection.mode, selection.force_torque, selection.source) == (ControllerMode.STANDARD, True, 'default')
+  assert selection_from_bytes(cp, None) == selection
+  assert prepare_controller(cp, None).lateralTuning.which() == 'torque'
+  # the published CarParams is already converted: it must still read as the torque default and show it in the row
+  converted = prepare_controller(factory('HONDA_CIVIC'), None)
+  assert default_selection(converted).force_torque
+  row = honda_default_state(tmp_path, converted)
+  assert row.value == 'Torque Controller' and row.default_value == 'Torque Controller'
+  assert row.disabled_choices == ('StarPilot Controller',)
+  assert 'stock torque controller is the default' in row.reason and 'learner' not in row.reason
+
+
+def test_saved_pid_choice_stays_pid_on_a_pid_honda(tmp_path):
+  cp = factory('HONDA_CIVIC')
+  raw = replace_mode(None, cp, ControllerMode.STANDARD)   # Stock Controller, written with an explicit forceTorque false
+  assert json.loads(raw)['vehicles']['HONDA_CIVIC']['forceTorque'] is False
+  assert not selection_from_bytes(cp, raw).force_torque
+  assert prepare_controller(factory('HONDA_CIVIC'), raw).lateralTuning.which() == 'pid'
+  legacy = json.loads(raw)
+  del legacy['vehicles']['HONDA_CIVIC']['forceTorque']   # older saved Stock entries omit the key: still PID on Honda
+  legacy = json.dumps(legacy).encode()
+  assert not selection_from_bytes(cp, legacy).force_torque
+  assert prepare_controller(factory('HONDA_CIVIC'), legacy).lateralTuning.which() == 'pid'
+  row = honda_default_state(tmp_path, cp, raw)
+  assert row.value == 'Stock Controller' and row.default_value == 'Torque Controller'
+
+
+def test_honda_torque_tune_and_angle_cars_keep_their_defaults():
+  from opendbc.car.honda.values import HondaFlags
+  tune = factory('ACURA_MDX_3G')
+  assert tune.lateralTuning.which() == 'torque'
+  assert default_selection(tune) == honda_override(tune, _default_selection(tune)) and not default_selection(tune).force_torque
+  angle = factory('HONDA_CIVIC')
+  angle.flags |= HondaFlags.MEPS_ANGLE_MODE.value
+  angle.steerControlType = 'angle'
+  assert default_selection(angle) == honda_override(angle, _default_selection(angle)) and not default_selection(angle).force_torque
+  assert prepare_controller(angle, None).lateralTuning.which() == 'pid'
+  assert not default_selection(factory('CHRYSLER_PACIFICA_2018_HYBRID')).force_torque   # other brands: unchanged
 
 
 @pytest.mark.parametrize('field,value', [('steerControlType', 'angle'), ('steerControlType', 'curvature'),

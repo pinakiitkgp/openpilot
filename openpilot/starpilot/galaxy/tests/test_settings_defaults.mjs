@@ -37,7 +37,9 @@ const rowContext = context => {
   // The computed values the row template reads; a lock shows only for a row marked as needing Alpha Long or the cable.
   const lockKind = GalaxySettingRow.computed.lockKind.call(context)
   return { ...context, lockKind, lockText: GalaxySettingRow.computed.lockText.call({ ...context, lockKind }),
-           presentedRow: GalaxySettingRow.computed.presentedRow.call(context) }
+           presentedRow: GalaxySettingRow.computed.presentedRow.call(context),
+           progress: GalaxySettingRow.computed.progress.call(context),
+           logText: GalaxySettingRow.computed.logText.call(context), headline: GalaxySettingRow.computed.headline.call(context) }
 }
 const render = (context, cache) => renderTemplate(rowContext(context), cache)
 function buttons(node) {

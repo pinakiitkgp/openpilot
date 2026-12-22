@@ -38,7 +38,8 @@ class Params:
 
 def honda_cp(**over):
   from opendbc.car.honda.values import HondaFlags
-  base = {'brand': 'honda', 'flags': int(HondaFlags.BOSCH), 'pcmCruise': True, 'openpilotLongitudinalControl': False}
+  base = {'brand': 'honda', 'flags': int(HondaFlags.BOSCH), 'pcmCruise': True, 'openpilotLongitudinalControl': False,
+          'passive': False, 'dashcamOnly': False, 'notCar': False}
   return SimpleNamespace(**{**base, **over})
 
 
@@ -48,6 +49,8 @@ def test_icbm_on_needs_the_toggle_and_an_eligible_car_and_unknown_key_reads_off(
   assert icbm_on(honda_cp(), Params(raises=True)) is False          # UnknownKeyName -> off
   assert icbm_on(honda_cp(openpilotLongitudinalControl=True), Params(True)) is False
   assert icbm_on(honda_cp(brand='toyota'), Params(True)) is False
+  for flag in ('passive', 'dashcamOnly', 'notCar'):  # the planner switch's predicate: these cars never run ICBM
+    assert icbm_on(honda_cp(**{flag: True}), Params(True)) is False
 
 
 def test_set_speed_scale_and_max_box_modes():

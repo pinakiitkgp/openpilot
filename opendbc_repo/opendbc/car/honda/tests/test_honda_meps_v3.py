@@ -77,17 +77,20 @@ def _e4_rate(ci, lat, angle_des, measured, rate, v, pressed=False, t=[5_000_000_
   return next(bytes(x[1]) for x in frames if x[0] == 0xE4)
 
 
-def test_v3_press_never_yields_and_the_target_stays_the_plan():
-  # build 0x15 owns the override law: a press (and the hold after it) never turns into YIELD frames, every frame stays DRIVE
-  # and the target is the plan, wherever the driver turns the wheel
-  ci, _ = start_v3()
+def test_v3_press_never_yields_and_the_target_follows_the_wheel():
+  # build 0x15 owns the override law: a press (and the hold after it) never turns into YIELD frames, every frame stays DRIVE.
+  # Follow Wheel During Override on: the target follows the wheel while pressed and walks back to the plan after
+  ci, _ = start_v3(override_follow=True)
   for _ in range(200):
-    T.e4(ci, True, 5.0, 0.0, v=20.0)
-  press = [T.e4(ci, True, 5.0, -8.0, v=20.0, pressed=True)[1] for _ in range(80)]
+    T.e4(ci, True, 5.0, 0.0, v=10.0)
+  press = [T.e4(ci, True, 5.0, -8.0, v=10.0, pressed=True)[1] for _ in range(80)]
   assert all(f[2] == 0x4C and f[3] == 0 for f in press)
-  assert all(target(f) == -50 for f in press)                            # the plan (5 deg), not the wheel
-  rel = [T.e4(ci, True, 5.0, -8.0, v=20.0)[1] for _ in range(80)]
-  assert all(f[2] == 0x4C and target(f) == -50 for f in rel)
+  assert target(press[-1]) == 80                                         # the wheel (-8 deg), not the plan
+  rel = [T.e4(ci, True, 5.0, -8.0, v=10.0)[1] for _ in range(400)]
+  assert all(f[2] == 0x4C for f in rel)
+  assert abs(target(rel[0]) - 80) <= 5                                   # the release starts at the wheel
+  assert target(rel[-1]) == -50                                          # and ends on the plan
+  assert all(target(b) <= target(a) for a, b in zip(rel, rel[1:], strict=False))   # one way, no overshoot past the wheel
 
 
 def test_v3_fast_press_and_release_never_yield():

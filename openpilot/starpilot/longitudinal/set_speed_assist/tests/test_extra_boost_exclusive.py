@@ -1,4 +1,5 @@
-"""Set Speed Assist and Add Extra Boost (ConvergeToSetSpeed) never run together: PBM honors Set Speed Assist if both were saved."""
+"""Set Speed Assist and Add Extra Boost (ConvergeToSetSpeed) never run together: with both set on (by hand; the UI turns one off when the
+other is turned on), Set Speed Assist wins and Add Extra Boost reads as off."""
 import pytest
 
 from openpilot.starpilot.longitudinal import encouragement
@@ -21,7 +22,7 @@ class FileParams:
 
 
 @pytest.mark.parametrize("assist, boost", [(False, False), (True, False), (False, True), (True, True)])
-def test_set_speed_assist_has_priority_over_stale_extra_boost(assist, boost):
+def test_set_speed_assist_wins_when_both_are_on(assist, boost):
   ctl = c.SetSpeedAssistController(params=FakeParams(SetSpeedAssist=assist, ConvergeToSetSpeed=boost))
   assert ctl._read_enabled() is assist
 

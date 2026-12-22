@@ -8,6 +8,15 @@ from opendbc.car.honda.values import CAR, CarControllerParams, HondaFlags, MODIF
 
 Ecu = structs.CarParams.Ecu
 SOURCE_BASELINES = {
+  CAR.HONDA_ODYSSEY: {
+    (Ecu.gateway, 0x18daeff1, None): b'38897-THR-A010\x00\x00',
+    (Ecu.eps, 0x18da30f1, None): b'39990-THR-A020\x00\x00',
+    (Ecu.srs, 0x18da53f1, None): b'77959-THR-A010\x00\x00',
+    (Ecu.fwdRadar, 0x18dab0f1, None): b'36161-THR-A020\x00\x00',
+    (Ecu.transmission, 0x18da1ef1, None): b'28101-5NZ-A110\x00\x00',
+    (Ecu.vsa, 0x18da28f1, None): b'57114-THR-A040\x00\x00',
+    (Ecu.shiftByWire, 0x18da0bf1, None): b'54008-THR-A020\x00\x00',
+  },
   CAR.HONDA_CLARITY: {
     (Ecu.shiftByWire, 0x18da0bf1, None): [
       b'54008-TRW-A910\x00\x00',
@@ -83,11 +92,13 @@ FLEET_CASES = (
   (CAR.ACURA_RDX_3G, b'39990+TJB+A220\x00\x00'),
   (CAR.ACURA_RDX_3G_MMR, b'39990+TJB+A220\x00\x00'),
   (CAR.HONDA_ODYSSEY, b'39990+THR+A020\x00\x00'),      # angle mode only once the Odyssey has a panda row
+  (CAR.HONDA_FIT, b'39990+T5R+C020\x00\x00'),
   (CAR.HONDA_FIT, b'39990+T5R+C030\x00\x00'),
   (CAR.HONDA_RIDGELINE, b'39990+T6Z+A110\x00\x00'),
   (CAR.HONDA_PILOT, b'39990+TG7+A070\x00\x00'),
   (CAR.HONDA_PILOT, b'39990+TG7+A060\x00\x00'),      # the same V850 build on the A060 app
   (CAR.HONDA_CIVIC, b'39990+TBA+A030\x00\x00'),
+  (CAR.HONDA_CIVIC, b'39990+TBG+A030\x00\x00'),
   (CAR.HONDA_CIVIC, b'39990+TEG+A010\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990+TGG+A120\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990+TBA+C020\x00\x00'),
@@ -96,6 +107,8 @@ FLEET_CASES = (
   (CAR.HONDA_CRV_5G, b'39990+TLA+A220\x00\x00'),
   (CAR.HONDA_INSIGHT, b'39990+TXM+A040\x00\x00'),
   (CAR.HONDA_ACCORD, b'39990+TVA+A160\x00\x00'),      # TVA build 0x15 on the stock A160 app (not the ',' angle-loop path)
+  (CAR.HONDA_ACCORD, b'39990+TVA+A150\x00\x00'),      # the same build on the A150 app
+  (CAR.HONDA_ACCORD, b'39990+TVA+A340\x00\x00'),      # the same build on the A340 app
 )
 
 # torque-PTM images (',' in the part number) are not supported on this branch (angle mode on build 0x15 only): dashcam
@@ -200,6 +213,18 @@ def test_stock_lookup_and_tunes_do_not_acquire_modified_marker(candidate):
   assert lookup.STEER_LOOKUP_V == lookup.STEER_LOOKUP
 
 
+@pytest.mark.parametrize("version", (b'39990-THR-A020\x00\x00', b'39990-THR-A030\x00\x00'))
+def test_odyssey_stock_eps_keeps_stock_profile(version):
+  assert params(CAR.HONDA_ODYSSEY, [eps(version)]).to_dict() == params(CAR.HONDA_ODYSSEY, []).to_dict()
+
+
+@pytest.mark.parametrize("candidate", (CAR.HONDA_ODYSSEY_TWN, CAR.HONDA_ODYSSEY_5G_MMR))
+def test_odyssey_modified_id_rejected_on_other_odysseys(candidate):
+  cp = params(candidate, [eps(b'39990-THR,A020\x00\x00')])
+  assert cp.dashcamOnly
+  assert not cp.flags & HondaFlags.EPS_MODIFIED
+
+
 def test_recognized_modified_eps_inventory_is_exact_original_subset():
   assert set(KNOWN_CASES + FLEET_CASES) == {(car, version) for car, versions in MODIFIED_EPS_FW.items() for version in versions}
 
@@ -284,4 +309,4 @@ def test_angle_images_fingerprint_exactly():
       exact, matches = match_fw_to_car(live, "", allow_fuzzy=False, log=False)
       assert exact and car in matches, (car, image, matches)
       checked += 1
-  assert checked >= 14
+  assert checked >= 16

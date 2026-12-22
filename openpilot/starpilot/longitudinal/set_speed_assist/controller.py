@@ -50,6 +50,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import PLAN_GATE, lead_slowing
 from openpilot.selfdrive.controls.lib.curve_speed import LOOKAHEAD_TIME as CURVE_LOOKAHEAD_TIME
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.starpilot.car.honda.radar_camera_witness import RADAR_TO_CAMERA
 from openpilot.starpilot.longitudinal import encouragement as recovery
 from openpilot.starpilot.longitudinal.bosch_a_stop_gap import (RELEASE_DV, RELEASE_GROWTH_LEAD_V, STANDSTILL_V,
                                                                pulling_away)
@@ -57,6 +58,10 @@ from openpilot.starpilot.longitudinal.bosch_a_stop_gap import (RELEASE_DV, RELEA
 LaneChangeState = log.LaneChangeState
 
 PARAM = "SetSpeedAssist"
+EXTRA_BOOST_PARAM = "ConvergeToSetSpeed"
+CONFIRM_MODEL_PROB = 0.5
+CONFIRM_DIST_TOL_M = 2.5
+CONFIRM_DIST_TOL_FRAC = 0.10
 # How often the controller re-reads PARAM (zoompilot: 3 s).
 PARAMS_UPDATE_PERIOD = 1.0  # s
 
@@ -176,6 +181,21 @@ def position_predicts_launch(position, v_ego: float) -> bool:
   # Integrate a linear rise to each of the short-term speed thresholds.
   required = np.asarray(PROMPT_LAUNCH_TIMES) * (max(0., v_ego) + .5 * np.asarray(PROMPT_LAUNCH_SPEED_GAIN))
   return bool(np.all(np.interp(PROMPT_LAUNCH_TIMES, times, distances) - distances[0] >= required))
+
+
+def lead_confirmed(sm, lead) -> bool:
+  """Confirmed lead: leadOne is present from the radar bank and agrees with modelV2.leadsV3[0]."""
+  if not (lead.present and lead.radar):
+    return False
+  try:
+    model_lead = sm['modelV2'].leadsV3[0]
+    if model_lead.prob < CONFIRM_MODEL_PROB or len(model_lead.x) < 1:
+      return False
+    model_d = float(model_lead.x[0]) - RADAR_TO_CAMERA
+    return bool(math.isfinite(model_d) and math.isfinite(lead.dRel) and
+                abs(model_d - lead.dRel) <= max(CONFIRM_DIST_TOL_M, CONFIRM_DIST_TOL_FRAC * lead.dRel))
+  except (KeyError, IndexError, AttributeError, TypeError, ValueError):
+    return False
 
 
 def planned_decel(v_ego: float, plan_v: np.ndarray, lead) -> float:

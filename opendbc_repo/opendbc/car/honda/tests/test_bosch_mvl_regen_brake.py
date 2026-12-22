@@ -51,6 +51,7 @@ def test_alpha_zero_is_identical_to_the_pre_port_gas_path(identity):
   radarless = identity in HONDA_BOSCH_RADARLESS
   for pitch in (0.0, 0.08, -0.08):
     controller.observe_orientation((0.0, pitch, 0.0))
+    controller.hill_pitch = pitch  # settled: the hill-pitch guard (issue #305) slews, this test is about the arithmetic
     hill = math.sin(pitch) * ACCELERATION_DUE_TO_GRAVITY
     for v in (3.0, 7.5, 30.0):
       for a_ego in (-1.0, 0.0, 0.7):

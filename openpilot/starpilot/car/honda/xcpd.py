@@ -11,11 +11,11 @@ from opendbc.car.structs import car
 import openpilot.cereal.messaging as default_messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.starpilot.car.honda import xcp_derived_layout
+from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, drive_session_id, runtime_unlocked, unlock_completed
 from openpilot.starpilot.car.honda.xcp_fw_survey import XcpFwSurvey
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
-  _DEFAULT_ASSIST_SHM_PATH,
   _DEFAULT_SENDER_LOCK_PATH,
-  XCP_UI_SHM_PATH,
   XcpRadarLogger,
 )
 from openpilot.starpilot.car.honda.xcp_tx_channel import XcpTxSender
@@ -33,15 +33,24 @@ def _drain_latest(sock, recv_fn):
   return latest
 
 
+def _feed_lead(verifier, rs_msg) -> None:
+  """radarState event -> verifier reference lead. An event with valid False is no reference (skipped; the last lead ages out);
+  the lead is stamped with the event's own logMonoTime, not the time xcpd happened to receive it."""
+  if not rs_msg.valid:
+    return
+  lead = rs_msg.radarState.leadOne
+  verifier.on_lead(rs_msg.logMonoTime / 1e9, (float(lead.dRel), float(lead.vRel)) if lead.status else None)
+
+
 def run_xcpd(
   *,
   params=None,
   messaging_mod=None,
   stop_event: threading.Event | None = None,
   clock_ns: Callable[[], int] = time.monotonic_ns,
-  sender_lock_path: Path | None | object = _DEFAULT_SENDER_LOCK_PATH,
-  shm_path: Path | None = XCP_UI_SHM_PATH,
-  assist_shm_path: Path | None | object = _DEFAULT_ASSIST_SHM_PATH,
+  sender_lock_path: Path | object | None = _DEFAULT_SENDER_LOCK_PATH,
+  shm_path: Path | None = None,  # /dev/shm JSON writes are off by default; consumers read the xcpRadar message
+  assist_shm_path: Path | object | None = None,
   exit_if_disabled: bool = False,
   poll_sleep_s: float = 0.05,
   sender=None,
@@ -50,7 +59,7 @@ def run_xcpd(
   messaging_mod = messaging_mod if messaging_mod is not None else default_messaging
   stop_event = stop_event if stop_event is not None else threading.Event()
 
-  if not params.get_bool(PARAM_KEY):
+  if not params.get_bool(PARAM_KEY) or not unlock_completed():
     return
 
   car_state_sock = messaging_mod.sub_sock("carState", conflate=True)
@@ -83,12 +92,18 @@ def run_xcpd(
   with car.CarParams.from_bytes(cp_bytes) as CP_reader:
     CP = CP_reader.as_builder()
 
+  if not runtime_unlocked(CP, verified=False):  # the state file's radar FW must be the radar connected this drive
+    return
+
   sender = sender if sender is not None else XcpTxSender()
+  pm = messaging_mod.PubMaster(["xcpRadar"])
   logger = XcpRadarLogger(
     CP,
     pipeline_depth=2,
     sender=sender,
+    pm=pm,
     params=params,
+    radar_topic="xcpRadar",
     use_io_thread=False,
     sender_lock_path=sender_lock_path,
     shm_path=shm_path,
@@ -130,6 +145,18 @@ def run_xcpd(
     with logger._lock:
       logger.last_v_ego = latest_v_ego
 
+    # A derived (not table) layout in "candidate" status runs read-only here and is compared with radard's own lead on every
+    # published frame; radarState carries no XCP input while the assist is gated off (radard subscribes xcpRadar only then).
+    verifier = None
+    radar_state_sock = None
+    radar_fw = cp_radar_fw(CP)
+    if radar_fw is not None and xcp_derived_layout.status(radar_fw) == xcp_derived_layout.CANDIDATE:
+      drive_verifier = xcp_derived_layout.DriveVerifier(radar_fw, drive_id=drive_session_id())
+      if drive_verifier.active:
+        verifier = drive_verifier
+        radar_state_sock = messaging_mod.sub_sock("radarState", conflate=True)
+        logger.frame_observer = lambda event_kwargs: drive_verifier.observe(clock_ns() / 1e9, event_kwargs.get("targets") or [])
+
     can_sock = messaging_mod.sub_sock("can", timeout=5)
     logger.arm_tx(clock_ns())
     try:
@@ -146,8 +173,17 @@ def run_xcpd(
         rd_msg = _drain_latest(radar_tracks_sock, messaging_mod.recv_one_or_none)
         if rd_msg is not None:
           logger.observe_radar_tracks(rd_msg.radarTracks, now_ns)
+
+        if verifier is not None:
+          if verifier.drive_id is None:  # the manager writes the session id when going onroad; pick it up if xcpd started first
+            verifier.drive_id = drive_session_id()
+          rs_msg = _drain_latest(radar_state_sock, messaging_mod.recv_one_or_none)
+          if rs_msg is not None:
+            _feed_lead(verifier, rs_msg)
     finally:
       del can_sock
+      if verifier is not None:
+        verifier.flush()
   finally:
     logger.close()
     if hasattr(sender, "close"):

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import math
 
-from openpilot.starpilot.curve_speed.learning import LearnedCurve, MAX_CURVATURE, finite_number
+from openpilot.starpilot.curve_speed.learning import LearnedCurve, MAX_COMFORT, MAX_CURVATURE, MIN_COMFORT, finite_number
 from openpilot.starpilot.model_geometry import normalized_origin
 
 
@@ -17,6 +17,20 @@ RELEASE_DEBOUNCE = 0.25
 MAX_LATERAL_ACCEL = 4.0
 MAX_PROFILE_POINTS = 129
 MAX_STEP_SECONDS = 0.2
+FLOOR_MIN = MIN_COMFORT
+FLOOR_MAX = 2.5
+FLOOR_DEFAULT = MIN_COMFORT
+
+
+def clamp_floor(value) -> float:
+  """User comfort floor in m/s^2; anything not a finite number means the default, the rest clamps into range."""
+  try:
+    number = float(value)
+  except (TypeError, ValueError, OverflowError):
+    return FLOOR_DEFAULT
+  if not math.isfinite(number):
+    return FLOOR_DEFAULT
+  return min(max(number, FLOOR_MIN), FLOOR_MAX)
 
 
 @dataclass(frozen=True)
@@ -60,18 +74,20 @@ class Envelope:
   binding_distance_m: float
 
 
-def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *, weather_reduction: float = 0.0) -> Envelope:
+def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *, weather_reduction: float = 0.0,
+             comfort_floor: float | None = FLOOR_DEFAULT) -> Envelope:
   """Approach envelope only. The caller must qualify freshness and ownership."""
   if not finite_number(cruise_mps) or cruise_mps <= 0 or not finite_number(weather_reduction) or not 0 <= weather_reduction <= 1:
     raise ValueError("invalid cruise or weather input")
+  floor = clamp_floor(comfort_floor)
   result = Envelope(float(cruise_mps), 0.0)
   for curvature, distance in zip(profile.curvatures, profile.distances, strict=True):
     magnitude = abs(curvature)
-    if magnitude >= 0.004 and distance >= 30.0:
-      magnitude *= 1.23
+    # No far-field inflation: the model plan curvature already runs 8-14% above the driven curvature.
     magnitude = min(magnitude, MAX_CURVATURE)
     denominator = max(magnitude, 1e-4)
-    lateral = comfort.comfort(magnitude) * (1 - weather_reduction)
+    # The floor only raises what is planned; learning and the saved document never see it.
+    lateral = min(max(comfort.comfort(magnitude), floor), MAX_COMFORT) * (1 - weather_reduction)
     apex_speed = min(max(math.sqrt(lateral / denominator), MIN_SPEED), math.sqrt(MAX_LATERAL_ACCEL / denominator))
     allowed = math.sqrt(apex_speed**2 + (2 * APPROACH_DECEL) * distance)
     if allowed < result.speed_mps:

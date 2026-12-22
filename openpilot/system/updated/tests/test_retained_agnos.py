@@ -428,5 +428,65 @@ op_run_command() { echo effect >> "$log"; }
         self.assertFalse((self.root / 'effects').exists())
 
 
+class TestDataMediaMount(unittest.TestCase):
+  ENTRY = 'dev/nvme0n1 /data/media auto discard,nofail,x-systemd.device-timeout=5s 0 0\n'
+  MOUNT = ['timeout -k 1s 10s mount /data/media', 'chown comma: /data/media']
+
+  def mount(self, fstab=ENTRY, mounted=False, controller=True, device_after=0, mount_status=0):
+    """Runs the launcher's function on fake files. device_after: sleeps until the SSD shows up, -1 for never."""
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory)
+      (root / 'dev').mkdir()
+      (root / ('nvme/nvme0' if controller else 'nvme')).mkdir(parents=True)
+      (root / 'fstab').write_text(fstab)
+      if device_after == 0:
+        (root / 'dev/nvme0n1').touch()
+      function = shell_function(ROOT / 'launch_chffrplus.sh', 'mount_data_media')
+      for real, fake in (('/etc/fstab', 'fstab'), ('/sys/class/nvme/', 'nvme/'), ('/dev/nvme*', 'dev/nvme*'), ('-b "$dev"', '-e "$dev"')):
+        self.assertIn(real, function)
+        function = function.replace(real, fake)
+      script = function + r"""
+sleeps=0
+mountpoint() { [ "$MOUNTED" = 1 ]; }
+sleep() { sleeps=$((sleeps + 1)); echo "sleep $*" >> calls; [ "$sleeps" -ne "$DEVICE_AFTER" ] || touch dev/nvme0n1; }
+sudo() { echo "$*" >> calls; [ "$1" != timeout ] || return "$MOUNT_STATUS"; }
+mount_data_media
+echo manager-start
+"""
+      environment = dict(os.environ, MOUNTED=str(int(mounted)), DEVICE_AFTER=str(device_after), MOUNT_STATUS=str(mount_status))
+      result = subprocess.run(['bash', '-c', script], cwd=root, env=environment, capture_output=True, text=True, timeout=20)
+      self.assertEqual(result.returncode, 0, result.stderr)
+      self.assertEqual(result.stdout.splitlines()[-1], 'manager-start')
+      calls = (root / 'calls').read_text().splitlines() if (root / 'calls').exists() else []
+      return result.stdout.splitlines()[:-1], calls
+
+  def test_nothing_happens_without_an_entry_or_when_already_mounted(self):
+    for fstab in ('', '#' + self.ENTRY, self.ENTRY.replace('/data/media', '/data/other')):
+      with self.subTest(fstab=fstab):
+        self.assertEqual(self.mount(fstab=fstab), ([], []))
+    self.assertEqual(self.mount(mounted=True), ([], []))
+
+  def test_present_device_is_mounted_without_waiting(self):
+    output, calls = self.mount()
+    self.assertEqual(output, ['/data/media: mounted dev/nvme0n1 after waiting 0.0 s.'])
+    self.assertEqual(calls, self.MOUNT)
+
+  def test_wait_ends_as_soon_as_the_device_shows_up(self):
+    output, calls = self.mount(device_after=3)
+    self.assertEqual(output, ['/data/media: mounted dev/nvme0n1 after waiting 0.3 s.'])
+    self.assertEqual(calls, ['sleep 0.1'] * 3 + self.MOUNT)
+
+  def test_missing_device_never_blocks_manager_start(self):
+    output, calls = self.mount(device_after=-1)
+    self.assertEqual(output, ['/data/media: no dev/nvme0n1 after waiting 10 s; drive logs stay on internal storage.'])
+    self.assertEqual(calls, ['sleep 0.1'] * 100)
+    output, calls = self.mount(device_after=-1, controller=False)
+    self.assertEqual(output, ['/data/media: no dev/nvme0n1 after waiting 0 s; drive logs stay on internal storage.'])
+    self.assertEqual(calls, [])
+    output, calls = self.mount(mount_status=32)
+    self.assertEqual(output, ['/data/media: mounting dev/nvme0n1 failed; drive logs stay on internal storage.'])
+    self.assertEqual(calls, self.MOUNT[:1])
+
+
 if __name__ == '__main__':
   unittest.main()

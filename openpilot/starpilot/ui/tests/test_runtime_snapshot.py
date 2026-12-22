@@ -1136,6 +1136,7 @@ def test_wheel_confirmation_hint_preserves_toyota_resume(brand, standstill, crui
   ui = vehicle_ui(tmp_path, carFingerprint='', brand=brand, openpilotLongitudinalControl=True, pcmCruise=brand in ('toyota', 'ford'))
   car = ui.sm['carState']
   car.canTimeout, car.canValid, car.standstill = False, True, standstill
+  car.gasPressed = car.brakePressed = False
   car.cruiseState = NS(available=True, enabled=cruise_enabled, standstill=cruise_standstill)
   ui.sm['carControl'].longActive = ui.sm['carControl'].enabled = True
   ui.sm['selfdriveState'].enabled = True
@@ -1376,3 +1377,23 @@ def test_onroad_jetlink_tracks_disconnect_and_off_even_without_model_frames():
     assert state.running_model is None
     assert state.jetlink == (link if link.state != 'off' else None)
     assert ui.jetlink_status_feed.snapshot.call_count == i + 1
+
+
+def test_destination_read_requires_current_navigation_messages():
+  ui = ui_fake()
+  ui.sm['deviceState'].startedMonoTime = 1
+  ui.params.values.update(NavigationEnabled='1', NavDestination={'latitude': 1., 'longitude': 2.})
+  adapter = RuntimeSnapshotAdapter(ui)
+  ui.params.get = Mock(wraps=ui.params.get)
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.navigation is None
+  ui.sm.put('navInstruction', NS(maneuverPrimaryText='Turn left', maneuverType='turn', maneuverModifier='left',
+                                 maneuverDistance=20., distanceRemaining=200., timeRemaining=45.))
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.navigation is None
+  route = NS(coordinates=[NS(latitude=0., longitude=0.), NS(latitude=1., longitude=2.)])
+  ui.sm.put('navRoute', route, frame=ui.started_frame)
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.navigation is None
+  assert not any(call.args == ('NavDestination',) for call in ui.params.get.call_args_list)
+  ui.sm.put('navRoute', route)
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.navigation.text == 'Turn left'
+  del ui.params.values['NavDestination']
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.navigation is None

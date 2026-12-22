@@ -241,3 +241,59 @@ def test_gas_alpha_still_learns_on_civic_and_odyssey_without_the_loop(monkeypatc
   off = odyssey(False, monkeypatch)
   off.gas_alpha = 0.05
   assert alpha_run(off) != 0.05
+
+
+def test_gas_bridge_unit_gates():
+  # Activates at road speed (>= 5 m/s) in [-0.101, 0.0) when coming from non-positive gas.
+  assert og.update_gas_bridge(-0.05, 10.0, 0.05, -0.2, True, False, False, False, False, False) == (True, -60.0)
+  # Stays active while accel remains in [-0.101, 0.0) even if previous tick was bridged.
+  assert og.update_gas_bridge(-0.10, 10.0, 0.05, -0.2, True, False, False, False, False, True) == (True, -60.0)
+  # Does not activate when already on positive gas, below 5 m/s, braking, coast_withhold, below -0.101, or force <= min_gas.
+  assert og.update_gas_bridge(-0.05, 10.0, 0.05, -0.2, True, False, False, False, True, False) == (False, None)
+  assert og.update_gas_bridge(-0.05, 4.9, 0.05, -0.2, True, False, False, False, False, False) == (False, None)
+  assert og.update_gas_bridge(-0.05, 10.0, 0.05, -0.2, True, True, False, False, False, False) == (False, None)
+  assert og.update_gas_bridge(-0.05, 10.0, 0.05, -0.2, True, False, True, False, False, False) == (False, None)
+  assert og.update_gas_bridge(-0.12, 10.0, 0.05, -0.2, True, False, False, False, False, False) == (False, None)
+  assert og.update_gas_bridge(-0.05, 10.0, -0.25, -0.2, True, False, False, False, False, False) == (False, None)
+
+
+def test_odyssey_gas_bridge_packs_minus_60_on_can(monkeypatch):
+  monkeypatch.setattr(og, "ODYSSEY_GAS_RESPONSE_ENABLED", True)
+  cp = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], True, False, False)
+  ci = CarInterface(cp)
+  ci.update([])
+  ci.CS.out.vEgo = 20.0
+  ci.CS.out.aEgo = 0.0
+
+  # Frame 0: not active -> _prev_gas_positive False; Frame 2: active at -0.05 -> sends -60 GAS_COMMAND.
+  cc0 = structs.CarControl(enabled=True, latActive=True, longActive=False)
+  cc0.actuators.longControlState = "off"
+  ci.apply(cc0.as_reader(), 1_000_000_000)
+
+  cmds = []
+  for i in range(1, 5):
+    cc = structs.CarControl(enabled=True, latActive=True, longActive=True)
+    cc.actuators.longControlState = "pid"
+    cc.actuators.accel = -0.05
+    _, sends = ci.apply(cc.as_reader(), 1_000_000_000 + i * 10_000_000)
+    vals = decode(cp, sends)
+    if vals:
+      cmds.append(vals["GAS_COMMAND"])
+  assert -60 in cmds
+
+  # Other cars never pack -60 on the same sequence.
+  civic_cp = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+  civic_ci = CarInterface(civic_cp)
+  civic_ci.update([])
+  civic_ci.CS.out.vEgo = 20.0
+  civic_ci.apply(cc0.as_reader(), 1_000_000_000)
+  civic_cmds = []
+  for i in range(1, 5):
+    cc = structs.CarControl(enabled=True, latActive=True, longActive=True)
+    cc.actuators.longControlState = "pid"
+    cc.actuators.accel = -0.05
+    _, sends = civic_ci.apply(cc.as_reader(), 1_000_000_000 + i * 10_000_000)
+    vals = decode(civic_cp, sends)
+    if vals:
+      civic_cmds.append(vals["GAS_COMMAND"])
+  assert -60 not in civic_cmds

@@ -6,6 +6,8 @@ from opendbc.car.honda.accord_mvl_stock import qualified
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, DBC
 
+pytestmark = pytest.mark.usefixtures("stock_pid_startup")
+
 
 def final_cp(alpha=False, release=False):
   fingerprint = gen_empty_fingerprint()

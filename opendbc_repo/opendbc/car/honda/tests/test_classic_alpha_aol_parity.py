@@ -97,7 +97,11 @@ def test_classic_alpha_rejects_wrong_namespace_manual_and_diagnostic_borrowing(i
   cp.safetyConfigs[0].safetyParam |= policy_for(cp).safety_param_addition
   cp.alternativeExperience = 32
   assert qualified(cp, marked_only=True)
-  assert blocking_fault_mask(1 << 3, cp)
+  assert not blocking_fault_mask(1 << 3, cp)
+  assert blocking_fault_mask(1 << 2, cp)
+  fixed = cp.as_reader().as_builder()
+  fixed.fingerprintSource = structs.CarParams.FingerprintSource.fixed
+  assert blocking_fault_mask(1 << 3, fixed)
   for word in (34, 35, 163, 1058, 1570, 2080, 2084, 2210):
     bad = cp.as_reader().as_builder()
     bad.safetyConfigs[0].safetyParam = word

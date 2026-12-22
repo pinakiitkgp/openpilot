@@ -60,15 +60,16 @@ CIVIC_CALIB = GasLearnerCalib(CIVIC_PITCH_BIAS, CIVIC_HILL_GAS_GAIN, CIVIC_GAS_L
 # GPS grade -0.02/-0.10 deg). Not yet confirmed by two opposite-direction passes over one stretch. Full-route replay
 # (0000008e, 0000008f, all engaged stretches): bias 0 / 0.013 / 0.021 end 8e at factor 0.80 / 0.71 / 0.66 and pin 8f
 # at the 0.6 floor for all three; the 1.6 clamp is never hit. Logged gas implies an effective factor ~0.3 on this car,
-# so the 0.6 floor (or the [-0.2,2]->[0,1600] table) may be wrong for the CR-V. Floor and start are therefore 0.3 on
-# the CR-V (owner's call, 2026-12-11). Replay with floor 0.3 seeded near the logged value: gas MAE 102->54 (8e) and
+# so the 0.6 floor (or the [-0.2,2]->[0,1600] table) may be wrong for the CR-V. The floor is therefore 0.3 on the CR-V
+# (owner's call, 2026-12-11); a fresh or version-reset learner starts at 0.6 so the first launches are not weak while it
+# learns down (owner's call, 2026-12-11, after an owner reported a weak first launch). Replay with floor 0.3 seeded near the logged value: gas MAE 102->54 (8e) and
 # 79->42 (8f), mean gas bias +87/+78 -> -4/-10; 8f still sits on 0.3 5% of the time. Whether the table, not the
 # factor, is what is off: UNRESOLVED. A 0.3 floor lets a bad learned value cut gas by 70% (hill shortfall risk).
 # Report: docs/replays/2026-12-11-crv-gas-learner-fullroute.md.
 # hill_gain 1.0 means the hill term matches the legacy path; learn speed 150 as the Civic (no lag-free 50).
 # Evidence: static + open-loop replay only.
 CRV_PITCH_BIAS = 0.021  # rad
-CRV_CALIB = GasLearnerCalib(CRV_PITCH_BIAS, 1.0, 150.0, True, gas_hard_lo=0.3, start_gasfactor=0.3)
+CRV_CALIB = GasLearnerCalib(CRV_PITCH_BIAS, 1.0, 150.0, True, gas_hard_lo=0.3, start_gasfactor=0.6)
 # Odyssey 5G MMR: on the shared learner (learn speed 50, clip 0.1-3.0) the factor wound up from 0.14 to 2.95 in about
 # 16 s during the car's response lag, and the gas it then sent implied 2-6x the accel command (overshoot at 50-57 mph,
 # no driver gas; owner reported a gas slam at highway speed). pitch_bias 0.002 rad is the median device pitch on

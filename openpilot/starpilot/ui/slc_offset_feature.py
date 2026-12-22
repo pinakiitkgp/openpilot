@@ -8,6 +8,7 @@ import math
 import threading
 
 from openpilot.starpilot.car.hyundai.software_cruise_settings import slc_configurable
+from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
 from openpilot.starpilot.speed_limits import offset_document as od
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSettingsRequest, SLC_OFFSET_KEYS
 from openpilot.starpilot.saved_source import read_saved
@@ -70,7 +71,7 @@ def _capability(cp, configuration_longitudinal=False, *, params=None) -> tuple |
     if cp is None or not cp.carFingerprint or cp.notCar or cp.dashcamOnly or cp.passive:
       return None
     longitudinal = bool(cp.openpilotLongitudinalControl or configuration_longitudinal)
-    if not longitudinal and not slc_configurable(cp, params):
+    if not longitudinal and not slc_configurable(cp, params) and not icbm_planner_active(cp, params):
       return None
     return (str(cp.carFingerprint), longitudinal, bool(cp.pcmCruise and not configuration_longitudinal),
             bool(cp.notCar), bool(cp.dashcamOnly), bool(cp.passive))

@@ -11,9 +11,9 @@ from openpilot.starpilot.flm import producer_clock_equivalence as clock
 APPROVED = {
   # Night Star port: our modeld.py (camera source, lateral source, Blendful, lane change abort, prediction time; lagd's delay
   # since the HondaEPS delay schedule was removed; Chronos light_transform warp, 2026-12-07; StarPilot 7.1.0's VW/Kona/Bolt
-  # steering smoothing); same frame clock path
-  'starpilot/car/volkswagen/model_smoothing.py': '50bd49cc18ceef6b044ce71a4ab6e31a4ba6f1ecb9b4a6a521ff9c50f05e438d',
-  'selfdrive/modeld/modeld.py': '55dc5f53a2ade05faea95a3f3476068b84e015de463e92c0a6eecb8d9504c58f',
+  # steering smoothing; StarPilot 7.1.3, 2026-12-20); same frame clock path
+  'starpilot/car/volkswagen/model_smoothing.py': '07a3f7a5fe42afaacfe411ba55239a07d47ad7d4e3150272b8bd4fe3079dd269',
+  'selfdrive/modeld/modeld.py': '4e0b179e9d5b891d69b83e80c4ec4e24a6912c6f56d77554592758679cce8123',
   'starpilot/car/gm/model_smoothing.py': '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f',
   'starpilot/car/hyundai/model_smoothing.py': '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243',
   'visionipc/visionipc_py.cc': '6c131c4f5eccb9f822f1aaae63733f26b1427c52340b61c9cdaf6cd4aee2f89d',

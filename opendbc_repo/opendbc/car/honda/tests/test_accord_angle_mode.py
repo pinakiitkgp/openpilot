@@ -27,11 +27,14 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps import tva_angle
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
 from opendbc.car.honda.steer_ratio import ACCORD_ANGLE_LOOP_STEER_RATIO
+from opendbc.car.honda.meps import stock_status
+from opendbc.car.honda.tests.test_modified_eps import params as _params
 from opendbc.car.honda.tests.test_rdx_angle_mode import DRIVE, SAFETY, Car as _ProfileCar, request
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, MODIFIED_EPS_FW, is_accord_eps_angle_loop_fw, is_angle_image
 from opendbc.safety.tests.libsafety import libsafety_py
 
 ANGLE_FW = b'39990+TVA+A160\x00\x00'      # angle PTM (build 0x15 on the stock A160 app)
+ANGLE_FWS = (ANGLE_FW, b'39990+TVA+A150\x00\x00', b'39990+TVA+A340\x00\x00')   # the same build on the A150 / A340 apps
 STOCK_FW = b'39990-TVA-A160\x00\x00'
 ANGLE_LOOP_FW = b'39990-TVA,A16C\x00\x00'  # V300 angle-loop firmware (its own path)
 PROFILE_BITS = 0xE100   # bits 15:13 + bit 8 (profile bit 3)
@@ -115,10 +118,12 @@ def test_image_classification():
   assert is_angle_image(ANGLE_FW) and not is_accord_eps_angle_loop_fw(ANGLE_FW)
   assert is_accord_eps_angle_loop_fw(ANGLE_LOOP_FW) and not is_angle_image(ANGLE_LOOP_FW)
   assert not is_angle_image(STOCK_FW) and not is_accord_eps_angle_loop_fw(STOCK_FW)
-  assert MODIFIED_EPS_FW[CAR.HONDA_ACCORD] == (ANGLE_FW,)
+  assert MODIFIED_EPS_FW[CAR.HONDA_ACCORD] == ANGLE_FWS
+  for fw in ANGLE_FWS:
+    assert is_angle_image(fw) and not is_accord_eps_angle_loop_fw(fw)
 
 
-@pytest.mark.parametrize("fw", [ANGLE_FW, STOCK_FW, ANGLE_LOOP_FW])
+@pytest.mark.parametrize("fw", [*ANGLE_FWS, STOCK_FW, ANGLE_LOOP_FW])
 def test_fingerprints_to_the_accord(fw):
   for allow_exact in (True, False):
     assert match_fw_to_car(car_fw(fw), "", allow_exact=allow_exact, log=False)[1] == {CAR.HONDA_ACCORD}, (fw, allow_exact)
@@ -139,9 +144,11 @@ def test_real_carparams_are_a_bosch_a_accord():
 
 # --- startup selection ---
 
+@pytest.mark.parametrize("fw", ANGLE_FWS)
 @pytest.mark.parametrize("alpha_long", [False, True])
-def test_angle_image_selects_angle_mode_with_profile_8(alpha_long):
-  ci = accord(alpha_long=alpha_long)
+def test_angle_image_selects_angle_mode_with_profile_8(fw, alpha_long):
+  ci = accord(fw=fw, alpha_long=alpha_long)
+  assert not ci.CP.dashcamOnly
   assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.flags & HondaFlags.EPS_MODIFIED
   assert ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
   assert not ci.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW and not ci.CC.angle_mode   # never the angle-loop path
@@ -324,3 +331,87 @@ def test_waits_for_the_wheel_inside_the_limit():
       steered = True
       assert abs(car.wheel) <= lim + 0.5
   assert steered
+
+
+# --- Force angle-based steering mode (cam.FORCE_ANGLE_TEST_PARAM): an Accord without comma power gives no EPS firmware answer ---
+
+def unread_accord(forced, angle=True, fw=None, alpha_long=False):
+  # fw None: no EPS entry in carFw (the EPS did not answer, interface.py sets EPS_FW_UNREAD); then the startup hook's order
+  fw_list = [f for f in car_fw(STOCK_FW) if f.ecu != "eps"] if fw is None else car_fw(fw)
+  cp = CarInterface.get_params(CAR.HONDA_ACCORD, fingerprint(), fw_list, alpha_long, False, False)
+  cp.carFw = fw_list
+  return cam.apply_angle_mode(cam.force_angle_test(cp, forced, angle), angle)
+
+
+def differing_fields(a, b):
+  da, db = a.to_dict(), b.to_dict()
+  return sorted(k for k in da.keys() | db.keys() if da.get(k) != db.get(k))
+
+
+def test_unread_eps_is_the_steer_fault_flag():
+  cp = unread_accord(False)
+  assert cp.flags & HondaFlags.EPS_FW_UNREAD
+  assert not cp.flags & (HondaFlags.EPS_MODIFIED | HondaFlags.EPS_DECLARED | HondaFlags.MEPS_ANGLE_MODE)
+  assert cp.steerControlType == structs.CarParams.SteerControlType.torque
+
+
+@pytest.mark.parametrize("alpha_long", [False, True])
+def test_force_angle_on_an_unread_eps_is_the_read_angle_image(alpha_long):
+  # field for field the CarParams of a car that READ 39990+TVA+A160 with angle mode on, except the firmware list and the
+  # EPS_DECLARED flag (and EPS_FW_UNREAD cleared)
+  forced = unread_accord(True, alpha_long=alpha_long)
+  read = accord(ANGLE_FW, alpha_long=alpha_long).CP
+  diff = differing_fields(forced, read)
+  print("differing CarParams fields:", diff)
+  assert diff == ["carFw", "flags"]
+  assert forced.flags ^ read.flags == HondaFlags.EPS_DECLARED
+  assert not forced.flags & HondaFlags.EPS_FW_UNREAD and not forced.dashcamOnly
+  ci = CarInterface(forced)
+  assert ci.CC.angle_sender.profile is PROFILE and ci.CS.eps_cal_status.enabled and not ci.CC.angle_mode
+
+
+def test_force_angle_with_angle_mode_off_keeps_the_unread_fault():
+  # no torque frames to an EPS nobody identified: forced with Angle Mode off changes nothing
+  assert unread_accord(True, angle=False).to_dict() == unread_accord(False, angle=False).to_dict()
+  assert unread_accord(True, angle=False).flags & HondaFlags.EPS_FW_UNREAD
+
+
+@pytest.mark.parametrize("fw", [ANGLE_FW, STOCK_FW, ANGLE_LOOP_FW, b'39990+TVA+A999\x00\x00'],
+                         ids=["angle_image", "stock", "angle_loop", "unknown_angle_image"])
+@pytest.mark.parametrize("angle", [True, False])
+def test_force_angle_does_nothing_when_the_firmware_answers(fw, angle):
+  assert unread_accord(True, angle, fw).to_dict() == unread_accord(False, angle, fw).to_dict()
+  if fw == b'39990+TVA+A999\x00\x00':
+    assert unread_accord(True, angle, fw).dashcamOnly   # an unknown modified image stays dashcam only
+
+
+@pytest.mark.parametrize("car", [CAR.HONDA_CIVIC, CAR.HONDA_ACCORD_9G, CAR.ACURA_RDX_3G])
+def test_force_angle_is_accord_only(car):
+  cp = _params(car, [])
+  cp.flags |= HondaFlags.EPS_FW_UNREAD.value   # even with the flag (only the Accord ever gets it)
+  before = cp.to_dict()
+  assert cam.force_angle_test(cp, True, True).to_dict() == before
+
+
+def test_force_angle_on_a_stock_eps_steers_nothing_and_faults():
+  # The wrong-firmware case, documented (no behaviour change): the DRIVE frame goes out with the stock torque request bit
+  # (STEER_TORQUE_REQUEST, byte 2 bit 7) clear, so a stock EPS takes it as "no LKAS request": nothing steers, 0x18F
+  # STEER_CONTROL_ACTIVE never rises, and the stock-frame interlock faults (temporary steer fault, request dropped) 2 s after
+  # the engage, then again after each new allowance. If that EPS's 0x14A status bits are not the angle image's, the request
+  # never goes out at all (linear_angle_not_aligned, also a temporary fault).
+  car = Car(CarInterface(unread_accord(True)), v=15.)
+  car.ctrl_lag = -1
+  for _ in range(6):
+    car.step(False, 0.)
+  faults, drive = [], 0
+  for i in range(2 * stock_status.LOOP_START_FRAMES + 10):
+    cs, dat, ok, target = car.step(True, 2.)
+    assert ok, i
+    car.wheel = target
+    if request(dat):
+      drive += 1
+      assert dat[2] == DRIVE and not dat[2] & 0x80, i
+    if cs.steerFaultTemporary:
+      faults.append((i, car.ci.CS.eps_cal_status.fault, request(dat)))
+  first = stock_status.LOOP_START_FRAMES + 1
+  assert drive > 0 and faults[0] == (first, "loop_not_running", False)

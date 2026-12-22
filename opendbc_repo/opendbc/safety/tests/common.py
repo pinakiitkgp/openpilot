@@ -996,6 +996,8 @@ class SafetyTest(SafetyTestBase):
                                               'TestHyundaiLongitudinalSafetyCameraSCCRefresh',
                                               'TestHyundaiLongitudinalSafetyCameraSCCRefreshHybrid', 'TestHyundaiSafetyFCEVLong'}):
               continue
+            if {attr, current_test}.issubset({'TestHondaBoschLongSafety', 'TestHondaBoschLongOdysseySafety'}):
+              continue
             volkswagen_shared = ('TestVolkswagenMqb', 'TestVolkswagenMlb', 'TestVolkswagenMeb')
             if attr.startswith(volkswagen_shared) and current_test.startswith(volkswagen_shared):
               continue

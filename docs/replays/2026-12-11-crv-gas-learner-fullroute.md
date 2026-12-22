@@ -128,7 +128,7 @@ rlog segments replayed: 2-17 (16 files, all fetched/present); engaged stretches 
 
 Replay only, seeded near the logged factor. A 0.3 gas-factor floor lowered MAE 102→54 (8e) and 79→42 (8f), and bias went from +87 to −4 and from +78 to −10. 8f sits on 0.3 about 5% of the time. From a 1.0 start the gain is small, because the 150 s learn speed is slow. soft_lo had no material effect.
 
-Owner's call: the CR-V gas floor and start factor are both 0.3 (`CRV_CALIB.gas_hard_lo`, `start_gasfactor`). The Civic stays at 0.6 / 1.0 until its full-route replay is reviewed. The wind factor keeps the 0.6 floor.
+Owner's call: the CR-V gas floor is 0.3 (`CRV_CALIB.gas_hard_lo`) and a fresh or version-reset learner starts at 0.6 (`start_gasfactor`; was 0.3, raised 2026-12-11 after an owner reported a weak first launch). The Civic stays at 0.6 / 1.0 until its full-route replay is reviewed. The wind factor keeps the 0.6 floor.
 
 - UNRESOLVED: whether the CR-V gas table is about 3× too large. The low factor may be compensating for the table.
 - Risk: a 0.3 floor allows a 70% gas cut, so the car may get too little gas on a hill until the learner climbs back up.

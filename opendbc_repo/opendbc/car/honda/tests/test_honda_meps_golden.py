@@ -7,7 +7,9 @@ documented path below. It is NOT byte-identical to the v2 recording in the targe
 the engage is the sender's effort fade over ENGAGE_FADE_S (the target walks in from the wheel over about a second
 instead of at the trajectory rate), the scenarios run on the linear angle (fresh 0x6A2, so the linear limits: 50.8 deg
 vs 51.8 deg at 15 m/s), and the override scenario holds the plan through the press (2026-11-28: build 0x15 owns the override law, the frames never YIELD,
-the recording was regenerated for that). Regenerated again when the Clarity moved to its vehicle-model row (angle_profiles.py
+the recording was regenerated for that). 2026-12-15: Follow Wheel During Override (default on): the target follows the wheel
+while pressed and closes on the plan after the release within the hand-back cap; only that scenario changed (frames 151 on, 140 more
+frames so it ends on the plan), regenerated. Regenerated again when the Clarity moved to its vehicle-model row (angle_profiles.py
 row 11): the limit at 15 m/s is 47.4 deg (was 50.8), the beyond-the-limit engage starts one frame later; and again when
 row 11 took the Clarity's measured steer ratio 17.38 (was 16.98): 48.5 deg at 15 m/s. Only the scenarios with nothing to send (inactive, the waits, the fault stand-by frames) agree in bytes 0-1. The
 behaviour itself is covered by test_honda_meps_angle_mode.py and test_honda_meps_v3.py; this file pins it against change.
@@ -66,9 +68,9 @@ def scenario_curve_at_limit():
 
 
 def scenario_override_plan_target_and_ramp_back():
-  ci, _ = _start()
-  steps = [(False, 0.0, 0.0, 20.0, False)] + [(True, 5.0, 0.0, 20.0, False)] * 150
-  steps += [(True, 5.0, -8.0, 20.0, True)] * 80 + [(True, 5.0, -8.0, 20.0, False)] * 160
+  ci, _ = _start(override_follow=True)
+  steps = [(False, 0.0, 0.0, 10.0, False)] + [(True, 5.0, 0.0, 10.0, False)] * 150
+  steps += [(True, 5.0, -8.0, 10.0, True)] * 80 + [(True, 5.0, -8.0, 10.0, False)] * 300
   return _frames(ci, steps)
 
 
@@ -147,7 +149,8 @@ def test_golden_scenarios_exercise_what_they_claim():
   assert all(active(h) for h in golden["engage_straight"][1:])
   ov = golden["override_plan_target_and_ramp_back"]
   assert not any(yielding(h) for h in ov)                                               # never YIELD: the EPS owns the override law
-  assert len({h[:4] for h in ov[151:]}) == 1                                            # the target stays the plan through the press
+  assert ov[230][:4] == "0050"                                                          # end of the press: the target is the wheel (-8 deg)
+  assert ov[-1][:4] == ov[150][:4]                                                     # after the release it is back on the plan
   assert all(active(h) for h in ov[1:])                                                 # the loop frame never drops
   assert not any(active(h) for h in golden["engage_beyond_limit_waits"][1:31])         # waits beyond the limit
   assert any(active(h) for h in golden["engage_beyond_limit_waits"][-40:])

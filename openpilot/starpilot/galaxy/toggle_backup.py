@@ -5,7 +5,6 @@ import json
 from openpilot.starpilot.analytics.settings import _eligible, _value
 from openpilot.starpilot.galaxy.settings import PAGES, SettingsChanged
 from openpilot.starpilot.galaxy.onroad_layout import LayoutChanged
-from openpilot.starpilot.ui.feature_defaults import ACCEL_BOOST_KEY, SET_SPEED_ASSIST_KEY
 from openpilot.starpilot.ui.onroad_customization import validate_document
 from openpilot.starpilot.ui.wheel_rotation import take_rotation
 
@@ -32,9 +31,8 @@ class ToggleBackup:
 
   def export(self):
     ctx = self.settings.context.sample()
-    with self.settings.plain_settings():
-      values = [{'page': page, 'key': row.key, 'value': row.value}
-                for page, row in self._rows(ctx) if _value(row, row.value) is not None]
+    values = [{'page': page, 'key': row.key, 'value': row.value}
+              for page, row in self._rows(ctx) if _value(row, row.value) is not None]
     layout = self.layout.snapshot()
     if layout['valid']:
       take_rotation(layout['document'])
@@ -57,6 +55,7 @@ class ToggleBackup:
         self.settings.views.pop(view['view'], None)
 
   def restore(self, payload, identity, *, authorized):
+    # Locked settings (Alpha Longitudinal Off, no CAN cable) still take their saved values back.
     with self.settings.plain_settings():
       return self._restore(payload, identity, authorized=authorized)
 
@@ -98,9 +97,6 @@ class ToggleBackup:
       with self.settings.lock:
         self.settings.intents.pop(intent['intent'], None)
       plan.append(entry)
-    if any(entry['key'] == SET_SPEED_ASSIST_KEY and entry['value'] == 'On' for entry in plan):
-      # Older backups could save both as On while only Set Speed Assist was active.
-      plan = [dict(entry, value='Off') if entry['key'] == ACCEL_BOOST_KEY else entry for entry in plan]
     if document is not None and not self.layout.snapshot()['editable']:
       raise SettingsChanged('Park the vehicle before restoring the layout')
     restored = unchanged = 0

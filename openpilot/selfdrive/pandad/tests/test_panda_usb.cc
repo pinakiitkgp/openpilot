@@ -6,6 +6,7 @@
 #include <cstring>
 #include <exception>
 
+#include "common/timing.h"
 #include "selfdrive/pandad/panda_comms.h"
 
 namespace {
@@ -196,6 +197,21 @@ int main() {
     }
     assert(handle.bulk_write(3, data, sizeof(data), 5) == LIBUSB_ERROR_TIMEOUT);
     assert(handle.connected && !handle.comms_healthy);
+  }
+
+  reset();
+  {
+    PandaUsbHandle handle("first");
+    unsigned char data[2] = {};
+    assert(handle.read_debug(data, sizeof(data), millis_since_boot() - 1.) == -1);
+    assert(last_request == 0);
+    transfer_error = LIBUSB_ERROR_TIMEOUT;
+    assert(handle.read_debug(data, sizeof(data), millis_since_boot() + 10.) == LIBUSB_ERROR_TIMEOUT);
+    assert(last_request == 0xb6 && last_timeout > 0 && last_timeout <= 10);
+    assert(handle.connected && handle.comms_healthy);
+    transfer_error = 0;
+    assert(handle.read_debug(data, sizeof(data), millis_since_boot() + 10.) == sizeof(data));
+    assert(data[0] == 0x5a);
   }
 
   for (bool fail_configuration : {false, true}) {

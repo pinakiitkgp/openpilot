@@ -11,6 +11,7 @@ from openpilot.starpilot.models.recovery_process import ModeldProcess
 from openpilot.starpilot.system.jetlink.process import JetlinkProcess
 from openpilot.starpilot.sentry_mode.preferences import enabled as sentry_enabled
 from openpilot.starpilot.galaxy.camera_request import requested as camera_requested
+from openpilot.system.manager.xcp_auto_oneshot import pandad_allowed
 from openpilot.starpilot.spot_monitor.preferences import enabled as vasm_enabled
 from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH
 
@@ -67,6 +68,25 @@ def not_long_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
+
+
+EPS_FLASH_LOCK = "/dev/shm/eps_flash/lock"  # eps_tools/flash_ipc.py
+
+
+def eps_flash_active() -> bool:
+  """True while eps_tools/flash_worker.py (Galaxy EPS flasher) owns the panda: its pid in the lock is alive."""
+  try:
+    with open(EPS_FLASH_LOCK) as f:
+      pid = int(f.read().strip())
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+      return b"flash_worker" in f.read()
+  except Exception:
+    return False
+
+
+def pandad_run(started: bool, params: Params, CP: car.CarParams) -> bool:
+  """pandad runs unless the XCP one-shot holds it off or an EPS flash owns the panda."""
+  return pandad_allowed(started, params, CP) and not eps_flash_active()
 
 
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -152,19 +172,32 @@ def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 
 _xcpd_latch: bool | None = None
+_xcpd_fw_latch: bool | None = None
 
 
 def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
   # The param is read once per onroad session, so a mid-drive toggle neither starts xcpd late nor kills it and leaves
   # the drive with no XCP reads at all.
   # The CarParams checks stay live: at the first onroad tick manager's carParams is not yet published for this drive.
-  global _xcpd_latch
+  global _xcpd_latch, _xcpd_fw_latch
   if not started:
     _xcpd_latch = None
+    _xcpd_fw_latch = None
     return False
   if _xcpd_latch is None:
-    _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist")  # combined toggle; AlphaHondaXcpDaemon is ignored
-  return _xcpd_latch and _xcpd_car_ok(CP)
+    _xcpd_fw_latch = None
+    from openpilot.starpilot.car.honda.xcp_auto_setup import unlock_completed
+    # combined toggle; AlphaHondaXcpDaemon is ignored. Also needs the XCP unlock (state file), latched with the toggle.
+    _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist") and unlock_completed()
+  if not (_xcpd_latch and _xcpd_car_ok(CP)):
+    return False
+  # The state file's radar FW must be the radar connected this drive (device moved to another car -> off). Decided once the
+  # CarParams carry a radar FW, then latched for the drive like the toggle.
+  if _xcpd_fw_latch is None:
+    from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, runtime_unlocked
+    if cp_radar_fw(CP) is not None:
+      _xcpd_fw_latch = runtime_unlocked(CP, verified=False)
+  return bool(_xcpd_fw_latch)
 
 
 def _xcpd_car_ok(CP: car.CarParams) -> bool:
@@ -255,7 +288,7 @@ procs = [
   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
-  PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", always_run),
+  PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", pandad_run),
   PythonProcess("paramsd", "openpilot.selfdrive.locationd.paramsd", only_onroad),
   PythonProcess("lagd", "openpilot.selfdrive.locationd.lagd", only_onroad),
   PythonProcess("ubloxd", "openpilot.system.ubloxd.ubloxd", ublox, enabled=COMMA_HARDWARE),

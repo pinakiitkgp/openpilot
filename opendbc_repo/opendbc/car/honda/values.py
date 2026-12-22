@@ -112,6 +112,7 @@ class HondaSafetyFlags(IntFlag):
   RDX_HIGH_GAS = 128
   GAS_INTERCEPTOR = 32
   NIDEC_ALT = 4
+  ODYSSEY_LONG = 4  # Bosch only: allows -60 GAS_COMMAND bridge (NIDEC_ALT is Nidec-only)
   RADARLESS = 8
   BOSCH_CANFD = 16
   BOSCH_CANFD_MVL = 64
@@ -559,7 +560,7 @@ def is_angle_image(fw_version: bytes) -> bool:
 MODIFIED_EPS_FW = {
   CAR.HONDA_CLARITY: (b'39990-TRW,A020\x00\x00', b'39990+TRW+A020\x00\x00'),
   # '+': the SH-2A family linear-angle builds (angle_profiles.py rows)
-  CAR.HONDA_CIVIC: (b'39990+TBA+A030\x00\x00', b'39990+TEG+A010\x00\x00'),
+  CAR.HONDA_CIVIC: (b'39990+TBA+A030\x00\x00', b'39990+TBG+A030\x00\x00', b'39990+TEG+A010\x00\x00'),
   CAR.HONDA_CIVIC_BOSCH: (b'39990+TGG+A120\x00\x00', b'39990+TBA+C020\x00\x00', b'39990+TBA+C120\x00\x00'),
   CAR.HONDA_CRV_5G: (b'39990+TLA+A040\x00\x00', b'39990+TLA+A220\x00\x00'),
   CAR.HONDA_INSIGHT: (b'39990+TXM+A040\x00\x00',),
@@ -569,10 +570,11 @@ MODIFIED_EPS_FW = {
   # '+' only: the V850 angle build (profile 6; +TG7+A060 is the same build on the stock A060 app)
   CAR.HONDA_PILOT: (b'39990+TG7+A070\x00\x00', b'39990+TG7+A060\x00\x00'),
   CAR.HONDA_ODYSSEY: (b'39990+THR+A020\x00\x00',),
-  CAR.HONDA_FIT: (b'39990+T5R+C030\x00\x00',),
-  # '+' only: the TVA (V850E2) angle build 0x15 on the stock A160 app. Not the ',' angle-loop firmware (39990-TVA,A16x /
+  CAR.HONDA_FIT: (b'39990+T5R+C020\x00\x00', b'39990+T5R+C030\x00\x00'),
+  # '+' only: the TVA (V850E2) angle build 0x15 on the stock A160 app, and the same build on the A150 and A340 apps (other
+  # compiles of the same EPS, same 0x14A angle tables). Not the ',' angle-loop firmware (39990-TVA,A16x /
   # A34x, is_accord_eps_angle_loop_fw), which is a different EPS law with its own path (interface.py, EPS_ANGLE_LOOP_FW)
-  CAR.HONDA_ACCORD: (b'39990+TVA+A160\x00\x00',),
+  CAR.HONDA_ACCORD: (b'39990+TVA+A160\x00\x00', b'39990+TVA+A150\x00\x00', b'39990+TVA+A340\x00\x00'),
 }
 
 MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022))

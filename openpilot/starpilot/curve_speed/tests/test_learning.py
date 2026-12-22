@@ -1,10 +1,15 @@
 import copy
 import math
 import unittest
-from openpilot.starpilot.curve_speed.learning import CURVATURES, GRID, KEYS, MAX_COUNT, LearnedCurve, bucket_index, monotone_fit
+from openpilot.starpilot.curve_speed.learning import (CURVATURES, GRID, KEYS, MAX_COUNT, PRIOR_X, PRIOR_Y, LearnedCurve, bucket_index,
+                                                      interpolate, monotone_fit)
 
 
 class TestLearning(unittest.TestCase):
+  def test_prior_is_frozen_at_2026_12_17_values(self):
+    assert PRIOR_Y == (1.7, 2.0, 2.5, 2.9, 3.2)
+    self.assertAlmostEqual(interpolate(0.01, PRIOR_X, PRIOR_Y), 2.5)
+
   def test_sparse_conflicting_samples_use_weighted_monotone_fit(self):
     for actual, expected in zip(monotone_fit([3.0, 1.0, 4.0], [1, 9, 2]), (1.2, 1.2, 4.0), strict=True):
       self.assertAlmostEqual(actual, expected)

@@ -49,8 +49,8 @@ DECEL_MAX_HI = 0.55
 # starts; they never count as samples (samples start at 0), and coast stays off until the car's own learner is trusted.
 #   HONDA_CIVIC_BOSCH:       one comma's learned estimate (1269 learned samples).
 #   HONDA_CRV_5G:            replay of 37 rlogs, 255 driver-coast samples.
-#   HONDA_ODYSSEY_5G_MMR:    replay of 28 rlogs, 610 samples. DORMANT: bosch_a_harness() excludes BOSCH_ALT_RADAR cars, so no
-#                            learner is built for it today; the entry only takes effect if that gate is ever opened.
+#   HONDA_ODYSSEY_5G_MMR:    replay of 28 rlogs, 610 samples; bosch_a_harness() admits BOSCH_ALT_RADAR Bosch-A cars
+#                            (replay evidence only; coast stays off until the car's own learner is trusted).
 # Every other car keeps DEFAULT_C0 / DEFAULT_C2.
 COAST_PRIORS = {
   CAR.HONDA_CIVIC_BOSCH: (0.0870, 1.32e-4),

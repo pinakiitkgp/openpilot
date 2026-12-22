@@ -151,6 +151,29 @@ class TestNightStarSettings(unittest.TestCase):
     self.use(vehicle(fw_version=b'39990-TRW-A010\x00\x00'), parked=True)   # a stock Clarity EPS
     self.assertEqual(self.labels(), ['Disable Seatbelt Check'])
 
+  def test_force_angle_row_on_an_accord_without_an_eps_answer(self):
+    # no comma power: the EPS gives no firmware answer (EPS_FW_UNREAD); the temporary switch and the Angle Mode it needs
+    cp = CarInterface.get_params(CAR.HONDA_ACCORD, {0: {}, 1: {}, 2: {}}, [], False, False, False)
+    self.use(cp, parked=True)
+    self.assertEqual(self.labels(), ['Force angle-based steering mode', 'Angle Mode', 'Disable Seatbelt Check'])
+    row = next(row for row in self.page()['rows'] if row['label'] == 'Force angle-based steering mode')
+    self.assertEqual((row['value'], row.get('default_value', 'Off')), ('Off', 'Off'))
+    self.assertTrue(self.set('Force angle-based steering mode', 'On'))
+    self.assertTrue(self.params.get_bool('HondaAccordForceAngleMode'))
+
+  def test_force_angle_row_follows_the_follow_row_while_forced(self):
+    from opendbc.car.honda.meps.angle_mode import apply_angle_mode, force_angle_test
+    cp = CarInterface.get_params(CAR.HONDA_ACCORD, {0: {}, 1: {}, 2: {}}, [], False, False, False)
+    self.use(apply_angle_mode(force_angle_test(cp, True, True), True), parked=True)
+    labels = self.labels()
+    self.assertEqual(labels.index('Force angle-based steering mode'), labels.index('Follow Wheel During Override') + 1)
+
+  def test_force_angle_row_is_hidden_when_the_eps_answers(self):
+    for cp in (angle_vehicle(CAR.HONDA_ACCORD, b'39990+TVA+A160\x00\x00'), vehicle(CAR.HONDA_ACCORD, b'39990-TVA-A160\x00\x00'),
+               vehicle(CAR.HONDA_CIVIC_BOSCH, b'39990-TBA-C020\x00\x00')):
+      self.use(cp, parked=True)
+      self.assertNotIn('Force angle-based steering mode', self.labels())
+
 
 if __name__ == "__main__":
   unittest.main()

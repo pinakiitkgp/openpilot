@@ -32,7 +32,7 @@ CANFD_STOCK = frozenset((CAR.HONDA_CRV_6G, CAR.HONDA_PILOT_4G,
   CAR.HONDA_PASSPORT_4G, CAR.ACURA_MDX_4G_MMR, CAR.ACURA_TLX_2G_MMR))
 ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
   CAR.ACURA_TLX_2G, CAR.ACURA_MDX_4G))
-BOSCH_WORDS = frozenset((CLUSTER_WORD, ALT_BRAKE_CLUSTER_WORD, 0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
+BOSCH_WORDS = frozenset((CLUSTER_WORD, ALT_BRAKE_CLUSTER_WORD, 0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1062, 1063, 1570, 1571, 2082, 2083, 2211))
 NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804))
 NIDEC_ANGLE_BIT = int(HondaSafetyFlags.ANGLE)
 # Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile (bits 15:13, and bit 8 with the
@@ -101,6 +101,8 @@ def qualified(cp, *, marked_only=False):
     expected = int(bool(flags & _BOSCH_ALT_BRAKE))
     if cp.openpilotLongitudinalControl:
       expected |= int(HondaSafetyFlags.BOSCH_LONG)
+      if fingerprint == CAR.HONDA_ODYSSEY_5G_MMR:
+        expected |= int(HondaSafetyFlags.ODYSSEY_LONG)
       if cp.alternativeExperience == 32:
         expected |= int(HondaSafetyFlags.ALT_RADAR_AOL | HondaSafetyFlags.AOL_BOSCH_LONG)
     if fingerprint == CAR.ACURA_MDX_4G and cp.alternativeExperience == 32:

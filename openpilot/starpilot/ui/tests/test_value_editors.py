@@ -14,7 +14,7 @@ from openpilot.common.params import Params
 from openpilot.starpilot.lateral.lane_change_preferences import read_saved
 from openpilot.starpilot.ui import runtime_app
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner
-from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
+from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner, large_hub
 from openpilot.starpilot.ui.feature_settings import FeatureSettingsView
 from openpilot.starpilot.ui.feature_settings_state import (
   FeatureInput, FeaturePage, FeatureRow, FeatureSettingsState, FeatureUiAction, feature_row_top,
@@ -92,6 +92,31 @@ class ValueEditorTests(unittest.TestCase):
           self.assertIsNone(value_request(replace(editor, rows=(replace(row, source=b"changed"),)), actions[0]))
         disabled = replace(editor, rows=(replace(row, available=False),))
         self.assertIsNone(value_request(disabled, FeatureUiAction("action", disabled.rows[0], index)))
+
+  def test_disabled_choice_is_unselectable_and_never_requested(self):
+    choices = ("Stock Controller", "Torque Controller", "StarPilot Controller")
+    plain = FeatureRow("ctl", "Steering Controller", "Stock Controller", b"saved", choices=choices, available=True)
+    locked = replace(plain, disabled_choices=("StarPilot Controller",))
+    for row, expect_enabled in ((plain, True), (locked, False)):
+      editor = value_editor_state(FeatureSettingsState(rows=(row,)), "ctl")
+      row = editor.rows[0]
+      buttons = value_buttons(editor, row, feature_row_top(editor))
+      by_value = {value: (bounds, enabled) for value, bounds, enabled in buttons}
+      self.assertEqual(by_value["StarPilot Controller"][1], expect_enabled)
+      self.assertTrue(by_value["Torque Controller"][1])
+      actions = []
+      self.tap(editor, by_value["StarPilot Controller"][0], actions.append)   # real touch routing
+      self.assertEqual(len(actions), int(expect_enabled))
+      if not expect_enabled:
+        index = [value for value, _, _ in buttons].index("StarPilot Controller")
+        self.assertIsNone(value_request(editor, FeatureUiAction("action", row, index)))
+    on_torque = replace(locked, value="Torque Controller")
+    editor = value_editor_state(FeatureSettingsState(rows=(on_torque,)), "ctl")
+    plus = next(enabled for value, _, enabled in value_buttons(editor, editor.rows[0], feature_row_top(editor)) if value == "+")
+    self.assertFalse(plus)   # the step arrow cannot reach it either
+    change = row_change(on_torque, 1)
+    assert change is not None
+    self.assertEqual(change.value, "Stock Controller")   # cycling skips it
 
   def test_every_choice_remains_reachable_and_the_strip_lists_all_choices(self):
     for count in (2, 3, 5, 15):
@@ -196,7 +221,7 @@ class ValueEditorTests(unittest.TestCase):
       large = self.session.feature_snapshot()
       original = self.owner.snapshot(page, parked=True, system_long=True, lateral_context=True, metric=False,
                                      configure_while_driving=True)
-      for before, after in zip(original.rows, large.rows, strict=True):
+      for before, after in zip(large_hub(original).rows, large.rows, strict=True):
         if before.step and not before.repair_value and float_or_none(before.value) is not None:
           self.assertTrue(after.presets, before.key)
         self.assertEqual(replace(after, page=before.page, presets=before.presets), before)

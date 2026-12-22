@@ -15,7 +15,8 @@ from openpilot.starpilot.aol.tests.test_panda_inventory import bound_state, sm_f
 from openpilot.starpilot.aol.tests.test_runtime import car_state
 
 
-PROFILES = ((CAR.HONDA_CIVIC_BOSCH, False), (CAR.HONDA_ACCORD, False),
+PROFILES = ((CAR.HONDA_CIVIC_BOSCH, False), (CAR.HONDA_CIVIC_BOSCH, True),
+            (CAR.HONDA_ACCORD, False), (CAR.HONDA_CRV_5G, False), (CAR.HONDA_CRV_5G, True),
             (CAR.HONDA_CIVIC_2022, False), (CAR.HONDA_CIVIC_2022, True),
             (CAR.HONDA_CRV_6G, False), (CAR.HONDA_PILOT_4G, False), (CAR.HONDA_PASSPORT_4G, False),
             (CAR.ACURA_MDX_4G_MMR, False), (CAR.ACURA_TLX_2G_MMR, False))
@@ -25,9 +26,13 @@ def honda(identity=CAR.HONDA_CIVIC_BOSCH, alpha=False):
   fingerprint = gen_empty_fingerprint()
   fingerprint[0][0x1A3] = 8
   fingerprint[1][0x1A3] = 8
+  from opendbc.car.honda.stock_aol import CLASSIC_BOSCH
+  from opendbc.car.honda.values import HondaSafetyFlags
   cp = CarInterface.get_params(identity, fingerprint, [], alpha, False, False)
   cp.fingerprintSource = structs.CarParams.FingerprintSource.fw
   cp.alternativeExperience = 32
+  if identity in CLASSIC_BOSCH and alpha:
+    cp.safetyConfigs[0].safetyParam |= int(HondaSafetyFlags.CLASSIC_LONG_AOL | HondaSafetyFlags.AOL_BOSCH_LONG)
   assert qualified(cp, marked_only=True)
   return cp
 

@@ -28,6 +28,19 @@ def valid_observation(monitor, driver):
 # has no direction of its own and the cone settles wherever a fraction of a degree of bias puts it.
 FORWARD_PITCH = math.radians(6)
 
+# How far below the driver's learned straight-ahead the head can tip and still draw as straight ahead. Engaged highway
+# drives on the Accord (31 min) put a quarter of the time more than 6 deg below the learned offset: the offset trails
+# slow posture and lighting drift by several degrees, so the cone sat in the lower half that often. With this band the
+# cone only starts to swing down 12 deg (6 + 6) below straight ahead; looks to the side, and up, draw as before.
+DOWN_PITCH_DEADBAND = math.radians(6)
+
+
+def indicator_pitch(centered_pitch):
+  """The pitch the cone is drawn with, from the head pitch measured from the driver's straight-ahead."""
+  if centered_pitch < 0:
+    centered_pitch = min(centered_pitch + DOWN_PITCH_DEADBAND, 0.)
+  return centered_pitch + FORWARD_PITCH
+
 
 def centered_pose(pose):
   """Head pitch and yaw measured from the driver's own straight-ahead, or None until the monitor has learned it.
@@ -120,7 +133,7 @@ class StableDriverStateRenderer(DriverStateRenderer):
     pose = ui_state.sm['driverMonitoringState'].visionPolicyState.pose
     centered = centered_pose(pose)
     if centered is not None:
-      self._face_pitch = centered[0] + FORWARD_PITCH
+      self._face_pitch = indicator_pitch(centered[0])
     self._face_yaw = (pose.yaw if centered is None else centered[1]) * self._yaw_sign()
     return result
 

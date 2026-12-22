@@ -61,8 +61,9 @@ mounting position on actual hardware before treating a design as validated.
   background and touch target stay fixed. Missing, invalid, stale, previous-drive
   or offroad carState samples render upright. No additional service subscription
   or polling is needed. Small UI and StarPort layouts are unchanged.
-- Radar Point Display (off by default) draws a dot on the road view for every `radarTracks`
-  point, on both UIs. It is the optional `radarPoints` boolean in the same layout document,
+- Camera & Radar Points (off by default) draws a dot on the road view for every `radarTracks`
+  point, on both UIs. On Bosch Hondas those points come from the Bosch LKAS Camera (red);
+  points read from the radar are blue and a camera object the radar confirms is purple. It is the optional `radarPoints` boolean in the same layout document,
   set from native Appearance, so it needs no new param key. `radar_points.py` owns it.
 - `ui_state.py` in `selfdrive/ui` follows hardwared's effective started state.
   Physical ignition remains separate. Camera reception, model filters and

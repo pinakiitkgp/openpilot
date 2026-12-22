@@ -137,6 +137,32 @@ def brake_onset_ttc(leads, min_closing: float = 1e-3) -> float:
   return ttc_min
 
 
+# TTC-gated brake floor (Peter approved 2026-12-17, replay only, not driven). Evidence: logged commands, 39 openpilot-long routes
+# since 2026-11-18 vs 14 stock-ACC routes: at worst-lead TTC 4-6 s the openpilot brake is shallower, p50 +0.25 m/s^2
+# [bootstrap CI +0.06, +0.51], p25 +0.47. Full-planner replay and probes (depth cap, need floor, onset, coast, stop gap, follow time
+# +0.1..+0.3 s, COMFORT_BRAKE 2.0) did not move 4-6 s: the shallowness is in the raw lead MPC candidate. This floor deepens a
+# candidate that is already braking (< MIN_BRAKE) toward FLOOR_V by at most MAX_DEEPEN, never lifts, and is zero outside
+# 3.5-6.5 s. It sits in lead(), before step()'s jerk and onset limits, so those still shape the build. The emergency pass-through,
+# pedals, stopping and a non-closing lead are untouched.
+TTC_FLOOR_ENABLED = True
+TTC_FLOOR_BP = [3.5, 4.0, 6.0, 6.5]    # s, worst-lead TTC
+TTC_FLOOR_V = [0.0, -1.5, -1.5, 0.0]   # m/s^2
+TTC_FLOOR_MIN_BRAKE = -0.5             # m/s^2; only a candidate already below this is deepened
+TTC_FLOOR_MAX_DEEPEN = 0.35            # m/s^2; the most the floor may add to the candidate
+
+
+def ttc_floor_target(leads, target: float) -> float:
+  """Deepen a brake candidate toward the TTC-gated floor, by at most TTC_FLOOR_MAX_DEEPEN; never lifts."""
+  target = float(target)
+  if target >= TTC_FLOOR_MIN_BRAKE:
+    return target
+  ttc = brake_onset_ttc(leads, STOCK_FEEL_MIN_CLOSING)
+  if ttc == float('inf'):
+    return target
+  floor = float(np.interp(ttc, TTC_FLOOR_BP, TTC_FLOOR_V))
+  return float(max(min(target, floor), target - TTC_FLOOR_MAX_DEEPEN))
+
+
 def lead_stop_need(leads, v_ego: float, max_t: float = 0.0) -> float:
   """Decel (m/s^2, >= 0) to stop STOCK_FEEL_LEAD_STOP_GAP behind where the worst closing, braking lead will stop; 0 when
   no closing lead is braking at STOCK_FEEL_LEAD_STOP_A or harder. With max_t > 0, a lead more than max_t s from stopping
@@ -520,11 +546,13 @@ class HondaBoschALongEnhancement:
     return self._need_floor.step((lead_one, lead_two), v_ego, self.emergency, target)
 
   def lead(self, *, lead_one, lead_two, target: float, v_ego: float, stopping: bool, standstill: bool,
-           reset_state: bool, fcw: bool, floor: bool = True) -> float:
+           reset_state: bool, fcw: bool, floor: bool = True, ttc_floor: bool = True,
+           driver_override: bool = False) -> float:
     """Shape the lead MPC candidate only (before min(candidates)): the Stock Brake Feel law from this method's own previous
     output (`lead_prev`, not the published target), then the need floor when `floor`. e2e and cruise braking never pass
     through it (d2 t1297.6 red-light let-off, 2026-11-15). `stopping` covers should-stop and force stop;
-    upstream/planner.py passes floor=False (it never ran the need floor)."""
+    upstream/planner.py passes floor=False (it never ran the need floor). `ttc_floor` gates the TTC brake floor on its own,
+    so the upstream planner gets it too; it is off while `driver_override` (gas or brake pressed), `fcw`, stopping or emergency."""
     target = float(target)
     if reset_state or standstill:
       self.reset_lead()
@@ -546,7 +574,10 @@ class HondaBoschALongEnhancement:
       self.law_t = release.STOCK_FEEL_EXIT_HOLD_S if stock_feel_law_active(leads, self.emergency) else max(0.0, self.law_t - self.dt)
     if floor:
       out = self.need_floor(lead_one=lead_one, lead_two=lead_two, target=out, v_ego=v_ego, reset_state=reset_state)
-    self.lead_prev = float(out)
+    self.lead_prev = float(out)  # the law's own state stays pre-TTC-floor, so the floor never feeds back into the cap
+    if (ttc_floor and TTC_FLOOR_ENABLED and self.stock_feel and not self.emergency and not stopping and not driver_override
+        and not fcw):
+      return ttc_floor_target(leads, out)
     return self.lead_prev
 
   def step(self, *, lead_one, lead_two, prev: float, target: float, v_ego: float,

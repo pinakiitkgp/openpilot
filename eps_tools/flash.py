@@ -45,6 +45,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RWD_DIR = os.path.join(HERE, "rwd")
+# Saved images: outside the openpilot checkout, so an update or branch switch keeps them (Galaxy uploads go here).
+SAVED_DIR = os.environ.get("EPS_RWD_SAVED_DIR", "/data/media/0/eps_tools")
 EPS_UPDATE = os.path.join(HERE, "eps-update.py")
 DRY_RUN_OK_MARKER = "Safe mode: aborting before mutating actions"
 REAL_CLIENT_MARKER = "Using real client"
@@ -100,8 +102,9 @@ def not_flashable_reason(path):
 
 
 def find_images():
-    files = set(glob.glob(os.path.join(RWD_DIR, "*.rwd")))
-    files |= set(glob.glob(os.path.join(HERE, "*.rwd")))
+    files = set()
+    for folder in (RWD_DIR, HERE, SAVED_DIR):
+        files |= {os.path.realpath(p) for p in glob.glob(os.path.join(folder, "*.[rR][wW][dD]"))}
     return sorted(files)
 
 
@@ -126,7 +129,10 @@ def car_eps_fw():
         try:
             from cereal import car
         except Exception:
-            return None
+            try:
+                from openpilot.cereal import car  # this tree keeps cereal under openpilot/
+            except Exception:
+                return None
     for p in ("/data/params/d/CarParamsPersistent", "/data/params/d/CarParams"):
         try:
             data = open(p, "rb").read()
@@ -148,7 +154,8 @@ def rwd_supported_versions(path):
     """Normalized set of part numbers an .rwd supports (its header[3]); None if unparseable."""
     try:
         from rwd_format.x5a import x5a
-        fw = x5a(open(path, "rb").read())
+        with open(path, "rb") as stream:
+            fw = x5a(stream.read())
         return {norm_fw(bytes(v.value)) for v in fw.file_headers[3].values}
     except Exception:
         return None
@@ -159,7 +166,8 @@ def rwd_can_address(path):
     try:
         import struct
         from rwd_format.x5a import x5a
-        fw = x5a(open(path, "rb").read())
+        with open(path, "rb") as stream:
+            fw = x5a(stream.read())
         return 0x18da00f1 | struct.unpack('!B', fw.file_headers[2].values[0].value)[0] << 8
     except Exception:
         return None
@@ -467,7 +475,7 @@ def main():
 
     images = find_images()
     if not images:
-        sys.exit(f"No .rwd files found in {RWD_DIR} or {HERE}")
+        sys.exit(f"No .rwd files found in {RWD_DIR}, {HERE} or {SAVED_DIR}")
 
     # Filter to images compatible with the car's current EPS firmware.
     car_fw = car_eps_fw()

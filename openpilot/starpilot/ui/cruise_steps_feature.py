@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
 from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_cruise_capability
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
@@ -15,11 +16,17 @@ if TYPE_CHECKING:
 CRUISE_KEYS = frozenset(("CustomCruise", "CustomCruiseLong"))
 
 
+def _software_group(owner: FeatureSettingsOwner) -> str:
+  """Authority group of the cruise-step rows: planner-side ("long_plan") under ICBM, otherwise op-long ("long")."""
+  cp = owner.vehicle_params()
+  return "long_plan" if cp is not None and icbm_planner_active(cp, owner.params) else "long"
+
+
 def cruise_rows(owner: FeatureSettingsOwner, configurable: bool) -> list[FeatureRow]:
   software_capability = owner._cruise_capability()
   toyota_capability = toyota_cruise_capability(owner.vehicle_params())
   capability = software_capability or toyota_capability
-  group = "toyota_cruise" if toyota_capability is not None else "long"
+  group = "toyota_cruise" if toyota_capability is not None else _software_group(owner)
   allowed = configurable and capability is not None and owner.authority(group)
   unit_value, unit_raw, unit_valid = owner._value("IsMetric")
   unit_valid = unit_valid and unit_value in ("0", "1") and owner._readable("IsMetric")
@@ -57,7 +64,7 @@ def apply_cruise(owner: FeatureSettingsOwner, request: FeatureSettingsRequest) -
   def authorized() -> bool:
     if (not request.vehicle_fingerprint or owner.vehicle_fingerprint() != request.vehicle_fingerprint or
         request.capability is None or request.capability != (owner._cruise_capability() or toyota_cruise_capability(owner.vehicle_params())) or
-        not owner.authority("long")):
+        not owner.authority(_software_group(owner))):
       return False
     raw, readable = read_saved(owner.params, key, 128)
     if not readable or raw != request.expected:

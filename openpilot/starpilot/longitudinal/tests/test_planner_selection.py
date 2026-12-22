@@ -90,6 +90,10 @@ class TestPlannerSelection(unittest.TestCase):
       'openpilot.starpilot.longitudinal.upstream.mpc', 'openpilot.starpilot.longitudinal.cruise_ceiling',
       'openpilot.starpilot.longitudinal.downhill_coast',
       'openpilot.starpilot.longitudinal.set_speed_assist.controller', 'openpilot.starpilot.longitudinal.set_speed_assist.hook',
+      'openpilot.starpilot.longitudinal.upstream',  # force_stop_port (alpha, flag file)
+      'openpilot.starpilot.longitudinal.lead_takeoff_op',  # Faster Lead Takeoff port
+      'openpilot.starpilot.longitudinal.lane_change_gap',  # lane-change gap port
+      'openpilot.starpilot.longitudinal.follow_gate',  # Follow Distance From Planner
     })
 
 

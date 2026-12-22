@@ -8,7 +8,7 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 from openpilot.starpilot.ui.long_profile_feature import CATEGORY_HELP, VALUE_HELP
 from openpilot.starpilot.longitudinal.profile_preferences import SCALARS
 from openpilot.starpilot.controllers.wheel_actions import KEYS as WHEEL_KEYS
-from openpilot.starpilot.conditional_mode.actions import BOOLEAN_FIELDS, NUMBER_FIELDS
+from openpilot.starpilot.conditional_mode.actions import PREFIX, RESET
 
 
 def inventory():
@@ -36,9 +36,9 @@ def test_generated_inventory_matches_actual_canonical_field_and_button_sources()
     assert set(scalars) <= keys
     assert {'long_repair:' + key for key in scalars} <= keys
   assert {'wheel:' + key for key in WHEEL_KEYS} <= keys
-  for section in ('cem', 'ccm'):
-    assert {'conditional:' + section + ':' + field for field in
-            BOOLEAN_FIELDS[section] | NUMBER_FIELDS[section] | {'persist_manual'}} <= keys
+  assert {key for key in keys if key.startswith(PREFIX) and not key.startswith('conditional:button:')} == {
+    RESET, PREFIX + 'cem:stop_lights', PREFIX + 'cem:model_stop_s',
+  }
   for name in ('traffic', 'aggressive', 'standard', 'relaxed'):
     for category in CATEGORY_HELP:
       assert 'profile:' + name + ':' + category in keys
@@ -72,8 +72,8 @@ def test_real_warning_kept_after_purpose_and_false_blanket_next_drive_removed():
   pending = FeatureRow('AlwaysOnLateral', 'Always On Lateral', 'On', reason='Applies after the next startup')
   assert 'pending vehicle configuration' in description(pending)
   assert 'pending vehicle configuration' not in description(replace(pending, reason='Keep steering assistance available'))
-  assert 'below' in purpose(FeatureRow('conditional:cem:speed_mps', 'Speed', '20'))
-  assert 'at or above' in purpose(FeatureRow('conditional:ccm:speed_mps', 'Speed', '20'))
+  assert 'Enhanced Stops' in purpose(FeatureRow('conditional:cem:stop_lights', 'Stop lights', 'On'))
+  assert 'look for a stop' in purpose(FeatureRow('conditional:cem:model_stop_s', 'Model stop time', '3'))
   camera = FeatureRow('SLCPriority1', 'Primary source', 'Vision',
                       reason='Camera signs are unavailable; choose a connected source')
   assert description(camera).startswith(purpose(camera))
@@ -177,41 +177,25 @@ def test_alpha_longitudinal_has_one_plain_description(monkeypatch):
   assert description(replace(row, available=False, reason='Current vehicle status unavailable')) == expected + ' Current vehicle status unavailable'
 
 
-def test_galaxy_profiles_show_planner_support_in_the_compact_summary(tmp_path):
-  from opendbc.car import gen_empty_fingerprint
-  from opendbc.car.honda.interface import CarInterface
-  from opendbc.car.honda.values import CAR
-  from openpilot.common.params import Params
-  from openpilot.starpilot.galaxy.settings import SettingsGateway
-  from openpilot.starpilot.galaxy.tests.settings_http_fixture import MutableContext
-  from openpilot.starpilot.longitudinal.planner_selection import KEY as planner_key
+def test_a_tesla_says_what_alpha_longitudinal_does_on_it_and_other_cars_keep_the_shared_text():
+  def alpha(*capability):
+    return purpose(FeatureRow('AlphaLongitudinalEnabled', 'Alpha Longitudinal', 'Off', capability=capability or None))
+  shared = DESCRIPTIONS['AlphaLongitudinalEnabled']
+  assert alpha() == alpha('HYUNDAI_IONIQ_5', 'hyundai') == shared
+  for model in ('TESLA_MODEL_3', 'TESLA_MODEL_Y', 'TESLA_MODEL_S_HW1'):
+    text = alpha(model, 'tesla')
+    purpose_text, features, warning, safety = text.split('\n\n')
+    assert purpose_text.startswith('With Alpha Longitudinal enabled, StarPilot takes over acceleration and braking from Traffic-Aware Cruise Control.')
+    assert 'slow for bends and try to stop at red lights and stop signs' in purpose_text
+    assert features.startswith('This enables Driving Modes, Driving Personalities')
+    assert 'accelerate or brake unexpectedly' in warning and 'brake too late' in warning
+    assert 'fail to stop for traffic, red lights or stop signs' in warning
+    assert "Tesla's automatic emergency braking should still work" in safety
+    assert 'Do not rely on it or other safety features to prevent a collision' in safety
+    assert ('Sync dashboard set speed' in text) is (model != 'TESLA_MODEL_S_HW1'), 'only a Model 3 or Model Y has the switch'
+    assert ('CAN add-on cable' in text) is (model != 'TESLA_MODEL_S_HW1')
 
-  params = Params(str(tmp_path))
-  cp = CarInterface.get_params(CAR.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
-  gateway = SettingsGateway(params, MutableContext(cp))
-  params.put_bool('ExperimentalEngageAtSetSpeed', True, block=True)
-  params.put_bool('CoastDownhills', True, block=True)
-  groups = {
-    'Stock planner only': {'ExperimentalEngageAtSetSpeed', 'ExperimentalEngageSpeedMph'},
-    'StarPilot planner only': {'ForceStops', 'ForceStopDistanceOffset', 'LeadApproachBuffer', 'FasterLeadTakeoff',
-                               'ConvergeToSetSpeed', 'profile:global_acceleration', 'profile:global_braking',
-                               'profile:stopped_gap', 'CustomPersonalities'},
-    'Both planners': {'AccelBoost', 'SetSpeedAssist', 'HondaBoschCoast', 'CoastDownhills', 'DownhillSpeedSurplus', 'LowSpeedCruiseOnSet',
-                      'LongitudinalPersonality', 'DisengageOnAccelerator', 'AlphaHondaXcpRadarAssist'},
-  }
-  for starpilot in (False, True):
-    params.put_bool(planner_key, starpilot, block=True)
-    rows = gateway.page('profiles', 'session', b'generation')['rows']
-    reasons = {row['id']: row['reason'] for row in rows}
-    assert {row['id'] for row in rows if row['choices'] == ['Off', 'On']} <= {planner_key}.union(*groups.values())
-    selector = reasons[planner_key].split('. ')[0]
-    assert 'On for the StarPilot planner' in selector and 'Off for the stock openpilot planner' in selector
-    for label, keys in groups.items():
-      for key in keys:
-        summary = reasons[key].split('. ')[0]
-        assert summary.startswith(label + ' · ') and len(summary) > len(label) + 3, key
-    assert 'next startup' in reasons['HondaBoschCoast']
-    assert 'next drive' in reasons['AlphaHondaXcpRadarAssist']
-    assert 'turns off Accel Boost and Add Extra Boost' in reasons['SetSpeedAssist']
-    assert 'Turn off Set Speed Assist' in reasons['AccelBoost']
-    assert 'while Set Speed Assist is on' in reasons['ConvergeToSetSpeed']
+
+def test_tesla_wake_timing_is_visible_without_a_confirmation_dialog():
+  row = FeatureRow('TeslaWakeOnCAN', 'Wake comma with Tesla', 'Off', available=True)
+  assert 'next comma restart' in description(row)

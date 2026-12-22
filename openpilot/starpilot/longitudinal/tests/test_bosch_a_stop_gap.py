@@ -1,4 +1,5 @@
 """Static tests for bosch_a_stop_gap (stop hold + no gas inside the stop gap). Not road evidence."""
+import random
 from types import SimpleNamespace
 import unittest
 
@@ -11,8 +12,11 @@ NO_RADAR = SimpleNamespace(brand="honda", carFingerprint="HONDA_CIVIC_BOSCH", op
 NONE = SimpleNamespace(present=False, radar=False, dRel=0.0, vLead=0.0)
 
 
-def lead(d, v, radar=True, a=0.0, y=0.0):
-  return SimpleNamespace(present=True, radar=radar, dRel=d, vLead=v, aLeadK=a, yRel=y)
+def lead(d, v, radar=True, a=0.0, y=0.0, trk=None):
+  out = SimpleNamespace(present=True, radar=radar, dRel=d, vLead=v, aLeadK=a, yRel=y)
+  if trk is not None:
+    out.radarTrackId = trk
+  return out
 
 
 def step(gap, l1, target, should_stop, v_ego, standstill=False, l2=NONE, reset_state=False):
@@ -52,6 +56,62 @@ class TestStopHold(unittest.TestCase):
   def test_not_a_bosch_a_car_with_radar(self):
     gap = sg.BoschAStopGap(NO_RADAR)
     self.assertEqual(step(gap, lead(4.0, 0.0), 0.2, False, 0.0, standstill=True), (0.2, False))
+
+
+class TestCameraLeadHold(unittest.TestCase):
+  """000001db 16:50: Anchor-Only publishes the close, stopped van without radar; the car crept from 3.7 to 1.9 m."""
+  @staticmethod
+  def camera(d, v, prob=1.0):
+    return SimpleNamespace(present=True, radar=False, dRel=d, vLead=v, modelProb=prob, radarTrackId=-1)
+
+  def test_creep_behind_a_stopped_camera_lead_is_held_through_flicker(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    self.assertEqual(step(gap, self.camera(3.7, 0.06), -0.54, False, 0.49), (-0.54, True))
+    for v_ego, should_stop in ((0.40, False), (0.31, False), (0.29, True), (0.35, False)):
+      self.assertEqual(step(gap, self.camera(3.5, 0.08), -0.2, should_stop, v_ego), (sg.NO_GAS_ACCEL, True))
+
+  def test_departing_camera_lead_releases(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, self.camera(4.0, 0.0), -0.3, True, 0.0, standstill=True)
+    self.assertTrue(gap.holding)
+    self.assertEqual(step(gap, self.camera(4.2, 0.7), 0.4, False, 0.0, standstill=True), (0.4, False))
+
+  def test_gap_growth_releases_a_slow_camera_departure(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, self.camera(4.0, 0.0), -0.3, True, 0.0, standstill=True)
+    self.assertFalse(step(gap, self.camera(4.45, 0.35), 0.3, False, 0.0, standstill=True)[1])
+
+  def test_unsure_far_or_moving_camera_lead_does_nothing(self):
+    for l1 in (self.camera(3.7, 0.0, prob=0.8), self.camera(8.5, 0.0), self.camera(3.7, 1.2)):
+      gap = sg.BoschAStopGap(BOSCH_A)
+      self.assertEqual(step(gap, l1, 0.2, False, 0.0, standstill=True), (0.2, False))
+      self.assertFalse(gap.holding)
+
+  def test_camera_hold_never_ends_the_radar_hold_early(self):
+    # 000001db 8702: a camera range below the radar's opened the shared gap-growth release first
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, self.camera(4.9, 0.0), -0.3, True, 0.0, standstill=True)
+    step(gap, lead(5.29, 0.0), -0.3, True, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(5.48, 0.31), 0.32, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+
+  def test_never_less_stopping_than_the_radar_only_hold(self):
+    rng = random.Random(1)
+    full, base = sg.BoschAStopGap(BOSCH_A), sg.BoschAStopGap(BOSCH_A)
+    base.creep_gap = None
+    d = 5.0
+    for _ in range(20000):
+      d = min(max(d + rng.uniform(-0.3, 0.3), 1.0), 10.0)
+      v, v_ego, radar = rng.choice((0.0, 0.2, 0.35, 0.7, 1.2)), rng.choice((0.0, 0.0, 0.2, 0.45, 0.9)), rng.random() < 0.5
+      l1 = SimpleNamespace(present=rng.random() < 0.95, radar=radar, dRel=d, vLead=v, modelProb=1.0, radarTrackId=7 if radar else -1)
+      args = (l1, rng.uniform(-0.6, 0.6), rng.random() < 0.3, v_ego)
+      (a, stop), (a_base, stop_base) = step(full, *args, standstill=v_ego == 0.0), step(base, *args, standstill=v_ego == 0.0)
+      self.assertLessEqual(a, a_base)
+      self.assertTrue(stop or not stop_base)
+
+  def test_no_early_hold_at_speed_or_with_room(self):
+    for l1, v_ego in ((self.camera(3.7, 0.0), 0.6), (self.camera(6.5, 0.0), 0.45), (self.camera(3.7, 0.4), 0.45)):
+      gap = sg.BoschAStopGap(BOSCH_A)
+      self.assertFalse(step(gap, l1, -0.5, False, v_ego)[1])
 
 
 class TestCrawlCap(unittest.TestCase):
@@ -144,6 +204,90 @@ class TestDepartingLeadFloor(unittest.TestCase):
     # Out-of-lane second lead does NOT veto release
     self.assertIsNotNone(gap.departing_lead_floor(lead_one=lead(4.95, 0.8), lead_two=lead(5.5, 0.0, y=2.5),
                                                   v_ego=0.0, standstill=True))
+
+
+class TestRelaunchGuard(unittest.TestCase):
+  """Route 000000f6--f374eb69f9 29:07-29:11, radarState leadOne at 10 Hz (d, vLead, radar) and vEgo. Radar track 15
+  drives off, the radar drops it (camera lead), then tracks 53 and 2 come up reading slow."""
+  F6 = [(5.9, 0.0, True, 0.0), (6.0, 0.1, True, 0.0), (6.1, 0.3, True, 0.0), (6.2, 0.4, True, 0.0), (6.4, 0.8, True, 0.0),
+        (6.5, 1.0, True, 0.0), (6.7, 1.7, True, 0.0), (6.9, 1.8, True, 0.0), (7.1, 1.9, True, 0.0), (7.5, 1.9, True, 0.0),
+        (6.2, 2.3, False, 0.0), (6.7, 2.4, False, 0.0), (6.8, 2.4, False, 0.0), (7.1, 2.6, False, 0.0),
+        (7.8, 0.1, True, 0.0), (7.6, 0.2, True, 0.0), (7.7, 0.3, True, 0.4), (7.9, 0.6, True, 0.5),
+        (8.9, 3.6, False, 0.6), (9.3, 3.9, False, 0.7), (10.1, 3.9, False, 0.7), (10.6, 4.0, False, 0.7),
+        (11.0, 0.9, True, 0.7), (12.2, 1.0, True, 0.6), (12.2, 1.1, True, 0.5), (12.4, 1.1, True, 0.4)]
+
+  def run_f6(self, gap):
+    out = []
+    for n, (d, v, radar, v_ego) in enumerate(self.F6):
+      for _ in range(2):  # the planner runs at 20 Hz
+        trk = (15 if n < 10 else 53 if n < 18 else 2) if radar else -1
+        out.append(step(gap, lead(d, v, radar=radar, trk=trk), 0.8, False, v_ego, standstill=v_ego < 0.1))
+    return out
+
+  def test_f6_new_track_after_the_departure_does_not_hold_again(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    for _ in range(20):
+      self.assertEqual(step(gap, lead(5.9, 0.0, trk=15), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+    out = self.run_f6(gap)
+    self.assertEqual(out[:6], [(sg.NO_GAS_ACCEL, True)] * 6)  # held until the gap has opened 0.4 m
+    self.assertEqual(out[8:], [(0.8, False)] * (len(out) - 8))
+    self.assertFalse(gap.holding)
+
+  def test_guard_runs_out(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(6.4, 0.8), 0.8, False, 0.0, standstill=True)
+    frames = int(round(sg.RELAUNCH_GUARD_S / gap.dt))
+    for _ in range(frames - 1):
+      self.assertEqual(step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True), (0.8, False))
+    self.assertEqual(step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+
+  def test_camera_lead_driving_off_after_the_radar_lost_it_starts_the_guard(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(6.2, 2.3, radar=False), 0.8, False, 0.0, standstill=True), (0.8, False))
+    self.assertEqual(step(gap, lead(7.8, 0.1), 0.8, False, 0.0, standstill=True), (0.8, False))
+    self.assertFalse(gap.holding)
+
+  def test_radar_flicker_on_a_stopped_lead_still_holds_again(self):
+    for lost in (NONE, lead(5.8, 0.2, radar=False)):
+      gap = sg.BoschAStopGap(BOSCH_A)
+      step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+      self.assertEqual(step(gap, lost, 0.8, False, 0.0, standstill=True), (0.8, False))
+      self.assertEqual(step(gap, lead(5.9, 0.1), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+
+  def test_same_track_stopping_again_is_held_at_once(self):
+    # 0000009d 9:15-9:19: track 7 creeps at 0.67-0.74 m/s from 5.7 to 6.9 m and stops again
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.3, 0.15, trk=7), 0.8, False, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(5.7, 0.67, trk=7), 0.8, False, 0.0, standstill=True), (0.8, False))
+    self.assertEqual(step(gap, lead(6.3, 0.62, trk=7), 0.8, False, 0.0, standstill=True), (0.8, False))
+    self.assertEqual(step(gap, lead(6.4, 0.21, trk=7), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+    # a different track in its place is not held inside the guard
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.3, 0.15, trk=7), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(5.7, 0.67, trk=7), 0.8, False, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(6.4, 0.21, trk=8), 0.8, False, 0.0, standstill=True), (0.8, False))
+
+  def test_camera_departure_then_the_old_track_back_and_slow_is_held(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.9, 0.0, trk=15), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(6.2, 2.3, radar=False), 0.8, False, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(6.4, 0.1, trk=15), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+
+  def test_guard_leaves_the_crawl_cap_and_harder_braking_alone(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(6.4, 0.8), 0.8, False, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(4.0, 0.0), 0.8, False, 0.5), (sg.NO_GAS_ACCEL, False))
+    self.assertEqual(step(gap, lead(7.0, 0.0), -1.2, True, 0.0, standstill=True), (-1.2, True))
+
+  def test_disengage_clears_the_guard(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(6.4, 0.8), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True, reset_state=True)
+    self.assertEqual(step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
 
 
 if __name__ == "__main__":

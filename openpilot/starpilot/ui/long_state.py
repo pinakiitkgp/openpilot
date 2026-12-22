@@ -6,9 +6,9 @@ LONG_LABELS = {"alpha": "Alpha Long", "icbm": "Stock Long + ICBM", "stock": "Sto
 
 
 def icbm_on(CP, params) -> bool:
-  """Same predicate card.py uses; an unknown ICBM key reads as off."""
-  from openpilot.starpilot.car.honda.icbm_caller import eligible, requested
-  return bool(requested(params) and eligible(CP))
+  """Same predicate card and the planner switch use (icbm_planner_active); an unknown ICBM key reads as off."""
+  from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+  return icbm_planner_active(CP, params)
 
 
 def long_state(CP, state, icbm_on: bool):

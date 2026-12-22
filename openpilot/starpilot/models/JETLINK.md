@@ -103,11 +103,6 @@ handshake resets these limits. Check the route log for `USB reconnect` if Small
 stays active. A persistent `cc 0` means the port sees no host. Check host power
 and the cable while parked. A USB reset cannot restore power to the Jetson.
 
-In **Active Big**, **Jetlink app's choice** hands model selection to the host.
-An already prepared host engine can reconnect without the online model index
-when the comma has its matching saved identity or the host supplies it in the
-handshake.
-
 With Jetlink on, the USB-C port belongs to its host: a downloaded Chestnut pick is
 used only when a Chestnut is detected, never because a cable is plugged in. When
 Jetlink is on but cannot run, an offroad alert says why.

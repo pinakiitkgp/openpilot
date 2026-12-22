@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.starpilot.ui.onroad_dm import LargeDriverStateRenderer, StableDriverStateRenderer, centered_pose
+from openpilot.starpilot.ui.onroad_dm import (DOWN_PITCH_DEADBAND, FORWARD_PITCH, LargeDriverStateRenderer, StableDriverStateRenderer,
+                                              centered_pose, indicator_pitch)
 
 # What a 10th-gen Accord driver looking at the road measured on two drives: 13.5 deg of yaw, 2.5 to 5 deg of pitch.
 PITCH_OFFSET, YAW_OFFSET = math.radians(4.0), math.radians(13.5)
@@ -74,6 +75,48 @@ class TestCenteredIndicator(unittest.TestCase):
         pitch, yaw = drawn(renderer_class, head, rhd=rhd)
         self.assertAlmostEqual(pitch, 0.03 + math.radians(6))
         self.assertAlmostEqual(yaw, sign * 0.10)
+
+
+def cone_direction(pitch, yaw):
+  """The stock renderer's cone direction in degrees: 90 = 12 o'clock (straight ahead), -90 = 6 o'clock (looking down)."""
+  return math.degrees(math.atan2(pitch * 2, yaw))
+
+
+class TestDownwardBias(unittest.TestCase):
+  def test_ordinary_straight_ahead_posture_draws_straight_ahead(self):
+    # Half of the engaged highway time sat within about 6 deg of the learned offset, and a quarter more than 6 deg below it.
+    for below in (0.5, 3.0, 6.0, 9.0, 11.9):
+      for renderer_class in (StableDriverStateRenderer, LargeDriverStateRenderer):
+        with self.subTest(below=below, renderer=renderer_class.__name__):
+          pitch, yaw = drawn(renderer_class, pose(PITCH_OFFSET - math.radians(below), YAW_OFFSET))
+          self.assertGreater(pitch, 0.0)
+          self.assertAlmostEqual(cone_direction(pitch, yaw), 90.0)
+    # inside the band the cone does not move at all
+    self.assertAlmostEqual(indicator_pitch(-DOWN_PITCH_DEADBAND), FORWARD_PITCH)
+    self.assertAlmostEqual(indicator_pitch(-0.01), FORWARD_PITCH)
+
+  def test_a_clear_look_down_still_draws_down(self):
+    for below, yaw_deg in ((20.0, 0.0), (25.0, 10.0), (25.0, -10.0), (35.0, 20.0)):
+      with self.subTest(below=below, yaw=yaw_deg):
+        pitch, yaw = drawn(StableDriverStateRenderer, pose(PITCH_OFFSET - math.radians(below), YAW_OFFSET + math.radians(yaw_deg)))
+        self.assertLess(pitch, 0.0)
+        self.assertLess(cone_direction(pitch, yaw), -45.0)  # bottom quarter of the ring
+    # past the band the cone follows the head degree for degree
+    self.assertAlmostEqual(indicator_pitch(math.radians(-20)) - indicator_pitch(math.radians(-15)), math.radians(-5))
+    self.assertAlmostEqual(indicator_pitch(math.radians(-12)), 0.0)  # the new boundary between upper and lower half
+
+  def test_left_right_and_up_are_drawn_as_before(self):
+    for up, yaw_deg in ((0.0, 20.0), (0.0, -20.0), (0.0, 45.0), (5.0, -30.0), (15.0, 0.0)):
+      for renderer_class, rhd, sign in ((StableDriverStateRenderer, False, -1), (StableDriverStateRenderer, True, 1),
+                                        (LargeDriverStateRenderer, False, -1), (LargeDriverStateRenderer, True, -1)):
+        with self.subTest(up=up, yaw=yaw_deg, renderer=renderer_class.__name__, rhd=rhd):
+          pitch, yaw = drawn(renderer_class, pose(PITCH_OFFSET + math.radians(up), YAW_OFFSET + math.radians(yaw_deg)), rhd=rhd)
+          self.assertAlmostEqual(pitch, math.radians(up) + FORWARD_PITCH)
+          self.assertAlmostEqual(yaw, sign * math.radians(yaw_deg))
+
+  def test_before_calibration_the_band_is_not_applied(self):
+    head = pose(PITCH_OFFSET - math.radians(9), YAW_OFFSET, calibrated=False)
+    self.assertEqual(drawn(StableDriverStateRenderer, head)[0], PITCH_OFFSET - math.radians(9) + math.radians(6))
 
 
 if __name__ == '__main__':

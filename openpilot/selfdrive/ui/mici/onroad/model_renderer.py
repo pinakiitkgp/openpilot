@@ -3,6 +3,7 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.cereal import log, messaging
 from opendbc.car.structs import car
 from openpilot.common.params import Params
+from openpilot.starpilot.drive_state.forward import FORWARD_GEARS
 from openpilot.starpilot.ui.path_markers import PathMarkers, valid_lead_numbers
 from openpilot.starpilot.ui.rainbow_path import RainbowPath
 from openpilot.starpilot.ui.long_state import lanes_hollow
@@ -50,6 +51,7 @@ LANE_LINE_COLORS = {
 
 class ModelRenderer(PathMarkers, ModelGeometry, Widget):
   LINE_PX = (2, 4)
+  LEAD_LINE_PX = (3, 6)  # Large UI lead stroke scaled from 1080 to 240 px.
   LEAD_INFO_FONT = 32
 
   def __init__(self):
@@ -178,7 +180,7 @@ class ModelRenderer(PathMarkers, ModelGeometry, Widget):
     cs = sm['carState']
     return (sm['extrinsicsCalibration'].calStatus == log.ExtrinsicsCalibration.Status.calibrated and
             cs.canValid and not cs.canTimeout and
-            cs.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low) and
+            cs.gearShifter in FORWARD_GEARS and
             not (cs.parkingBrake or cs.accFaulted or cs.steerFaultPermanent or cs.espDisabled or cs.invalidLkasSetting))
 
   def _draw_disengaged_path(self, available: bool) -> None:

@@ -402,7 +402,7 @@ def test_night_star_timing_is_the_default():
 
 
 def test_testing_mode_selects_the_monitoring_timing():
-  # Testing Mode (DmSilentMode) on, the default, uses the 24 h timing; off keeps the stock schedule
+  # Testing Mode (DmSilentMode) on uses the 24 h timing; off, the default, keeps the stock schedule
   class SavedPreference:
     def __init__(self, testing):
       self.testing = testing
@@ -422,13 +422,13 @@ def test_testing_mode_selects_the_monitoring_timing():
   assert night._LOCKOUT_TIMES == [int(86400 / DT_DMON)]
 
 
-def test_testing_mode_unset_still_selects_the_24h_timing(tmp_path):
-  # get_bool() would read an unset DmSilentMode as False; process replay and tests start dmonitoringd without manager,
-  # which is what writes the "1" default on a device.
+def test_testing_mode_unset_keeps_the_stock_timing(tmp_path):
+  # Testing Mode is off by default: an unset key (process replay and tests start dmonitoringd without manager), a params
+  # library that predates the key, or an unreadable value all keep stock driver monitoring.
   from openpilot.common.params import Params
   unset = monitoring_settings_for(Params(str(tmp_path)))
-  assert unset._VISION_POLICY_ALERT_3_TIMEOUT == 86400.
-  assert monitoring_settings_for(OldParamsLibrary())._VISION_POLICY_ALERT_3_TIMEOUT == 86400.
+  assert unset._VISION_POLICY_ALERT_3_TIMEOUT == 13.
+  assert monitoring_settings_for(OldParamsLibrary())._VISION_POLICY_ALERT_3_TIMEOUT == 13.
 
 
 class OldParamsLibrary:

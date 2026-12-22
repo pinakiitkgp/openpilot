@@ -38,13 +38,13 @@ def frame(index, *, lane_state='preLaneChange', direction='left', left_blindspot
 
 
 class SavedLaneGapTests(unittest.TestCase):
-  def test_v1_v2_decode_default_off_v3_is_strict(self):
+  def test_v1_v2_decode_default_on_v3_is_strict(self):  # default On since 2026-12-17 (documents with no closeGap field never saved it)
     for document in ({'version': 1, 'enabled': True, 'minimumSpeedMps': 8.9408, 'onePerSignal': False},
                      {'version': 2, 'enabled': True, 'minimumSpeedMps': 8.9408, 'onePerSignal': False,
                       'autoLaneChange': False, 'autoDelayS': 1.0, 'minimumLaneWidthM': 0.0}):
       restored = decode(json.dumps(document).encode())
       assert restored is not None
-      self.assertFalse(restored.close_gap)
+      self.assertTrue(restored.close_gap)
       self.assertEqual(restored.close_gap_seconds, 0.75)
     self.assertEqual(decode(json.dumps(to_value(POLICY)).encode()), POLICY)
     for seconds in (0.6, 0.749, 1.001, True, float('nan')):
@@ -52,11 +52,11 @@ class SavedLaneGapTests(unittest.TestCase):
       raw['closeGapSeconds'] = seconds
       self.assertIsNone(decode(json.dumps(raw).encode()))
 
-  def test_absent_invalid_and_unreadable_never_opt_in(self):
+  def test_absent_reads_default_on_invalid_and_unreadable_never_opt_in(self):
     with tempfile.TemporaryDirectory() as path:
       params = Params(path)
       host = LaneGapPreferences(params)
-      self.assertIsNone(host.sample(BASE_NS))
+      self.assertEqual(host.sample(BASE_NS), LaneChangePolicy())  # nothing saved: default On
       params.put(KEY, to_value(POLICY), block=True)
       self.assertEqual(host.sample(BASE_NS + 1_000_000_000), POLICY)
       self.assertEqual(host.sample(BASE_NS // 2), POLICY)
@@ -157,7 +157,7 @@ class NativeLaneGapTests(unittest.TestCase):
       for sm in streams:
         sm.logMonoTime = dict.fromkeys(sm.logMonoTime, stamp)
       native.update(streams[0])
-      default_off.update(streams[1], lane_change_policy=LaneChangePolicy())
+      default_off.update(streams[1], lane_change_policy=LaneChangePolicy(close_gap=False))
       self.assertEqual(snapshot(native), snapshot(default_off))
       self.assertAlmostEqual(native.mpc.params[0, 4], default_off.mpc.params[0, 4])
 

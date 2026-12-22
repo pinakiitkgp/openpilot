@@ -62,7 +62,7 @@ def test_clarity_torque_ptm_image_keeps_torque_mode_whatever_the_setting_says():
 
 class AccordParams:
   def __init__(self, angle=True, declared=None, error=None):
-    self.values = {"HondaMepsAngleMode": angle, "HondaAccordT2FAngleEps": declared}
+    self.values = {"HondaMepsAngleMode": angle, "HondaAccordT2FAngleEps": declared, "HondaAccordForceAngleMode": None}
     self.error = error
 
   def get(self, key, return_default=False):
@@ -93,3 +93,43 @@ def test_accord_undeclared_stays_torque_whatever_angle_mode_says():
 def test_accord_declared_with_angle_mode_off_is_stock():
   cp = startup.prepare(accord(), AccordParams(angle=False, declared=True))
   assert not angle(cp) and not cp.flags & (HondaFlags.EPS_DECLARED | HondaFlags.EPS_MODIFIED)
+
+
+# --- 2018-22 Accord without comma power: Force angle-based steering mode (HondaAccordForceAngleMode, default off) ---
+
+class ForceParams:
+  def __init__(self, angle=True, forced=None, error=None):
+    self.values = {"HondaMepsAngleMode": angle, "HondaAccordT2FAngleEps": None, "HondaAccordForceAngleMode": forced}
+    self.error = error
+
+  def get(self, key, return_default=False):
+    assert return_default and key in self.values
+    if self.error and key == "HondaAccordForceAngleMode":
+      raise self.error
+    return self.values[key]
+
+
+def unread_accord():
+  cp = params(CAR.HONDA_ACCORD, [])   # no EPS firmware answer: interface.py sets EPS_FW_UNREAD
+  cp.carFw = []
+  assert cp.flags & HondaFlags.EPS_FW_UNREAD
+  return cp
+
+
+def test_unread_accord_forced_runs_angle_mode():
+  cp = startup.prepare(unread_accord(), ForceParams(forced=True))
+  assert angle(cp) and cp.flags & HondaFlags.EPS_DECLARED and cp.flags & HondaFlags.EPS_MODIFIED
+  assert not cp.flags & HondaFlags.EPS_FW_UNREAD
+
+
+def test_unread_accord_not_forced_keeps_the_fault():
+  # default off, saved off, unreadable (params library not rebuilt): the unread EPS stays a steer fault
+  for params_ in (ForceParams(forced=None), ForceParams(forced=False), ForceParams(error=KeyError("unknown"))):
+    cp = startup.prepare(unread_accord(), params_)
+    assert not angle(cp) and cp.flags & HondaFlags.EPS_FW_UNREAD
+    assert not cp.flags & (HondaFlags.EPS_DECLARED | HondaFlags.EPS_MODIFIED)
+
+
+def test_unread_accord_forced_with_angle_mode_off_keeps_the_fault():
+  cp = startup.prepare(unread_accord(), ForceParams(angle=False, forced=True))
+  assert not angle(cp) and cp.flags & HondaFlags.EPS_FW_UNREAD and not cp.flags & HondaFlags.EPS_DECLARED

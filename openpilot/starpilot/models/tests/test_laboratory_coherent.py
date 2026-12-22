@@ -17,7 +17,7 @@ class TestCoherentOutput(unittest.TestCase):
     from jetlink.openpilot.warp import COHERENT_WRITEBACK
     output = Mock(device='QCOM', nbytes=64)
     memory = SimpleNamespace(meta=[SimpleNamespace(flags=COHERENT_WRITEBACK)])
-    device = Mock()
+    device = Mock(iface=None)
     events = []
     output.ensure_allocated.side_effect = lambda: events.append('allocated')
     device._gpu_alloc.side_effect = lambda *a, **k: (events.append('coherent'), memory)[1]
@@ -35,7 +35,7 @@ class TestCoherentOutput(unittest.TestCase):
       with self.subTest(flags=flags):
         output = Mock(device='QCOM', nbytes=64)
         memory = SimpleNamespace(meta=[SimpleNamespace(flags=flags)])
-        device = Mock()
+        device = Mock(iface=None)
         device._gpu_alloc.return_value = memory
         with patch('tinygrad.device.Device', {'QCOM': device}), self.assertRaisesRegex(RuntimeError, 'kept back'):
           laboratory_runner._coherent_camera_output(output)

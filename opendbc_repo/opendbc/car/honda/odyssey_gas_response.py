@@ -8,10 +8,10 @@ Not road-validated on this fork. Static and replay tests only; it needs an Odyss
 
 Ported: the 25-frame (0.5 s) request delay, the 0.3 s error filter, P 200 counts per m/s^2, I 200 counts per m/s^2 per
 second, the 10 counts per frame slew, the warmup branch, the "residual must agree with the latest error" clip, anti-windup
-on the integral, and the withdrawal of added gas on qualified excess.
-Not ported: the gas/brake domain selection, the -60 gas bridge (needs a panda safety change), grade compensation and the
-pitch-peak reset, the uphill gas cap (so the 500 counts per m/s^2 gain is never used; 200 always), the -200 mid-band trim,
-the creep brake, coast learning, and the gear / shift-activity drivetrain reset (carstate does not decode those signals here).
+on the integral, the withdrawal of added gas on qualified excess, and the -60 gas bridge (road-speed mild negative requests).
+Not ported: the full brikowski domain state machine, grade compensation and the pitch-peak reset, the uphill gas cap (so the
+500 counts per m/s^2 gain is never used; 200 always), the -200 mid-band trim, creep brake, coast learning (handled by
+CivicCoastLearner), and the gear / shift-activity drivetrain reset (carstate does not decode those signals here).
 """
 import math
 from collections import deque
@@ -23,6 +23,10 @@ from opendbc.car.common.filter_simple import FirstOrderFilter
 
 # Frozen switch. A module constant on purpose: a new Param needs the aarch64 params .so rebuilt.
 ODYSSEY_GAS_RESPONSE_ENABLED = True
+
+ODYSSEY_LOW_SPEED_DOMAIN_VEGO = 5.0
+ODYSSEY_GAS_BRIDGE_ENTRY = -0.101
+ODYSSEY_GAS_BRIDGE_COMMAND = -60.0
 
 ODYSSEY_RESPONSE_ERROR_TAU = 0.3
 ODYSSEY_RESPONSE_DELAY_FRAMES = 25  # 0.5 s Bosch longitudinal delay at 50 Hz
@@ -94,3 +98,14 @@ def apply_gas_response(response, base_gas, request, aego, long_active, braking, 
   if not eligible:
     return base_gas
   return float(np.clip(base_gas + correction, 0.0, gas_max))
+
+
+def update_gas_bridge(accel, v_ego, gas_pedal_force, min_gas, long_active, braking, coast_withhold,
+                      gas_pressed, previous_gas_positive, bridge_active) -> tuple[bool, float | None]:
+  """Select the -60 pre-throttle bridge on road-speed mild negative requests coming from non-positive gas."""
+  if (not long_active or braking or coast_withhold or gas_pressed or v_ego < ODYSSEY_LOW_SPEED_DOMAIN_VEGO or
+      not math.isfinite(accel) or not math.isfinite(gas_pedal_force)):
+    return False, None
+  if ODYSSEY_GAS_BRIDGE_ENTRY <= accel < 0.0 and gas_pedal_force > min_gas and (bridge_active or not previous_gas_positive):
+    return True, ODYSSEY_GAS_BRIDGE_COMMAND
+  return False, None

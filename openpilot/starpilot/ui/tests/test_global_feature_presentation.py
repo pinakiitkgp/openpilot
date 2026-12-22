@@ -141,7 +141,7 @@ class TestGlobalFeaturePresentation(unittest.TestCase):
         self.assertFalse(_qualified(AuthorityContext(False, cp, None), 'switchback_wheel'))
 
   def test_every_lane_control_matches_runtime_and_rechecks_before_writing(self):
-    # Blendful is available only with a non-Default model, so select a custom one to exercise its row too.
+    # A custom model selection; Blendful's row is available with every model (see test_blendful_row_with_every_model).
     custom = mock.patch("openpilot.starpilot.models.manager.preferences", return_value={"small": "custom-small", "big": ""})
     custom.start()
     self.addCleanup(custom.stop)
@@ -172,7 +172,7 @@ class TestGlobalFeaturePresentation(unittest.TestCase):
              if Path(self.params.get_param_path(key)).exists() else None for key in LANE_LIVE_KEYS}
     self.assertEqual(before, after)
 
-  def test_blendful_row_needs_a_custom_model(self):
+  def test_blendful_row_with_every_model(self):
     cp = params_for(ToyotaCar.TOYOTA_RAV4_TSS2)
     owner = FeatureSettingsOwner(self.params, lambda _group: True,
       vehicle_fingerprint=lambda: cp.carFingerprint, vehicle_params=lambda: cp)
@@ -181,7 +181,7 @@ class TestGlobalFeaturePresentation(unittest.TestCase):
                   if row.key == "Blendful")
     from openpilot.starpilot.models.catalog import DEFAULT_SMALL  # 7.1.0's built-in model (ch3; Testing's was rdf43)
     with mock.patch("openpilot.starpilot.models.manager.preferences", return_value={"small": DEFAULT_SMALL, "big": ""}):
-      self.assertFalse(blendful_row().available)
+      self.assertTrue(blendful_row().available)  # Scarab, the shipped default
     with mock.patch("openpilot.starpilot.models.manager.preferences", return_value={"small": "custom-small", "big": ""}):
       self.assertTrue(blendful_row().available)
 
@@ -195,7 +195,7 @@ class TestGlobalFeaturePresentation(unittest.TestCase):
     self.assertTrue(volkswagen.alphaLongitudinalAvailable)
     self.assertTrue(volkswagen.openpilotLongitudinalControl)
     for cp, options in ((nissan, ('Bookmark', 'Switchback Mode')),
-                        (volkswagen, ('Bookmark', 'Cycle personality', 'Experimental override', 'Traffic mode', 'Switchback Mode'))):
+                        (volkswagen, ('Bookmark', 'Cycle personality', 'Traffic mode', 'Switchback Mode'))):
       with self.subTest(candidate=cp.carFingerprint):
         actual_policy = policy_for(cp)
         self.assertTrue(actual_policy.settings_supported)

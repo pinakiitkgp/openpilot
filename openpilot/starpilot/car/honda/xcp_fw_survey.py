@@ -60,6 +60,8 @@ _CMD_GET_SEED = bytes([0xF8, 0x00, 0x04, 0, 0, 0, 0, 0])
 SURVEY_VERSION = 1
 _MAX_CHUNK_RETRIES = 4
 _MAX_HANDSHAKE_RETRIES = 6
+# Every constructor page may fail once; beyond that, finalize rather than loop.
+_MAX_FAILED_PAGES = len(SURVEY_CTOR_PAGES)
 
 # VLE instruction signatures around Array B clear/constructor loop:
 # - e_cmpli cr0, r31, 40        -> 18 9f a8 28
@@ -244,7 +246,7 @@ class XcpFwSurvey:
     CP,
     *,
     sender=None,
-    sender_lock_path: Path | None | object = _DEFAULT_SENDER_LOCK_PATH,
+    sender_lock_path: Path | object | None = _DEFAULT_SENDER_LOCK_PATH,
     pages_to_scan: Iterable[int] | None = None,
     survey_out_path: Path | None = None,
   ) -> None:
@@ -287,6 +289,7 @@ class XcpFwSurvey:
         self._pending_pages.append(p)
     self._cur_page: int | None = None
     self._cur_page_buf = bytearray()
+    self._failed_pages: list[int] = []
     self._pages: dict[int, bytes] = {}
     self.reconstructed: dict | None = None
 
@@ -366,6 +369,41 @@ class XcpFwSurvey:
       banner_ascii=self._banner_ascii,
       banner_sha256=self._banner_sha256,
       pages_captured=[hex(a) for a in sorted(self._pages)],
+      failed_pages=[hex(a) for a in self._failed_pages],
+      reconstructed=self.reconstructed,
+    )
+    self._write_backup_json_locked()
+
+  def _abandon_current_page_locked(self, reason: str) -> None:
+    """Give up on the in-progress page (unreadable region) and continue with the remaining pages.
+
+    Pages already captured are kept. Only when nothing is left to scan (or the failure cap is hit)
+    does the survey finalize, writing whatever was captured as a partial result.
+    """
+    abandoned = self._cur_page
+    if abandoned is not None and abandoned not in self._failed_pages:
+      self._failed_pages.append(abandoned)
+    cloudlog.warning(f"xcp_fw_survey: abandoning page {hex(abandoned) if abandoned is not None else None} ({reason})")
+    self._cur_page = None
+    self._cur_page_buf.clear()
+    self._chunk_retries = 0
+    self._in_flight = None
+    if self._pending_pages and len(self._failed_pages) <= _MAX_FAILED_PAGES:
+      self.state = "READ_PAGES"
+      return
+    self.done = True
+    self.state = "DONE"
+    self.status_reason = "complete_partial"
+    cloudlog.event(
+      "xcp_fw_survey_done",
+      survey_version=SURVEY_VERSION,
+      status="complete_partial",
+      car_fp=self.car_fp,
+      radar_fw=self.radar_fw or "",
+      banner_ascii=self._banner_ascii,
+      banner_sha256=self._banner_sha256,
+      pages_captured=[hex(a) for a in sorted(self._pages)],
+      failed_pages=[hex(a) for a in self._failed_pages],
       reconstructed=self.reconstructed,
     )
     self._write_backup_json_locked()
@@ -384,7 +422,10 @@ class XcpFwSurvey:
       if kind in ("BANNER", "PAGE"):
         self._chunk_retries += 1
         if self._chunk_retries > _MAX_CHUNK_RETRIES:
-          self._abort_survey_locked("error_xcp_fe_limit")
+          if kind == "PAGE":
+            self._abandon_current_page_locked("error_xcp_fe_limit")
+          else:
+            self._abort_survey_locked("error_xcp_fe_limit")
           return
         # Session lock/reset: re-unlock while keeping page progress
         self.state = "NEED_CONNECT"
@@ -473,7 +514,7 @@ class XcpFwSurvey:
         self._drain_until_ns = now_ns + F4_TIMEOUT_DRAIN_NS
         self._chunk_retries += 1
         if self._chunk_retries > _MAX_CHUNK_RETRIES:
-          self._abort_survey_locked("error_page_len_mismatch")
+          self._abandon_current_page_locked("error_page_len_mismatch")
         else:
           self.state = "READ_PAGES"
         return
@@ -502,7 +543,7 @@ class XcpFwSurvey:
           status = reconstructed.get("status")
           if status == "need_prev_page":
             needed = int(reconstructed["needed_page"])
-            if needed >= FLASH_APP_LO and needed not in self._pages and needed not in self._pending_pages:
+            if needed >= FLASH_APP_LO and needed not in self._pages and needed not in self._pending_pages and needed not in self._failed_pages:
               self._pending_pages.appendleft(needed)
           elif status in ("ok", "low_confidence", "ambiguous_anchors"):
             self.done = True
@@ -517,6 +558,7 @@ class XcpFwSurvey:
               banner_ascii=self._banner_ascii,
               banner_sha256=self._banner_sha256,
               pages_captured=[hex(a) for a in sorted(self._pages)],
+              failed_pages=[hex(a) for a in self._failed_pages],
               reconstructed=reconstructed,
             )
             self._write_backup_json_locked()
@@ -535,6 +577,7 @@ class XcpFwSurvey:
             banner_ascii=self._banner_ascii,
             banner_sha256=self._banner_sha256,
             pages_captured=[hex(a) for a in sorted(self._pages)],
+            failed_pages=[hex(a) for a in self._failed_pages],
             reconstructed=self.reconstructed,
           )
           self._write_backup_json_locked()
@@ -556,6 +599,7 @@ class XcpFwSurvey:
       "banner_hex": self._banner_hex,
       "banner_sha256": self._banner_sha256,
       "reconstructed": self.reconstructed,
+      "failed_pages": [hex(a) for a in self._failed_pages],
       "pages": [
         encode_page_record(
           car_fp=self.car_fp,
@@ -680,9 +724,13 @@ class XcpFwSurvey:
           if kind in ("BANNER", "PAGE"):
             self._chunk_retries += 1
             if self._chunk_retries > _MAX_CHUNK_RETRIES:
-              self._abort_survey_locked("error_timeout_limit")
-              return False
-            self.state = "NEED_BANNER" if kind == "BANNER" else "READ_PAGES"
+              if kind == "PAGE":
+                self._abandon_current_page_locked("error_timeout_limit")
+              else:
+                self._abort_survey_locked("error_timeout_limit")
+                return False
+            else:
+              self.state = "NEED_BANNER" if kind == "BANNER" else "READ_PAGES"
           else:
             self._handshake_retries += 1
             if self._handshake_retries > _MAX_HANDSHAKE_RETRIES:

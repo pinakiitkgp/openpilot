@@ -314,10 +314,13 @@ def test_no_engage_while_the_wheel_is_beyond_the_limit(angle_file):
   assert struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG == pytest.approx(cam.angle_limit(30.0, PROFILE), abs=0.06)
 
 
-def test_driver_press_changes_nothing_in_the_frames(angle_file):
-  # build 0x15 owns the override law: a press keeps the frames DRIVE with the plan as the target (never YIELD, no follow of the
-  # wheel); the EPS lets go of the wheel by itself
+def test_driver_press_changes_nothing_in_the_frames_with_follow_off(angle_file):
+  # build 0x15 owns the override law: with Follow Wheel During Override off a press keeps the frames DRIVE with the plan as
+  # the target (never YIELD, no follow of the wheel); the EPS lets go of the wheel by itself
+  import dataclasses
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
   ci = clarity(); ready(ci)
+  ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_follow=False)})()
   e4(ci, False, 0.0, 0.0)
   for _ in range(100):
     _, f = e4(ci, True, 10.0, 0.0)
@@ -329,6 +332,183 @@ def test_driver_press_changes_nothing_in_the_frames(angle_file):
   for _ in range(300):
     _, f = e4(ci, True, 10.0, -5.0)
     assert f[2] == DRIVE
+
+
+def test_follow_is_off_without_settings_and_by_default(angle_file):
+  # openpilot switches Follow Wheel During Override on through the attached settings (for the Accord only); a controller
+  # without settings, or with the default settings, never follows the wheel
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
+  assert DEFAULT_SETTINGS.override_follow is False
+  ci = clarity(); ready(ci)
+  assert ci.CC.modified_eps_settings is None
+  e4(ci, False, 0.0, 0.0)
+  for _ in range(100):
+    e4(ci, True, 10.0, 0.0)
+  for _ in range(50):
+    _, f = e4(ci, True, 10.0, -20.0, pressed=True)
+  assert struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG == pytest.approx(10.0, abs=0.5)   # the plan, not the wheel
+
+
+def test_driver_press_keeps_drive_and_the_target_follows_the_wheel(angle_file):
+  # Follow Wheel During Override on: a press keeps the frames DRIVE (never YIELD; STANDBY would lose the EPS's
+  # damping of the spring-back) and the target follows the wheel, so the EPS has nothing to pull against while the driver
+  # steers; after the release the loop takes the wheel back from where the driver left it.
+  import dataclasses
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
+  ci = clarity(); ready(ci)
+  ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_follow=True)})()
+  e4(ci, False, 0.0, 0.0)
+  for _ in range(100):
+    _, f = e4(ci, True, 10.0, 0.0)
+  assert f[2] == DRIVE
+  for _ in range(50):
+    _, f = e4(ci, True, 10.0, -5.0, pressed=True)
+    assert f[2] == DRIVE and f[3] == 0
+  assert struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG == pytest.approx(-5.0, abs=0.15)
+  sent = []
+  for _ in range(300):
+    _, f = e4(ci, True, 10.0, -5.0)
+    assert f[2] == DRIVE
+    sent.append(struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG)
+  assert abs(sent[0] - (-5.0)) < 0.5                # the release starts at the wheel, not at the plan
+  assert sent[-1] == pytest.approx(10.0, abs=0.15)  # and the loop is back on the plan after the hand-back
+
+
+def test_follow_off_is_the_sender_without_the_press_argument():
+  # override_follow False (the default of update()): driver_pressed changes nothing, frame for frame
+  a, b = cam.AngleModeSender(PROFILE), cam.AngleModeSender(PROFILE)
+  for k in range(600):
+    lat = k > 5; des = 20.0 * np.sin(k / 60.0); meas = des - 3.0 if 200 < k < 320 else des
+    assert a.update(lat, des, meas, 6.0, True, 0.0, cam.ENGAGE_FADE_S) == \
+      b.update(lat, des, meas, 6.0, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=200 < k < 320, override_follow=False)
+
+
+def test_a_press_within_the_gate_is_the_sender_with_follow_off():
+  # a press that keeps the wheel within FOLLOW_GATE_DEG of the trajectory: nothing changes
+  a, b = cam.AngleModeSender(PROFILE), cam.AngleModeSender(PROFILE)
+  for k in range(600):
+    lat = k > 5; des = 8.0 * np.sin(k / 60.0); meas = des - 6.0 if 200 < k < 320 else des
+    assert a.update(lat, des, meas, 9.0, True, 0.0, cam.ENGAGE_FADE_S) ==       b.update(lat, des, meas, 9.0, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=200 < k < 320, override_follow=True)
+    assert not b.follow_open and not b.handback
+
+
+@pytest.mark.parametrize("v", [cam.FOLLOW_MAX_SPEED, 15.0, 25.0, 33.0])
+def test_a_press_at_highway_speed_is_the_sender_with_follow_off(v):
+  # from FOLLOW_MAX_SPEED up a press of any size changes nothing
+  a, b = cam.AngleModeSender(PROFILE), cam.AngleModeSender(PROFILE)
+  for k in range(600):
+    lat = k > 5; des = 3.0 * np.sin(k / 60.0); meas = des - 14.0 if 200 < k < 320 else des
+    assert a.update(lat, des, meas, v, True, 0.0, cam.ENGAGE_FADE_S) ==       b.update(lat, des, meas, v, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=200 < k < 320, override_follow=True)
+    assert not b.follow_open and not b.handback
+
+
+def test_follow_opens_beyond_the_gate_and_holds_until_the_release():
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 0.0, 5.0, True)
+  for _ in range(200):
+    s.update(True, 0.0, 0.0, 5.0, True, override_follow=True)
+  for k in range(1, 100):       # the driver turns the wheel away at 50 deg/s
+    w = 0.5 * k
+    s.update(True, 0.0, w, 5.0, True, 50.0, driver_pressed=True, override_follow=True)
+    assert s.follow_open == (w > cam.FOLLOW_GATE_DEG)
+    if not s.follow_open:
+      assert s.apply_angle == pytest.approx(0.0, abs=1e-6)        # the trajectory is still the plan
+  assert s.out_angle == pytest.approx(49.5, abs=1.0)
+  for k in range(100):          # and back to within the gate, still pressing: the target keeps following
+    w = 49.5 - 0.45 * k
+    s.update(True, 0.0, w, 5.0, True, -45.0, driver_pressed=True, override_follow=True)
+    assert s.follow_open and s.apply_angle == w
+    assert s.apply_rate == 0.0  # at rest at the wheel: the release does not inherit the wheel's speed
+  s.update(True, 0.0, w, 5.0, True, -45.0, override_follow=True)
+  assert not s.follow_open and s.handback
+
+
+def test_release_fade_is_shorter_than_the_engage_fade():
+  # after a press the effort fade restarts with RELEASE_FADE_S; at engage it runs ENGAGE_FADE_S
+  def run(press):
+    s = cam.AngleModeSender(PROFILE)
+    s.update(False, 0.0, 0.0 if press else 15.0, 3.0, True)
+    if press:
+      for _ in range(300):
+        s.update(True, 0.0, 0.0, 3.0, True, 0.0, cam.ENGAGE_FADE_S, override_follow=True)
+      for _ in range(40):   # the driver holds the wheel 15 deg off the plan (beyond FOLLOW_GATE_DEG)
+        s.update(True, 0.0, 15.0, 3.0, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=True, override_follow=True)
+      assert s.out_angle == pytest.approx(15.0, abs=1e-6)
+    out = []
+    for _ in range(int(0.3 / cam.DT_CTRL)):
+      s.update(True, 45.0, 15.0, 3.0, True, 0.0, cam.ENGAGE_FADE_S, override_follow=True)
+      out.append(s.out_angle)
+    return out
+  rel, eng = run(True), run(False)
+  assert rel[0] == pytest.approx(eng[0], abs=0.05)    # both start at the wheel
+  assert rel[-1] > eng[-1] + 0.2                     # the release fade hands the wheel back sooner
+
+
+def test_press_follow_respects_the_per_frame_step():
+  # a wheel moving faster than the sender's per-frame step: the sent angle follows at most one step per frame
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 0.0, 2.0, True)
+  s.update(True, 0.0, 0.0, 2.0, True, override_follow=True)
+  step = min(float(np.interp(2.0, cam._V, cam.ANGLE_STEP_DEG)), cam.std_angle_step(2.0, PROFILE))
+  prev = s.out_angle
+  for k in range(1, 60):
+    s.update(True, 0.0, -8.0 * k, 2.0, True, -800.0, driver_pressed=True, override_follow=True)
+    assert abs(s.out_angle - prev) <= step + 1e-9
+    prev = s.out_angle
+
+
+@pytest.mark.parametrize("v", [3.0, 6.0, 9.0, 11.5])
+def test_handback_closes_on_the_plan_within_the_jerk_and_rate_cap(v):
+  # after a press the trajectory closes on a steady plan no faster than HANDBACK_JERK (as a share of the 3.6 m/s^2 angle
+  # per second) and HANDBACK_RATE_DEG_S, and the normal limits return once it is back on the plan
+  s = cam.AngleModeSender(PROFILE); gap = min(20.0, 0.8 * cam.std_angle_limit(v, PROFILE))
+  s.update(False, 0.0, 0.0, v, True)
+  for _ in range(30):
+    s.update(True, 0.0, gap, v, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=True, override_follow=True)
+  assert s.out_angle == pytest.approx(gap, abs=1e-6) and s.handback
+  cap = min(cam.HANDBACK_RATE_DEG_S, cam.HANDBACK_JERK / cam.MAX_LATERAL_ACCEL * cam.std_angle_limit(v, PROFILE))
+  prev, n = s.apply_angle, 0
+  while s.handback and n < 3000:
+    s.update(True, 0.0, s.out_angle, v, True, 0.0, cam.ENGAGE_FADE_S, override_follow=True)   # the wheel follows the target
+    assert abs(s.apply_angle - prev) <= cap * cam.DT_CTRL + 1e-6
+    prev = s.apply_angle; n += 1
+  assert not s.handback and abs(s.apply_angle) < 1.0 and n * cam.DT_CTRL < gap / cap + 2.0
+
+
+def test_handback_never_holds_back_a_wheel_rolling_toward_the_plan():
+  # after the release the wheel unwinds toward the plan at 120 deg/s, faster than the hand-back cap: the trajectory goes
+  # with it (and stops at the plan), instead of the command pulling the wheel back
+  v = 5.0; s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 0.0, v, True)
+  for _ in range(30):
+    s.update(True, 0.0, 100.0, v, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=True, override_follow=True)
+  wheel = 100.0
+  for _ in range(60):
+    wheel -= 1.2
+    s.update(True, 0.0, wheel, v, True, -120.0, cam.ENGAGE_FADE_S, override_follow=True)
+    assert s.apply_angle <= wheel + 1e-9 and s.out_angle <= wheel + 1.5 + 1e-9   # never behind the wheel (one frame of step at most)
+  for _ in range(40):           # the wheel overshoots the plan: the trajectory stops at the plan
+    wheel -= 1.2
+    s.update(True, 0.0, wheel, v, True, -120.0, cam.ENGAGE_FADE_S, override_follow=True)
+  assert wheel < -15.0 and s.apply_angle == pytest.approx(0.0, abs=1e-6)
+
+
+def test_handback_follows_a_plan_that_is_itself_moving():
+  # the cap is a CLOSING rate: a plan unwinding at 100 deg/s out of a turn is followed at its own rate plus the cap
+  v = 5.0; s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 0.0, v, True)
+  for _ in range(30):
+    s.update(True, -150.0, -100.0, v, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=True, override_follow=True)
+  ref = cam.AngleModeSender(PROFILE)                   # the same plan with no press: the trajectory's normal lag behind a ramp
+  ref.update(False, 0.0, -150.0, v, True)
+  plan, rates = -150.0, []
+  for _ in range(220):
+    plan += 100.0 * cam.DT_CTRL; prev = s.apply_angle
+    s.update(True, plan, s.out_angle, v, True, 0.0, cam.ENGAGE_FADE_S, override_follow=True)
+    ref.update(True, plan, ref.out_angle, v, True, 0.0, cam.ENGAGE_FADE_S)
+    rates.append((s.apply_angle - prev) / cam.DT_CTRL)
+  assert max(rates) > cam.HANDBACK_RATE_DEG_S + 30.0 and max(rates) <= cam.HANDBACK_RATE_DEG_S + 100.0 + 1e-6
+  assert s.apply_angle == pytest.approx(ref.apply_angle, abs=1.0)   # it caught the moving plan instead of trailing it at 40 deg/s
 
 
 def test_fault_mid_drive_stops_the_target_at_once(angle_file):

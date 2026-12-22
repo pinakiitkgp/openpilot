@@ -30,7 +30,8 @@ def adapter(monkeypatch):
              measure=lambda text, _r, size: NS(width=len(text) * size / 2), draw=Mock())
   version = text_item(lambda: tr("Current Version"), "0.10.3")
   panel = NS(_scroller=NS(_items=[version]), _version_item=version,
-             show_event=Mock(), hide_event=Mock(), _update_state=Mock())
+             show_event=Mock(), hide_event=Mock(), _update_state=Mock(),
+             _direct_update=NS(disabled_reason=lambda: ""))
   params = NS(get_bool=Mock(return_value=False), put_bool=Mock())
   monkeypatch.setattr(version_unlock_large, 'ui_state', NS(params=params))
   widget = version_unlock_large.SoftwareVersionAdapter(panel, fonts, Mock())

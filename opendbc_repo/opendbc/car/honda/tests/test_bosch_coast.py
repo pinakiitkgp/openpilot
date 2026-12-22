@@ -53,7 +53,7 @@ class Before:
     self.braking, self.hold_s, self.release_s, self.stopping = False, 0.0, math.inf, False
     self.ramp_s = BL.BOSCH_A_RELEASE_GAS_RAMP_S
 
-  def update(self, f, stopping, long_active, accel):
+  def update(self, f, stopping, long_active, accel=0.0):
     if not long_active:
       self.reset()
       return False

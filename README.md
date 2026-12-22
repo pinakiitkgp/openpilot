@@ -1,3 +1,186 @@
+# Honda Bosch-A XCP Radar Assist & ATM Angle Testing
+
+Branch: `Biscuit-Labs/openpilot` — `Honda-ATM-Testing`
+
+This branch provides the Honda/Acura Bosch-A (`36802-*`) XCP radar pipeline (Panda `0x1EC00079` read-only XCP carve-out + `xcpd` + `XcpRadarLogger` + `XcpRadarAssist` + Accord-tuned Lead Policy), **one-tap Galaxy onboarding** (**Set up XCP automatically** and **Lock XCP (back to stock)**), automatic derived-layout verification for unmapped radar firmwares, and a standalone parked-only SSH utility ([`enable_bosch_a_xcp.py`](openpilot/starpilot/car/honda/enable_bosch_a_xcp.py)) for advanced inspection or manual recovery.
+
+---
+
+## How the Two Locks Work
+
+A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
+
+1. **Radar NVM Enable Flag (`UDS DID 0xFD07`, byte `7` or byte `6`) — One-Time While Parked:**
+   - Installing openpilot **does not** modify radar NVM on its own. Writing `2E FD 07` requires UDS service access (`0x18DAB0F1`), which normal Panda driving safety blocks.
+   - Until this flag is set, the radar does not reply to XCP `CONNECT` (`0x1EC00079`), and **XCP Radar Assist (Bosch-A)** stays **Locked** in Galaxy.
+   - Unlock it **once** from **Galaxy → Vehicle Settings → Set up XCP automatically** (while parked with ignition ON and **Drive Mode** set to **Offroad**). It saves an immutable factory backup before writing a single byte.
+2. **Per-Session XCP Seed/Key (`0xF8`/`0xF7` on `0x1EC00079`) — Automatic After Step 1:**
+   - Once `DID 0xFD07` is enabled and **XCP Radar Assist (Bosch-A)** (`AlphaHondaXcpRadarAssist`) is On in **Galaxy**, `xcpd` unlocks read-only XCP sessions automatically on every boot/drive using Panda's whitelisted read-only XCP safety carve-out. The toggle is read once when the car starts, so cycle ignition after changing it.
+
+---
+
+## Requirements & Safety Rules
+
+- **Vehicle:** Honda or Acura with a Bosch-A millimeter-wave radar (`36802-*` — not Bosch radarless, not CAN-FD).
+- **Device:** Comma 3X or Comma 4 with **Galaxy** connected.
+- **Parked Only:** Unlocking or locking `DID 0xFD07` requires the car to be **stationary in Park (`P`)** with **ignition ON** (Accessory/ON or engine idling in Park) and **Drive Mode set to Offroad**. Never run `--enable`, `--disable`, or `--restore` while moving.
+
+---
+
+## Quick Start — Unlock XCP in Galaxy (Recommended)
+
+No SSH is required for normal setup.
+
+### 1. Install or Switch to `Honda-ATM-Testing`
+
+- **Fresh install (on the Comma screen):**
+  Tap **Custom Software** during setup and enter:
+  ```text
+  installer.comma.ai/Biscuit-Labs/Honda-ATM-Testing
+  ```
+- **Switch branches over SSH (if already on `Biscuit-Labs/openpilot`):**
+  ```bash
+  ssh comma@<device-ip>
+  cd /data/openpilot
+  git remote set-branches origin Honda-ATM-Testing
+  git fetch origin Honda-ATM-Testing
+  git checkout -B Honda-ATM-Testing origin/Honda-ATM-Testing
+  sudo reboot
+  ```
+  The installer clones a single branch, so `set-branches` points `origin` at `Honda-ATM-Testing` before fetching.
+- **Already on `Honda-ATM-Angle-Testing`:** nothing to do. That branch is frozen; the next update moves the device to
+  `Honda-ATM-Testing` by itself after a reboot, with the same software.
+
+### 2. Fingerprint Your Car Once
+
+Start the car once on this branch so the device saves `CarParamsPersistent` and recognizes your Honda Bosch-A radar.
+
+### 3. Run **Set up XCP automatically** in Galaxy
+
+1. Shift into **Park (`P`)** with **ignition ON** (Accessory/ON or engine idling).
+2. In **Galaxy**, set **Drive Mode** to **Offroad**.
+3. Open **Galaxy → Vehicle Settings → Set up XCP automatically** and confirm the prompt.
+   *(If you searched "radar" in Galaxy and landed on **XCP Radar Assist (Bosch-A)** showing **Locked**, this row under **Vehicle Settings** is what unlocks it.)*
+
+What happens while it runs (takes up to 3 minutes; openpilot pauses its car connection and displays live step progress `1/8`–`8/8`):
+
+1. **Safety checks:** Verifies the car is parked (`< 0.5 km/h` on CAN `0x158`), ignition is ON, Panda is not in bootstub, and radar firmware (`22 F1 81`) starts with `36802-`.
+2. **Immutable backup:** Reads current `DID 0xFD07` in session `10 60` (`27 61/62`) and saves both a timestamped JSON backup and a never-overwritten `/data/xcp_fd07_backups/<FW>_fd07_factory_original.json` (`O_CREAT | O_EXCL` + `fsync`).
+3. **Single-byte unlock + readback verification:** Sets only `byte[7]` (`48` B payloads) or `byte[6]` (`47` B `TLA`/`TGG` payloads) to `0x01`, verifies `22 FD 07` readback, and confirms live XCP `CONNECT` + `SEED/KEY` + 64-byte flash banner read.
+4. **Firmware handling:**
+   - **Pre-mapped firmware (in table below):** Unlocks **XCP Radar Assist (Bosch-A)** immediately and sets it **On**. The setup row changes to **Done** (greyed out), and **Lock XCP (back to stock)** appears below it.
+   - **Unmapped `36802-*` firmware:** Runs a targeted flash survey, derives a candidate `Array B` layout, and runs a read-only parked sanity check. On your next drives, `xcpd` runs read-only while `DriveVerifier` compares XCP against camera-derived `radarState.leadOne` (assist and lead policy stay off until verified). Once it reaches **2+ drives** and **600 s** of matched lead time with **≥ 95% agreement** inside 40 m, the layout promotes to **verified** and **XCP Radar Assist** unlocks automatically.
+
+---
+
+## XCP Radar Assist & Lead Policy
+
+Once unlocked, one combined toggle controls the entire feature in **Galaxy** (shown in both **Vehicle Settings** and **Long Planner** — same toggle):
+
+- **XCP Radar Assist (Bosch-A)** (`AlphaHondaXcpRadarAssist`, applies on the next drive)
+  - **On:**
+    - **20 Hz XCP Track Fusion (`xcpd` → `radard`):** Reads the radar's internal `Array B` target bank at 20 Hz (range, closing speed, and acceleration) and blends fresh, range-matched XCP kinematics into verified radar tracks rather than relying solely on the camera's published object list.
+    - **Accord-Tuned Lead Policy (`radar_lead_policy.py`, based on PR #283):**
+      - **Freshness & range gating (R1–R6):** Uses XCP velocity only while fresh and matched to the camera track's range; falls back cleanly to the camera Kalman filter when unpaired.
+      - **Short pairing hold:** Bridges brief XCP/camera pairing dropouts without velocity spikes.
+      - **Dropped in-lane lead hold (up to 2 s):** Retains a confirmed in-lane lead briefly across transient dropouts.
+      - **Early vision-confirmed pickup:** Picks up an in-lane lead sooner when both the radar and the driving model confirm it.
+      - **Camera-speed contradiction voting:** Votes down anomalous camera velocity spikes when both the model and radar contradict them.
+      - **Low-speed lead-speed floor gate:** Applies the lead-speed floor only above `2.0 m/s` ego speed so creep and stop-and-go tracking stay accurate.
+  - **Off:** Disables `xcpd` reads completely and reverts to stock radar track and lead handling.
+
+---
+
+## Lock XCP (Revert Back to Stock Anytime)
+
+To return your radar to factory stock from **Galaxy** (no SSH needed):
+
+1. Shift into **Park (`P`)** with **ignition ON** and set **Drive Mode** to **Offroad**.
+2. Open **Galaxy → Vehicle Settings → Lock XCP (back to stock)** and confirm.
+   - This saves a backup, writes the `DID 0xFD07` XCP-enable byte back to `0x00`, and locks **XCP Radar Assist (Bosch-A)** (takes under a minute).
+3. **Cycle the ignition OFF for at least 5 seconds**, then back ON. Some radars only re-read NVM on a full power cycle (rebooting the comma device alone does not power-cycle the radar).
+
+---
+
+## Supported & Pre-Mapped Firmware Table
+
+| Firmware | Family / Header | `FD07` Length (Enable Byte) | `ARRAY_B_BASE` | `REC0` | Kin / Lat Offsets | Live Logger Behavior |
+| --- | --- | --- | --- | --- | --- | --- |
+| `36802-TBA-A150` | 16 B header | 48 B (`byte[7]`) | `0x400371A4` | `0x400371B4` | `+16` / `+22` | Active on drive |
+| `36802-TBA-A160` | 16 B header | 48 B (`byte[7]`) | `0x400371C4` | `0x400371D4` | `+16` / `+22` | Active on drive |
+| `36802-TGH-A140` | 16 B header | 48 B (`byte[7]`) | `0x4003695C` | `0x4003696C` | `+16` / `+22` | Active on drive |
+| `36802-TLA-A050` | 8 B header | auto-detected | `0x40034478` | `0x40034480` | `+18` / `+24` | Active on drive (CR-V 5G MY17; layout from parked flash survey only; not yet checked on a drive) |
+| `36802-TLA-A070` | 8 B header | 47 B (`byte[6]`) | `0x40034CA8` | `0x40034CB0` | `+18` / `+24` | Active on drive |
+| `36802-TLA-A080` | 8 B header | 47 B (`byte[6]`) | `0x400333E8` | `0x400333F0` | `+18` / `+24` | Active on drive (layout from parked flash survey; read live on a drive and verified) |
+| `36802-TVA-A160` | 8 B header | auto-detected | `0x40034F94` | `0x40034F9C` | `+18` / `+24` | Active on drive (layout from flash survey; read live on a drive and verified) |
+| `36802-TVA-A170` | 8 B header | 48 B (`byte[7]`) | `0x40034F94` | `0x40034F9C` | `+18` / `+24` | Active on drive |
+| `36802-TVA-A180` | 8 B header | 48 B (`byte[7]`) | `0x40034FB4` | `0x40034FBC` | `+18` / `+24` | Active on drive |
+| `36802-TWA-A080` | 8 B header | auto-detected | `0x40035074` | `0x4003507C` | `+18` / `+24` | Active on drive (layout from complete flash survey; read live on a drive and verified) |
+| `36802-TWA-A210` | 8 B header | 48 B (`byte[7]`) | `0x400350B4` | `0x400350BC` | `+18` / `+24` | Active on drive |
+| `36802-TWA-A330` | 16 B header | auto-detected | `0x400363AC` | `0x400363BC` | `+16` / `+22` | Active on drive (layout from complete flash survey; read live on a drive and verified) |
+| `36802-TGG-A070` | 8 B header | 47 B (`byte[6]`) | `0x40033968` | `0x40033970` | `+18` / `+24` | Active on drive |
+| `36802-TGG-G060` | 8 B header | 47 B (`byte[6]`) | `0x40034C48` | `0x40034C50` | `+18` / `+24` | Active on drive |
+| `36802-TJB-A050` | 8 B header | 48 B (`byte[7]`) | `0x400350B4` | `0x400350BC` | `+18` / `+24` | Active on drive |
+| `36802-TXM-A080` | 8 B header | 48 B (`byte[7]`) | `0x40036094` | `0x4003609C` | `+18` / `+24` | Active on drive |
+| `36802-TGV-A060` | 16 B header | 48 B (`byte[7]`) | `0x400381AC` | `0x400381BC` | `+16` / `+22` | Active on drive (Acura TLX 2G; layout from flash survey; read live on a drive and verified) |
+| `36802-TNY-A030` | 16 B header | 48 B (`byte[7]`) | `0x400360FC` | `0x4003610C` | `+16` / `+22` | Active on drive (layout seen parked; read live on a drive and verified) |
+| `36802-THR-A220` | 16 B header | auto-detected | `0x4003928C` | `0x4003929C` | `+16` / `+22` | Active on drive (layout from parked flash survey; read live on a drive and verified) |
+| Any other `36802-*` | Unmapped | `47` or `48` B auto-detected | Derived from flash survey | `base + hdr` | Reconstructed | Runs read-only `DriveVerifier` until verified (≥ 2 drives, 600 s, ≥ 95% match); assist stays **fail-closed** until verified |
+
+---
+
+## Advanced: Manual SSH Utility & Unmapped Firmware Surveys
+
+You only need SSH for read-only inspection, manual recovery, or extracting survey files for maintainers. Always stop `openpilot` first so `pandad` releases the Panda:
+
+```bash
+ssh comma@<device-ip>
+tmux kill-server && sleep 2
+```
+
+- **Read-only status check:**
+  ```bash
+  python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py --status
+  ```
+- **Manual one-command unlock & survey (same flow as Galaxy):**
+  ```bash
+  python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py --auto --parked
+  sudo reboot
+  ```
+- **Manual lock / exact-bytes factory restore:**
+  ```bash
+  # Flip only the XCP-enable byte back to 0x00:
+  python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py --disable --parked
+
+  # Or restore exact original DID 0xFD07 bytes from the first-run backup:
+  python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py \
+    --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked
+  ```
+  Cycle ignition OFF for at least 5 seconds afterward and verify with `--status`.
+- **Sharing an unmapped firmware survey with maintainers:**
+  - Copy `/data/xcp_fd07_backups/*_xcp_survey.json` via `scp`, **or** let the parked route upload to **Konik Stable** ([stable.konik.ai](https://stable.konik.ai)), request full `rlogs`, and share the route link.
+  - Maintainers can reconstruct `_ArrayBLayout(...)` offline from a shared route:
+    ```bash
+    python3 -m openpilot.starpilot.car.honda.extract_xcp_survey_from_rlog "<route_id_or_rlog_dir>" --export-pages /tmp/pages_out
+    ```
+    Add the verified entry to `_ARRAY_B_LAYOUT_BY_FW` in [`openpilot/starpilot/car/honda/xcp_radar_logger.py`](openpilot/starpilot/car/honda/xcp_radar_logger.py).
+
+---
+
+## Troubleshooting
+
+- **`XCP Radar Assist (Bosch-A)` shows `Locked`:** Open **Galaxy → Vehicle Settings → Set up XCP automatically** while parked with ignition ON and **Drive Mode** set to **Offroad**.
+- **`pandad is still running` (SSH only):** Run `tmux kill-server && sleep 2` and retry.
+- **`Ignition appears OFF`:** Turn the car to Accessory/ON mode or idle in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
+- **`Vehicle moving (... km/h)`:** Stop completely and shift into Park (`P`) before retrying.
+- **`XCP CONNECT still failed` right after `FD07` write:** Cycle ignition OFF for 5 seconds then back ON so the radar re-reads NVM at startup, then retry or run `--survey-only`.
+- **Survey pages time out (`WARN: survey page 0x... unreadable`) on unmapped firmware:**
+  - Ensure you are on an updated build (builds prior to PR #233 let Panda drop to `SAFETY_SILENT` ~5 s into a survey).
+  - If a few pages fail, retry just those pages with `--survey-only --survey-pages 0xADDR,0xADDR`.
+  - If default pages (`0x000A6000`–`0x000AF000`) all read without resolving `_ArrayBLayout(...)`, scan wider: `--survey-only --survey-scan 0x30000 0x180000` (parked with ignition ON; takes several minutes) and share `<FW>_xcp_survey.json`.
+
+---
+
 # StarPilot
 
 

@@ -29,6 +29,8 @@ ANGLE_RATE_LIMIT_MAX_DEG_S = 170.0
 class ModifiedEpsSettings:
   min_steer_speed_mph: int = 1           # HondaMinSteerSpeed, no steering below this (0 = no speed gate)
   angle_rate_limit_deg_s: float = 170.0  # HondaEpsAngleRateLimit, angle mode: cap on the target's rate in CarController (0 = off)
+  override_follow: bool = False          # angle mode: the target follows the wheel while the driver presses. Off unless openpilot's
+                                         # settings switch it on (HondaEpsOverrideFollow, default on, read for the Accord only)
 
 
 DEFAULT_SETTINGS = ModifiedEpsSettings()

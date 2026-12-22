@@ -1,7 +1,6 @@
 """Default values and numeric bounds for saved driving settings."""
 
 from openpilot.selfdrive.car.cruise import ENGAGE_AT_SET_SPEED_KEY, LOW_SPEED_CRUISE_ON_SET
-from openpilot.selfdrive.controls.lib.accel_boost import KEY as ACCEL_BOOST_KEY
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY, MASTER_KEY as CURVE_MASTER_KEY, NO_LEAD_KEY as CURVE_NO_LEAD_KEY
 from openpilot.starpilot.lateral.lane_centering import STRENGTH_MAX
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY, MAX_SURPLUS_MPH
@@ -10,13 +9,13 @@ from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_A
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as LEAD_TAKEOFF_KEY
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
+from openpilot.starpilot.longitudinal.follow_gate import PARAM as FOLLOW_MPC_WINS_KEY
 from openpilot.starpilot.speed_limits.runtime_settings import WHEEL_OVERRIDE_KEY
 
 AGGRESSIVE_COOLING_KEY = "AggressiveCoolingEnabled"
 AGGRESSIVE_COOLING_DESCRIPTION = ("Runs the fan sooner and harder to keep the comma 10-16 °C (18-29 °F) cooler on hot days, " +
                                   "at the cost of more fan noise. Applies next drive.")
 BOOL_DEFAULTS = {
-  ACCEL_BOOST_KEY: True,
   "VolkswagenMuteClusterTakeover": False,
   "GMPedalLongitudinal": False, "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
   "DriveModeProfiles": False, "DriveModeAcceleration": True, "DriveModeDeceleration": True,
@@ -46,10 +45,12 @@ BOOL_DEFAULTS = {
   "ShowCSCStatus": False,
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   # This fork's own switches.
-  "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False, "HondaBoschCoast": True,
+  "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, FOLLOW_MPC_WINS_KEY: False,
+  ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False, "HondaBoschCoast": True,
   "HondaClearDashFaults": False,
 }
 FLOAT_SPECS = {
+  "CurveComfortFloor": (1.2, 2.5, 0.1, "m/s²"),
   **dict.fromkeys((*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]), (0.0, MAX_BOOST_PERCENT, 5.0, "%")),
   SURPLUS_KEY: (0, MAX_SURPLUS_MPH, 1, "mph"),
   "ForceStopDistanceOffset": (-20, 20, 1, "ft"),

@@ -10,6 +10,7 @@ FEATURE_HEADER_HEIGHT = 88
 FEATURE_BACK_WIDTH = 208
 FEATURE_ROW_TOP = 112
 FEATURE_ROW_HEIGHT = 154
+LOCKED_VALUE = "Locked"  # a visible row that cannot change yet; tapping it explains why (row.reason)
 FEATURE_VISIBLE_ROWS = 5
 FEATURE_CONTROL_LEFT = 1748
 FEATURE_CONTROL_RIGHT = 2118
@@ -81,7 +82,7 @@ SLC_CONFIRM_ACTIONS = frozenset(("slc_reset",))
 SLC_OFFSET_KEYS = tuple(f"slc:offset:{index}" for index in range(1, 8))
 LANE_CHANGE_CONFIRM_ACTIONS = frozenset(("lane_change:reset",))
 CURVE_CONFIRM_ACTIONS = frozenset(("curve_reset",))
-CONDITIONAL_CONFIRM_ACTIONS = frozenset(("conditional:reset", "conditional:manual_reset"))
+CONDITIONAL_CONFIRM_ACTIONS = frozenset(("conditional:reset",))
 FEATURE_CONFIRM_ACTIONS = (TORQUE_CONFIRM_ACTIONS | SLC_CONFIRM_ACTIONS | LANE_CHANGE_CONFIRM_ACTIONS |
                            CURVE_CONFIRM_ACTIONS | CONDITIONAL_CONFIRM_ACTIONS | {"reset_profiles", "pip:reset", "sentry:reset"})
 
@@ -131,9 +132,15 @@ class FeatureRow:
   collapsed: bool = False  # a heading whose rows are hidden until it is opened
   learned_value: str = field(default='', compare=False, repr=False)
   accepted_finding_value: float | None = None
+  disabled_choices: tuple[str, ...] = ()  # choices shown grayed and unselectable; empty for every ordinary row
   coordinate_locked: bool | None = None
   learning_eligible: bool | None = None
   level: SettingLevel | None = None  # None inherits the containing category.
+  progress: tuple[int, int, str] | None = None  # (step, steps, label) of a run in progress; Galaxy draws a progress bar
+  log: tuple[str, ...] = ()  # output tail of the run in progress / last run (terminal box under the bar); only on the XCP setup/lock rows
+  headline: tuple[str, str] | None = None  # (status, headline) of the last finished XCP run; Galaxy shows it on the row
+  disabled_reason: str = ""
+  action_reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -291,13 +298,14 @@ def value_buttons(state: FeatureSettingsState, row: FeatureRow, y: float = 0) ->
     plus = current is not None and current < row.maximum
   else:
     index = row.choices.index(row.value) if row.value in row.choices else -1
-    minus, plus = index > 0, 0 <= index < len(row.choices) - 1
+    minus = index > 0 and row.choices[index - 1] not in row.disabled_choices
+    plus = 0 <= index < len(row.choices) - 1 and row.choices[index + 1] not in row.disabled_choices
   buttons = [("-", (left, y + 110, step_width, height),
               row.available and minus)]
   if paged:
     buttons.append(("<", (left, y + 356, arrow_width, height), row.available and offset > 0))
   buttons.extend((value, (strip_left + slot * (width + gap), y + 356, width, height),
-                  row.available and row.value != value)
+                  row.available and row.value != value and value not in row.disabled_choices)
                  for slot, value in enumerate(presets))
   if paged:
     buttons.append((">", (left + editor_width - arrow_width, y + 356, arrow_width, height),
@@ -511,7 +519,10 @@ class FeatureInput:
     return left <= x <= 2125 and feature_row_top(state) <= y < feature_row_top(state) + feature_page_rows(state) * FEATURE_ROW_HEIGHT
 
   @staticmethod
-  def target(x: float, y: float, state: FeatureSettingsState) -> FeatureUiAction | None:
+  def target(x: float, y: float, state: FeatureSettingsState, *, feedback=False) -> FeatureUiAction | None:
+    def blocked(item, index=-1):
+      return FeatureUiAction("disabled", item, index) if feedback else None
+
     left = 520 if state.sidebar_expanded else 20
     row_top = feature_row_top(state)
     if not left <= x <= 2140:
@@ -531,6 +542,9 @@ class FeatureInput:
         return FeatureUiAction("back")
     if not state.editor and y >= feature_footer_top(state):
       direction = feature_footer_target(x, y, state)
+      if (feedback and state.rows and direction is not None and
+          feature_scroll(state.scroll, direction, len(state.rows), feature_page_rows(state)) == state.scroll):
+        return FeatureUiAction("disabled", direction=direction)
       return FeatureUiAction("scroll", direction=direction) if direction is not None else None
     if not row_top <= y < row_top + feature_page_rows(state) * FEATURE_ROW_HEIGHT:
       return None
@@ -539,7 +553,7 @@ class FeatureInput:
       for button, (value, (bx, by, width, height), enabled) in enumerate(controls):
         if bx <= x <= bx + width and by <= y <= by + height:
           if not enabled:
-            return None
+            return blocked(row, button)
           if value in ("-", "+"):
             return FeatureUiAction("change", row, -1 if value == "-" else 1)
           if value in ("<", ">"):
@@ -553,20 +567,24 @@ class FeatureInput:
       if row.actions:
         for action, (bx, by, width, height) in enumerate(feature_action_rects(row, row_top + visible * FEATURE_ROW_HEIGHT)):
           if bx <= x <= bx + width and by <= y <= by + height:
-            return FeatureUiAction("action", row, action) if row.available and row.actions[action][1] else None
+            return FeatureUiAction("action", row, action) if row.available and row.actions[action][1] else blocked(row, action)
         return FeatureUiAction("details", row) if x < feature_action_left(row) else None
       if row.page and row.choices == ("Off", "On"):
         if boolean_value(row) is None or x < FEATURE_CONTROL_LEFT - 24:
           return FeatureUiAction("open", row)
         local_y = y - row_top - visible * FEATURE_ROW_HEIGHT
+        if not row.available and FEATURE_CONTROL_LEFT <= x <= FEATURE_CONTROL_RIGHT:
+          return blocked(row)
         if row.available and FEATURE_CONTROL_LEFT <= x <= FEATURE_CONTROL_RIGHT and 18 <= local_y <= FEATURE_ROW_HEIGHT - 18:
           return FeatureUiAction("change", row, -1 if x < 1930 else 1)
         return None
-      if row.page and row.available:
-        return FeatureUiAction("open", row)
+      if row.value == LOCKED_VALUE and row.reason and not row.choices and x >= FEATURE_CONTROL_LEFT - 24:
+        return FeatureUiAction("locked", row)
+      if row.page:
+        return FeatureUiAction("open", row) if row.available else blocked(row)
       if FEATURE_CONTROL_LEFT <= x <= FEATURE_CONTROL_RIGHT:
         if not row.available:
-          return None
+          return blocked(row) if row.key and not row.status else None
         local_y = y - row_top - visible * FEATURE_ROW_HEIGHT
         if row.key in FEATURE_CONFIRM_ACTIONS or row.key.startswith("pip:format:") or is_long_confirm_action(row.key):
           return FeatureUiAction("reset", row) if FEATURE_ACTION_MARGIN <= local_y <= FEATURE_ROW_HEIGHT - FEATURE_ACTION_MARGIN else None
@@ -583,7 +601,7 @@ class FeatureInput:
 
   def press(self, x: float, y: float, state: FeatureSettingsState) -> None:
     self.cancel()
-    target = self.target(x, y, state)
+    target = self.target(x, y, state, feedback=True)
     self.held = ((x, y, target, state.scroll, state.page, state.sidebar_expanded)
                  if target is not None or self._in_body(x, y, state, include_sidebar=True) else None)
 
@@ -606,7 +624,7 @@ class FeatureInput:
       if body and (not self._in_body(px, y, state, include_sidebar=True) or (moved and dy > dx)):
         self.cancel()
         return
-      if action is not None and (moved or self.target(x, y, state) != action):
+      if action is not None and (moved or self.target(x, y, state, feedback=True) != action):
         self.held = (px, py, None, scroll, page, sidebar) if body else None
       signed_dx = x - px
       can_drag = body and (self._in_body(px, py, state) or self._in_body(x, y, state))
@@ -647,6 +665,22 @@ class FeatureInput:
           feature_scroll(state.scroll, direction, len(state.rows), feature_page_rows(state)) != state.scroll):
         action = FeatureUiAction("scroll", direction=direction)
     self.cancel()
+    if action is not None and action.kind == "disabled":
+      from openpilot.starpilot.ui.disabled_feedback import show
+      row = action.row
+      if row is None:
+        show("Already on the first page." if action.direction < 0 else "Already on the last page.")
+        return
+      reason = row.disabled_reason or row.reason
+      if 0 <= action.direction < len(row.action_reasons) and row.action_reasons[action.direction]:
+        reason = row.action_reasons[action.direction]
+      elif row.available and state.editor:
+        reason = "Already at the limit." if value_buttons(state, row)[action.direction][0] in ("-", "+") else "Already selected."
+      elif row.available and row.actions and row.actions[action.direction][0] == row.value:
+        reason = "Already selected."
+      show(reason, status_row=state.title == "Bluetooth" and state.scroll == 0 and row.label == "Bluetooth" and
+           len(state.rows) > 1 and state.rows[1].label == "Bluetooth status" and state.sidebar_expanded)
+      return
     if action is not None:
       self._released = held
       self.emit(action)
@@ -697,7 +731,14 @@ def row_change(row: FeatureRow, direction: int = 1) -> FeatureSettingsRequest | 
   elif row.choices and not (row.choices == ("Auto",) and row.step and row.value != "Auto"):
     if row.value not in row.choices:
       return None
-    value = row.choices[(row.choices.index(row.value) + direction) % len(row.choices)]
+    index = row.choices.index(row.value)
+    for _ in row.choices:
+      index = (index + direction) % len(row.choices)
+      if row.choices[index] not in row.disabled_choices:
+        break
+    else:
+      return None
+    value = row.choices[index]
   elif row.step:
     try:
       current = float(row.value)

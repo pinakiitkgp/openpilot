@@ -49,7 +49,7 @@ class DRIVER_MONITOR_SETTINGS:
     self._TIMEOUT_RECOVERY_FACTOR_MIN = 1.25
 
     if night_star_timing:
-      # Testing Mode (DmSilentMode, Developer settings, default on): vfn's DM timing. The warning spacing near terminal is
+      # Testing Mode (DmSilentMode, Developer settings, default off): vfn's DM timing. The warning spacing near terminal is
       # kept, but the awareness window is stretched to 24 h so it effectively never decays, and lockout never trips.
       self._WHEELTOUCH_POLICY_ALERT_1_TIMEOUT = 86400. - 15.
       self._WHEELTOUCH_POLICY_ALERT_2_TIMEOUT = 86400. - 6.
@@ -113,16 +113,15 @@ class DRIVER_MONITOR_SETTINGS:
 def monitoring_settings_for(params):
   """Build the driver monitoring settings from the saved Testing Mode preference (DmSilentMode).
 
-  On (the default) selects the 24-hour timing; off keeps the stock warning schedule.
+  On selects the 24-hour timing; off (the default) keeps the stock warning schedule. Only an explicit saved on selects
+  the 24-hour timing: an unset, unreadable or unknown key keeps stock monitoring.
   dmonitoringd reads this once at start, so a change takes effect on the next start.
   """
-  # get_bool() reads an unset key as False and ignores the "1" default in params_keys.h; manager writes defaults on a
-  # device, but anything that starts dmonitoringd without it (process replay, tests) must still get the 24-hour timing.
   try:
     value = params.get("DmSilentMode", return_default=True)
   except Exception:
     value = None
-  return DRIVER_MONITOR_SETTINGS(night_star_timing=value is not False)
+  return DRIVER_MONITOR_SETTINGS(night_star_timing=value is True)
 
 
 class DriverPose:
@@ -335,30 +334,30 @@ class DriverMonitoring:
     if op_engaged and self.wheel_on_right_last is not None and self.wheel_on_right_last != self.wheel_on_right and not demo_mode:
       self.wheel_on_right = self.wheel_on_right_last
     driver_data = driver_state.rightDriverData if self.wheel_on_right else driver_state.leftDriverData
-    if not all(len(x) > 0 for x in (driver_data.faceOrientation, driver_data.facePosition,
-                                    driver_data.faceOrientationStd, driver_data.facePositionStd)):
+    orientation, position = driver_data.faceOrientation, driver_data.facePosition
+    orientation_std = driver_data.faceOrientationStd
+    if not (len(orientation) and len(position) and len(orientation_std) and len(driver_data.facePositionStd)):
       self.always_on_sleep_filter.reset()
       return
 
     self.face_detected = driver_data.faceProb > self.settings._FACE_THRESHOLD
-    self.pose.pitch, self.pose.yaw = face_orientation_from_model(driver_data.faceOrientation, driver_data.facePosition, cal_rpy)
+    self.pose.pitch, self.pose.yaw = face_orientation_from_model(orientation, position, cal_rpy)
     steer_d = max(abs(steering_angle_deg) - self.settings._POSE_YAW_MIN_STEER_DEG, 0.)
     self.pose.steer_yaw_offset = radians(steer_d) * -np.sign(steering_angle_deg) * self.settings._POSE_YAW_STEER_FACTOR
     if self.wheel_on_right:
       self.pose.yaw *= -1
       self.pose.steer_yaw_offset *= -1
     self.wheel_on_right_last = self.wheel_on_right
-    self.model_std_max = max(driver_data.faceOrientationStd[0], driver_data.faceOrientationStd[1])
+    self.model_std_max = max(orientation_std[0], orientation_std[1])
     self.pose.low_std = self.model_std_max < self.settings._HI_STD_THRESHOLD
-    self.blink.left = driver_data.leftBlinkProb * (driver_data.leftEyeProb > self.settings._EYE_THRESHOLD) \
-                      * (driver_data.sunglassesProb < self.settings._SG_THRESHOLD)
-    self.blink.right = driver_data.rightBlinkProb * (driver_data.rightEyeProb > self.settings._EYE_THRESHOLD) \
-                      * (driver_data.sunglassesProb < self.settings._SG_THRESHOLD)
+    eyes_visible = driver_data.sunglassesProb < self.settings._SG_THRESHOLD
+    self.blink.left = driver_data.leftBlinkProb * (driver_data.leftEyeProb > self.settings._EYE_THRESHOLD) * eyes_visible
+    self.blink.right = driver_data.rightBlinkProb * (driver_data.rightEyeProb > self.settings._EYE_THRESHOLD) * eyes_visible
     self.phone_prob = driver_data.phoneProb
     self.sleep_prob = driver_data.sleepProb
 
     self._get_distracted_types()
-    self.driver_distracted = any(self.distracted_types.values()) and driver_data.faceProb > self.settings._FACE_THRESHOLD and self.pose.low_std
+    self.driver_distracted = any(self.distracted_types.values()) and self.face_detected and self.pose.low_std
     self.driver_distraction_filter.update(self.driver_distracted)
 
     # only update offsetter when driver is actively driving the car above a certain speed
@@ -498,31 +497,36 @@ class DriverMonitoring:
     dm.rhdCalibration.calibratedPercent = to_percent(self.wheelpos_offsetter.filtered_stat.n / self.settings._WHEELPOS_FILTER_MIN_COUNT)
     dm.rhdCalibration.offset = self.wheelpos_offsetter.filtered_stat.M
 
-    dm.visionPolicyState.awarenessPercent = to_percent(self.last_vision_awareness if self.active_policy != MonitoringPolicy.vision else self.awareness)
-    dm.visionPolicyState.awarenessStep = self.step_change if self.active_policy == MonitoringPolicy.vision else 0.
-    dm.visionPolicyState.isDistracted = self.driver_distracted
-    dm.visionPolicyState.distractedTypes.pose = self.distracted_types['pose']
-    dm.visionPolicyState.distractedTypes.eye = self.distracted_types['eye']
-    dm.visionPolicyState.distractedTypes.phone = self.distracted_types['phone']
-    dm.visionPolicyState.distractedTypes.sleep = self.distracted_types['sleep']
-    dm.visionPolicyState.faceDetected = self.face_detected
-    dm.visionPolicyState.pose.pitch = self.pose.pitch
-    dm.visionPolicyState.pose.yaw = self.pose.yaw
-    dm.visionPolicyState.pose.calibrated = self.pose.calibrated
-    dm.visionPolicyState.pose.pitchCalib.calibratedPercent = to_percent(self.pose.pitch_offsetter.filtered_stat.n / self.settings._POSE_OFFSET_MIN_COUNT)
-    dm.visionPolicyState.pose.pitchCalib.offset = self.pose.pitch_offsetter.filtered_stat.M
-    dm.visionPolicyState.pose.yawCalib.calibratedPercent = to_percent(self.pose.yaw_offsetter.filtered_stat.n / self.settings._POSE_OFFSET_MIN_COUNT)
-    dm.visionPolicyState.pose.yawCalib.offset = self.pose.yaw_offsetter.filtered_stat.M
-    dm.visionPolicyState.pose.uncertainty = self.model_std_max
-    dm.visionPolicyState.wheeltouchFallbackPercent = to_percent(self.hi_stds / self.settings._HI_STD_FALLBACK_TIME)
-    dm.visionPolicyState.uncertainOffroadAlertPercent = to_percent(self.dcam_uncertain_cnt / self.settings._DCAM_UNCERTAIN_ALERT_COUNT)
-    dm.visionPolicyState.alwaysOnSleep.warning = self.always_on_sleep_filter.warning
-    dm.visionPolicyState.alwaysOnSleep.validCount = self.always_on_sleep_filter.frames
-    dm.visionPolicyState.alwaysOnSleep.cooldownCount = self.always_on_sleep_filter.warning_cooldown
+    vision = dm.visionPolicyState
+    vision.awarenessPercent = to_percent(self.last_vision_awareness if self.active_policy != MonitoringPolicy.vision else self.awareness)
+    vision.awarenessStep = self.step_change if self.active_policy == MonitoringPolicy.vision else 0.
+    vision.isDistracted = self.driver_distracted
+    distraction = vision.distractedTypes
+    distraction.pose = self.distracted_types['pose']
+    distraction.eye = self.distracted_types['eye']
+    distraction.phone = self.distracted_types['phone']
+    distraction.sleep = self.distracted_types['sleep']
+    vision.faceDetected = self.face_detected
+    pose = vision.pose
+    pose.pitch = self.pose.pitch
+    pose.yaw = self.pose.yaw
+    pose.calibrated = self.pose.calibrated
+    pose.pitchCalib.calibratedPercent = to_percent(self.pose.pitch_offsetter.filtered_stat.n / self.settings._POSE_OFFSET_MIN_COUNT)
+    pose.pitchCalib.offset = self.pose.pitch_offsetter.filtered_stat.M
+    pose.yawCalib.calibratedPercent = to_percent(self.pose.yaw_offsetter.filtered_stat.n / self.settings._POSE_OFFSET_MIN_COUNT)
+    pose.yawCalib.offset = self.pose.yaw_offsetter.filtered_stat.M
+    pose.uncertainty = self.model_std_max
+    vision.wheeltouchFallbackPercent = to_percent(self.hi_stds / self.settings._HI_STD_FALLBACK_TIME)
+    vision.uncertainOffroadAlertPercent = to_percent(self.dcam_uncertain_cnt / self.settings._DCAM_UNCERTAIN_ALERT_COUNT)
+    sleep = vision.alwaysOnSleep
+    sleep.warning = self.always_on_sleep_filter.warning
+    sleep.validCount = self.always_on_sleep_filter.frames
+    sleep.cooldownCount = self.always_on_sleep_filter.warning_cooldown
 
-    dm.wheeltouchPolicyState.awarenessPercent = to_percent(self.last_wheeltouch_awareness if self.active_policy == MonitoringPolicy.vision else self.awareness)
-    dm.wheeltouchPolicyState.awarenessStep = 0. if self.active_policy == MonitoringPolicy.vision else self.step_change
-    dm.wheeltouchPolicyState.driverInteracting = self.driver_interacting
+    wheel = dm.wheeltouchPolicyState
+    wheel.awarenessPercent = to_percent(self.last_wheeltouch_awareness if self.active_policy == MonitoringPolicy.vision else self.awareness)
+    wheel.awarenessStep = 0. if self.active_policy == MonitoringPolicy.vision else self.step_change
+    wheel.driverInteracting = self.driver_interacting
     return dat
 
   def run_step(self, sm, demo=False, aol_lateral_engaged=False):

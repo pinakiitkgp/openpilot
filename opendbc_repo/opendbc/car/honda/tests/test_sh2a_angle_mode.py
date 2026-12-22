@@ -1,5 +1,5 @@
 """SH-2A family linear-angle EPS build 0x15, protocol v3 (rwd-xray lab/ptm-family SH2A ports) on their angle-profile rows:
-Civic (Nidec, row 2: TBA-A030, TEG-A010), Civic Bosch (row 3: TGG-A120, TBA-C020, TBA-C120), CR-V 5G (row 1: TLA-A040,
+Civic (Nidec, row 2: TBA-A030, TBG-A030, TEG-A010), Civic Bosch (row 3: TGG-A120, TBA-C020, TBA-C120), CR-V 5G (row 1: TLA-A040,
 TLA-A220), Insight (row 1, shared with the CR-V: TXM-A040).
 
 Same harness as test_rdx_angle_mode.py: the real CarInterface on the car's angle PTM image ('+' in both separator slots),
@@ -23,7 +23,7 @@ DRIVE, YIELD = rdx_t.DRIVE, rdx_t.YIELD
 
 # (platform, part code) of every SH-2A angle build; the angle image is 39990+CODE+VAR, the torque PTM 39990-CODE,VAR
 SH2A = [
-  (CAR.HONDA_CIVIC, "TBA", "A030"), (CAR.HONDA_CIVIC, "TEG", "A010"),
+  (CAR.HONDA_CIVIC, "TBA", "A030"), (CAR.HONDA_CIVIC, "TBG", "A030"), (CAR.HONDA_CIVIC, "TEG", "A010"),
   (CAR.HONDA_CIVIC_BOSCH, "TGG", "A120"), (CAR.HONDA_CIVIC_BOSCH, "TBA", "C020"), (CAR.HONDA_CIVIC_BOSCH, "TBA", "C120"),
   (CAR.HONDA_CRV_5G, "TLA", "A040"), (CAR.HONDA_CRV_5G, "TLA", "A220"),
   (CAR.HONDA_INSIGHT, "TXM", "A040"),

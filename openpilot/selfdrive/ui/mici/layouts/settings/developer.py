@@ -50,9 +50,11 @@ class DeveloperLayoutMici(NavScroller):
     def github_username_callback(username: str):
       if username:
         self._ssh_keys_btn.set_value("loading...")
+        self._ssh_keys_btn.disabled_reason = "Wait for the SSH key request to finish."
         self._ssh_keys_btn.set_enabled(False)
 
         def on_response(error):
+          self._ssh_keys_btn.disabled_reason = "Wait for the SSH key request to finish."
           self._ssh_keys_btn.set_enabled(True)
           if error is None:
             self._ssh_keys_btn.set_value(username)
@@ -98,6 +100,8 @@ class DeveloperLayoutMici(NavScroller):
         return
       gui_app.push_widget(CloudProviderConfirmation(target, current['revision'], refresh_cloud))
     self._cloud_provider_btn.set_click_callback(choose_cloud)
+    self._cloud_provider_btn.disabled_reason = ("Turn off the car and wait for Offroad to change this setting." if len(ALLOWED_PROVIDERS) > 1
+                                                else "This branch connects to one cloud provider only.")
     self._cloud_provider_btn.set_enabled(lambda: ui_state.is_offroad() and len(ALLOWED_PROVIDERS) > 1)
     refresh_cloud()
 
@@ -165,8 +169,10 @@ class DeveloperLayoutMici(NavScroller):
 
     # Disable toggles that require offroad
     for item in onroad_blocked_toggles:
+      item.disabled_reason = "Turn off the car and wait for Offroad to change this setting."
       item.set_enabled(lambda: ui_state.is_offroad())
 
+    self._alpha_long_toggle.disabled_reason = "Turn off the car and wait for Offroad to change this setting."
     self._alpha_long_toggle.set_enabled(lambda: ui_state.is_offroad())
 
     # Set initial state

@@ -312,7 +312,7 @@ class LongitudinalMpc:
              acceleration_max=None, lead_paths=None, follow_seconds=None):
     t_follow = get_T_FOLLOW(personality)
     if follow_seconds is not None and math.isfinite(follow_seconds) and 0.5 <= follow_seconds <= 3.0:
-      t_follow = follow_seconds
+      t_follow = float(follow_seconds)
 
     lead_xv_0 = self.process_lead(radarstate.leadOne)
     lead_xv_1 = self.process_lead(radarstate.leadTwo)

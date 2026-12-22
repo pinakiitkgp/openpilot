@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from opendbc.car.honda.hondacan import honda_checksum
 import openpilot.starpilot.car.honda.enable_bosch_a_xcp as tool
 
 
@@ -53,6 +54,9 @@ class _FakeRadar:
     passive_frames: list[tuple] | None = None,
     ignition_line: bool = True,
     fail_write_midway: bool = False,
+    drop_upload_from: int | None = None,
+    drop_range: tuple[int, int] | None = None,
+    heartbeat_timeout_frames: int | None = None,
   ) -> None:
     self.fw = fw
     self.fd07 = bytearray(fd07)
@@ -63,16 +67,24 @@ class _FakeRadar:
     self.fc_waits = fc_waits
     self.pending_count = pending_count
     self.tuple_len = tuple_len
-    # default: one parked ENGINE_DATA frame on the powertrain bus, as a real car sends
-    self.passive_frames = list(passive_frames if passive_frames is not None else [(0x158, 0, bytes(8), 0)])
+    # default: a stopped car streaming valid 0 km/h ENGINE_DATA frames on every run; a given list is delivered once (so [] = silent bus)
+    self._passive_stream = passive_frames is None
+    self.passive_frames = [_speed_frame(0, counter=i) for i in range(4)] if passive_frames is None else list(passive_frames)
     self._passive_drained = False
     self.ignition_line = ignition_line
     self.fail_write_midway = fail_write_midway
+    self.drop_upload_from = drop_upload_from  # SHORT_UPLOADs at/after this addr get no reply (simulated silent region)
+
+    self.drop_range = drop_range  # SHORT_UPLOADs overlapping [lo, hi) get no reply; pages above hi stay readable
 
     self.bootstub = False
     self.safety_mode = tool.SAFETY_SILENT
     self.safety_history: list[int] = []
     self.heartbeats = 0
+    # Panda firmware goes SAFETY_SILENT when the host stops heartbeating. Modeled by frame
+    # count (deterministic) instead of the real 5 s wall clock.
+    self.heartbeat_timeout_frames = heartbeat_timeout_frames
+    self._frames_since_hb = 0
     self.closed = False
 
     self.session = 0x01
@@ -131,6 +143,7 @@ class _FakeRadar:
 
   def send_heartbeat(self, engaged: bool = False) -> None:
     self.heartbeats += 1
+    self._frames_since_hb = 0
 
   def close(self) -> None:
     self.closed = True
@@ -140,7 +153,10 @@ class _FakeRadar:
       if not self._passive_drained:
         self._passive_drained = True
         return []
-      return list(self.passive_frames)  # a parked car keeps sending its speed frames
+      out = list(self.passive_frames)
+      if not self._passive_stream:
+        self.passive_frames.clear()
+      return out
     out = list(self._rx_queue)
     self._rx_queue.clear()
     return out
@@ -148,6 +164,10 @@ class _FakeRadar:
   def can_send(self, addr: int, data: bytes, bus: int) -> None:
     pkt = bytes(data)
     self.sent_frames.append((addr, pkt, bus))
+    if self.heartbeat_timeout_frames is not None:
+      self._frames_since_hb += 1
+      if self._frames_since_hb > self.heartbeat_timeout_frames:
+        self.safety_mode = tool.SAFETY_SILENT
     if self.safety_mode != tool.SAFETY_ALLOUTPUT or bus != tool.DEFAULT_BUS:
       return
     if addr == tool.UDS_TX:
@@ -247,6 +267,10 @@ class _FakeRadar:
       assert self.xcp_unlocked
       sz = pkt[1]
       addr = int.from_bytes(pkt[4:8], "big")
+      if self.drop_upload_from is not None and addr + sz > self.drop_upload_from:
+        return  # silent: no XCP_RX reply, so the client times out on this chunk
+      if self.drop_range is not None and addr < self.drop_range[1] and addr + sz > self.drop_range[0]:
+        return
       self._enqueue(tool.XCP_RX, (b"\xff" + self._read_flash(addr, sz)).ljust(8, b"\x00"))
     else:
       raise AssertionError(f"Unexpected XCP cmd 0x{cmd:02x}")
@@ -315,9 +339,62 @@ def test_tla_47byte_fd07_uses_index_6(tmp_path):
   assert radar.fd07[6] == 1 and radar.fd07[7] == 0
 
 
+def _speed_frame(raw: int, bus: int | None = None, counter: int = 0, *, checksum: bool = True, length: int = 8) -> tuple:
+  # ENGINE_DATA 0x158 (DBC: 8 bytes, COUNTER 61|2, CHECKSUM 59|4 in byte 7)
+  dat = bytearray(raw.to_bytes(2, "big") + bytes(6))
+  dat[7] = (counter & 3) << 4
+  if checksum:
+    dat[7] |= honda_checksum(0x158, None, dat)
+  return (0x158, 0, bytes(dat[:length]), tool.DEFAULT_BUS if bus is None else bus)
+
+
+def _speed_frames(raw: int, n: int, bus: int | None = None) -> list[tuple]:
+  return [_speed_frame(raw, bus, counter=i) for i in range(n)]
+
+
+def test_parked_check_ignores_malformed_speed_frames(tmp_path):
+  fd07 = bytes(48)
+  n = tool.MIN_STANDSTILL_SPEED_SAMPLES
+  bad_counter = [_speed_frame(0, counter=0)] * n  # counter never advances
+  for frames in ([_speed_frame(0, counter=i, length=2) for i in range(n)],
+                 [_speed_frame(0, counter=i, checksum=False) for i in range(n)],
+                 bad_counter):
+    radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=frames)
+    with pytest.raises(RuntimeError, match="Could not read vehicle speed"):
+      _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+    assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
+  # malformed frames are neither counted nor treated as moving; a corrupt high speed does not trip the moving check
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[_speed_frame(5000, checksum=False, counter=1), *_speed_frames(0, n)])
+  assert _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])["standstill_check"]["speed_samples"] == n
+  # a valid moving frame refuses
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=_speed_frames(1234, n))
+  with pytest.raises(RuntimeError, match="Vehicle moving"):
+    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  # a well-formed moving frame refuses even when its counter skips (Codex: 3 stopped frames then 1 km/h, counter jump)
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[*_speed_frames(0, n), _speed_frame(100, counter=n + 1)])
+  with pytest.raises(RuntimeError, match="Vehicle moving"):
+    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
+
+
+def test_parked_check_needs_valid_speed_samples(tmp_path):
+  fd07 = bytes(48)
+  other_bus = tool.DEFAULT_BUS + 1
+  # no samples at all, only the 0xFFFF "invalid" sentinel, speed on another bus, or too few samples: all refuse before any write
+  for frames in ([], _speed_frames(0xFFFF, 5), _speed_frames(0, 5, other_bus), _speed_frames(0, tool.MIN_STANDSTILL_SPEED_SAMPLES - 1)):
+    radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=frames)
+    with pytest.raises(RuntimeError, match="Could not read vehicle speed.*ignition is on"):
+      _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+    assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
+  # enough valid ~0 samples pass and are reported
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=_speed_frames(0, tool.MIN_STANDSTILL_SPEED_SAMPLES))
+  res = _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert res["standstill_check"]["speed_samples"] == tool.MIN_STANDSTILL_SPEED_SAMPLES
+
+
 def test_safety_gates_and_failure_cleanup(tmp_path):
   fd07 = bytes(48)
-  moving_frame = (0x158, 0, (1234).to_bytes(2, "big") + bytes(6), tool.DEFAULT_BUS)
+  moving_frame = _speed_frame(1234)
   radar_moving = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[moving_frame])
   with pytest.raises(RuntimeError, match="Vehicle moving"):
     _run(radar_moving, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
@@ -388,26 +465,213 @@ def test_enable_and_survey_synthetic_vle_variants(tmp_path):
   # 3. --survey-only on an already-enabled radar makes 0 NVM writes and validates every CTO
   out_only = tmp_path / "survey_only.json"
   pre_writes = radar_8.nvm_writes
-  pre_hb = radar_8.heartbeats
   res_only = _run(radar_8, ["--survey-only", "--survey-out", str(out_only)])
   assert radar_8.nvm_writes == pre_writes
-  assert radar_8.heartbeats > pre_hb
   assert res_only["survey"]["reconstructed"]["array_b_base"] == "0x40034ca8"
   for addr, pkt, _bus in radar_8.sent_frames:
     if addr == tool.XCP_TX:
       tool.validate_xcp_cto(pkt)
 
 
-def test_parked_check_fails_closed_without_speed_frames(tmp_path):
-  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(48), passive_frames=[])
-  with pytest.raises(RuntimeError, match="0x158"):
-    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
-  assert tool.SAFETY_ALLOUTPUT not in radar.safety_history
+def test_survey_partial_on_midpage_timeout_is_not_fatal(tmp_path, monkeypatch):
+  # A SHORT_UPLOAD that never answers mid-page (observed on the car at ~0xa7b80) must
+  # not abort the run: the enable/flash already succeeded, so run() returns normally
+  # (=> main() exit 0) and a PARTIAL survey JSON is written with incomplete=True.
+  monkeypatch.setattr(tool, "SURVEY_READ_TIMEOUT", 0.02)
+  monkeypatch.setattr(tool, "SURVEY_READ_RETRIES", 2)
+  monkeypatch.setattr(tool, "SURVEY_READ_PACE", 0.0)
+
+  blob_8 = bytes(_make_fake_flash_window(array_b_base=0x40034CA8, total_size=5456, anchor_off=0x1180))
+  radar = _FakeRadar(
+    fw="36802-TLA-A070",
+    fd07=bytes(47),
+    flash_pages={0xA7000: blob_8[: tool.PAGE_SIZE], 0xA8000: blob_8[tool.PAGE_SIZE : 2 * tool.PAGE_SIZE]},
+    drop_upload_from=0xA7B80,  # first survey page is 0xA7000; go silent partway through it
+  )
+  out = tmp_path / "partial_survey.json"
+  res = _run(  # must NOT raise
+    radar,
+    ["--enable", "--parked", "--survey", "--backup-dir", str(tmp_path / "bk"), "--survey-out", str(out)],
+  )
+  assert res["wrote_fd07"] is True  # enable still completed
+  saved = json.loads(out.read_text())
+  assert saved["incomplete"] is True
+  assert saved["survey_error"]["page_addr"] == "0xa7000"
+  assert saved["banner_sha256"]  # banner (below the drop addr) was still read
 
 
-def test_parked_check_reads_speed_from_powertrain_bus(tmp_path):
-  moving_pt = (0x158, 0, (1234).to_bytes(2, "big") + bytes(6), 0)
-  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(48), passive_frames=[moving_pt])
-  with pytest.raises(RuntimeError, match="Vehicle moving"):
-    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
-  assert tool.SAFETY_ALLOUTPUT not in radar.safety_history
+def test_survey_skips_unreadable_page_and_records_later_pages(tmp_path, monkeypatch):
+  # A dead region part-way through the first page must not zero the survey: that page is
+  # abandoned, listed in failed_pages, and the later (readable) pages are still recorded.
+  monkeypatch.setattr(tool, "SURVEY_READ_TIMEOUT", 0.02)
+  monkeypatch.setattr(tool, "SURVEY_READ_RETRIES", 2)
+  monkeypatch.setattr(tool, "SURVEY_READ_PACE", 0.0)
+
+  blob_8 = bytes(_make_fake_flash_window(array_b_base=0x40034CA8, total_size=5456, anchor_off=0x1180))
+  radar = _FakeRadar(
+    fw="36802-TLA-A070",
+    fd07=bytes(47),
+    flash_pages={0xA7000: blob_8[: tool.PAGE_SIZE], 0xA8000: blob_8[tool.PAGE_SIZE : 2 * tool.PAGE_SIZE]},
+    drop_range=(0xA7B80, 0xA7C00),  # dead window inside page 0xA7000 only
+  )
+  out = tmp_path / "skip_survey.json"
+  res = _run(
+    radar,
+    ["--enable", "--parked", "--survey", "--backup-dir", str(tmp_path / "bk"), "--survey-out", str(out)],
+  )
+  assert res["wrote_fd07"] is True
+  saved = json.loads(out.read_text())
+  assert saved["incomplete"] is True
+  assert saved["survey_error"]["page_addr"] == "0xa7000"
+  assert "0xa7000" in [f["page_addr"] for f in saved["failed_pages"]]
+  captured = [p["page_addr"] for p in saved["pages"]]
+  assert "0xa7000" not in captured
+  assert "0xa8000" in captured
+
+
+def test_survey_page_overrides_default_unchanged():
+  args = tool.parse_args(["--enable", "--parked", "--survey"])
+  assert args.survey_pages is None and args.survey_scan is None
+  assert tool.survey_pages_from_args(args) == tool.SURVEY_CTOR_PAGES
+
+
+def test_survey_pages_hex_parse():
+  args = tool.parse_args(["--survey-only", "--survey-pages", "0x31000, 0x40000,0x17F000"])
+  assert tool.survey_pages_from_args(args) == (0x31000, 0x40000, 0x17F000)
+
+
+def test_survey_scan_expansion_and_default_step():
+  args = tool.parse_args(["--survey-only", "--survey-scan", "0x30000", "0x33000"])
+  assert tool.survey_pages_from_args(args) == (0x30000, 0x31000, 0x32000)
+  args = tool.parse_args(["--survey-only", "--survey-scan", "0x30000", "0x38000", "0x4000"])
+  assert tool.survey_pages_from_args(args) == (0x30000, 0x34000)
+  # HI is exclusive and the last page must still fit below FLASH_APP_HI
+  assert tool.expand_survey_scan(0x17F000, 0x180000) == (0x17F000,)
+
+
+@pytest.mark.parametrize(
+  "argv",
+  [
+    ["--survey-only", "--survey-pages", "0x2F000"],  # below FLASH_APP_LO
+    ["--survey-only", "--survey-pages", "0x180000"],  # at FLASH_APP_HI (page would overrun)
+    ["--survey-only", "--survey-pages", "0x31080"],  # misaligned
+    ["--survey-only", "--survey-pages", "zzz"],
+    ["--survey-only", "--survey-scan", "0x30000", "0x181000"],  # runs past FLASH_APP_HI
+    ["--survey-only", "--survey-scan", "0x30000", "0x32000", "0x800"],  # step not page multiple
+    ["--survey-only", "--survey-scan", "0x32000", "0x30000"],  # LO >= HI
+    ["--survey-only", "--survey-scan", "0x30000"],  # missing HI
+    ["--survey-only", "--survey-pages", "0x31000", "--survey-scan", "0x30000", "0x31000"],  # both
+    ["--enable", "--parked", "--survey-pages", "0x31000"],  # needs --survey
+  ],
+)
+def test_survey_override_rejects_bad_input(argv):
+  with pytest.raises(SystemExit):
+    tool.parse_args(argv)
+
+
+def test_survey_override_reaches_flash_survey(tmp_path, monkeypatch):
+  seen: list[tuple[int, ...]] = []
+
+  def fake_survey(xcp, *, radar_fw, out_path, pages_to_scan=tool.SURVEY_CTOR_PAGES):
+    seen.append(tuple(pages_to_scan))
+    return {"pages": [], "incomplete": False, "banner_ascii": "", "reconstructed": None}
+
+  monkeypatch.setattr(tool, "run_flash_survey", fake_survey)
+  radar = _FakeRadar(fw="36802-THR-A220", fd07=bytes(47), flash_pages={})
+  _run(radar, ["--enable", "--parked", "--survey", "--survey-scan", "0x30000", "0x32000", "--backup-dir", str(tmp_path / "bk")])
+  assert seen == [(0x30000, 0x31000)]
+
+
+def _survey_only_after_enable(tmp_path, monkeypatch, radar):
+  monkeypatch.setattr(tool, "SURVEY_READ_TIMEOUT", 0.01)
+  monkeypatch.setattr(tool, "SURVEY_READ_RETRIES", 2)
+  monkeypatch.setattr(tool, "SURVEY_READ_PACE", 0.0)
+  monkeypatch.setattr(tool, "HEARTBEAT_INTERVAL_S", 0.0)  # heartbeat every frame under the fake
+  out = tmp_path / "hb_survey.json"
+  _run(radar, ["--enable", "--parked", "--survey", "--backup-dir", str(tmp_path / "bk"), "--survey-out", str(out)])
+  return json.loads(out.read_text())
+
+
+def test_survey_keeps_panda_alive_with_heartbeats(tmp_path, monkeypatch):
+  # Field failure (THR-A220, TWA-A080): with pandad stopped, the panda went SILENT ~5 s into
+  # the survey and every later page timed out. The fake drops to SILENT after 50 frames with
+  # no heartbeat; a two-page survey (~1,200 frames) must still complete.
+  blob_8 = bytes(_make_fake_flash_window(array_b_base=0x40034CA8, total_size=5456, anchor_off=0x1180))
+  radar = _FakeRadar(
+    fw="36802-TLA-A070",
+    fd07=bytes(47),
+    flash_pages={0xA7000: blob_8[: tool.PAGE_SIZE], 0xA8000: blob_8[tool.PAGE_SIZE : 2 * tool.PAGE_SIZE]},
+    heartbeat_timeout_frames=50,
+  )
+  saved = _survey_only_after_enable(tmp_path, monkeypatch, radar)
+  assert saved["incomplete"] is False
+  assert {p["page_addr"] for p in saved["pages"]} >= {"0xa7000"}
+
+
+def test_survey_without_xcp_heartbeat_reproduces_field_failure(tmp_path, monkeypatch):
+  # Positive control for the fake: with XCP heartbeats disabled, the same survey dies the
+  # way the car did, and stops after SURVEY_MAX_CONSECUTIVE_FAILED_PAGES instead of trying all.
+  monkeypatch.setattr(tool.XcpClient, "_heartbeat", lambda self: None)
+  monkeypatch.setattr(tool, "SURVEY_CTOR_PAGES", tuple(0xA0000 + i * tool.PAGE_SIZE for i in range(10)))
+  radar = _FakeRadar(fw="36802-TLA-A070", fd07=bytes(47), heartbeat_timeout_frames=50)
+  saved = _survey_only_after_enable(tmp_path, monkeypatch, radar)
+  assert saved["incomplete"] is True
+  assert len(saved["failed_pages"]) == tool.SURVEY_MAX_CONSECUTIVE_FAILED_PAGES
+  assert saved["survey_error"]["stopped_early"] is True
+  assert saved["survey_error"]["pages_not_tried"] == 10 - tool.SURVEY_MAX_CONSECUTIVE_FAILED_PAGES
+
+
+def test_pandad_check_matches_process_not_mentions():
+  # Real pandad processes seen on a comma 4 (manager python + native binary).
+  assert tool._is_pandad_argv(["openpilot.selfdrive.pandad.pandad"])
+  assert tool._is_pandad_argv(["./pandad", "3c0013000651333334373931"])
+  assert tool._is_pandad_argv(["/usr/bin/python3", "-m", "openpilot.selfdrive.pandad.pandad"])
+  # An SSH/shell session whose command text mentions pandad must not block the tool.
+  assert not tool._is_pandad_argv(["/bin/bash", "-c", "pgrep -f pandad; python3 enable_bosch_a_xcp.py --status"])
+  assert not tool._is_pandad_argv(["/data/tailscale/tailscaled", "be-child", "ssh", "--cmd=cd /x || exit 9\nG=pandad"])
+  assert not tool._is_pandad_argv(["python3", "enable_bosch_a_xcp.py", "--status"])
+  assert not tool._is_pandad_argv([])
+
+
+def test_backup_naming_locked_vs_already_unlocked(tmp_path):
+  locked = bytes.fromhex("010d271821" + "00" * 43)
+  ts, special = tool._save_fd07_backups(tmp_path / "a", radar_fw="36802-TBA-A150", fd07=locked, enable_idx=7)
+  assert special.name == "36802-TBA-A150_fd07_factory_original.json" and ts.is_file()
+  assert not list((tmp_path / "a").glob("*preexisting_unlocked*"))
+
+  unlocked = bytearray(locked)
+  unlocked[7] = 1
+  ts, special = tool._save_fd07_backups(tmp_path / "b", radar_fw="36802-TBA-A150", fd07=bytes(unlocked), enable_idx=7)
+  assert special.name == "36802-TBA-A150_fd07_preexisting_unlocked.json" and ts.is_file()
+  assert not list((tmp_path / "b").glob("*factory_original*"))
+  first = special.read_text()
+  tool._save_fd07_backups(tmp_path / "b", radar_fw="36802-TBA-A150", fd07=locked, enable_idx=7)  # O_EXCL: never overwritten
+  assert special.read_text() == first
+
+
+def test_enable_on_already_unlocked_radar_writes_preexisting_not_factory(tmp_path):
+  unlocked = bytearray.fromhex("010d271821" + "00" * 43)
+  unlocked[7] = 1
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(unlocked), tuple_len=4)
+  res = _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert res["wrote_fd07"] is False and radar.nvm_writes == 0  # "already 0x01; skipping NVM write"
+  assert res["backup_is_factory"] is False
+  assert Path(res["factory_backup_path"]).name.endswith("_fd07_preexisting_unlocked.json")
+  assert not list(tmp_path.glob("*factory_original*"))
+
+
+def test_disable_prints_marker_only_when_xcp_still_answers(tmp_path, monkeypatch, capsys):
+  unlocked = bytearray.fromhex("010d271821" + "00" * 43)
+  unlocked[7] = 1
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(unlocked), tuple_len=4)
+  _run(radar, ["--disable", "--parked", "--backup-dir", str(tmp_path)])
+  assert tool.XCP_STILL_ANSWERS not in capsys.readouterr().out  # clean disable: no marker
+
+  unlocked_again = bytearray(radar.fd07)
+  unlocked_again[7] = 1
+  radar2 = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(unlocked_again), tuple_len=4)
+  monkeypatch.setattr(radar2, "_handle_xcp_frame",
+                      lambda pkt: radar2._enqueue(tool.XCP_RX, b"\xff\x05\x01\x08\x00\x08\x01\x01") if pkt[0] == 0xFF else None)
+  res = _run(radar2, ["--disable", "--parked", "--backup-dir", str(tmp_path)])
+  assert radar2.fd07[7] == 0 and res["xcp_post_connect"] is not None
+  assert tool.XCP_STILL_ANSWERS in capsys.readouterr().out

@@ -40,7 +40,8 @@ def test_pitch_observation_retains_odd_frame_sample_for_next_command():
   result = controller.update(cc, cs, 0.0)
   assert result[2] == pytest.approx(math.sin(0.1) * ACCELERATION_DUE_TO_GRAVITY)
   controller.observe_orientation((0.0, -0.1, 0.0))
-  assert controller.update(cc, cs, 0.0)[2] < 0
+  # the hill term follows the new sample, slew limited (issue #305): one tick later it has moved down, not yet negative
+  assert controller.update(cc, cs, 0.0)[2] < result[2]
 
 
 def test_disabled_update_preserves_original_gas_ramp_without_requesting_brakes():
@@ -190,7 +191,8 @@ def test_civic_brake_edge_keeps_stopping_and_long_drop_behavior():
 
 
 def test_brake_fixes_run_on_bosch_a_harness_cars_only():
-  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD):
+  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD,
+                   CAR.HONDA_ODYSSEY_5G_MMR, CAR.ACURA_RDX_3G_MMR, CAR.ACURA_MDX_4G, CAR.ACURA_TLX_2G):
     controller = owner(identity)
     assert controller.brake_edge is not None
     assert (controller.brake_onset is not None) == (identity != CAR.HONDA_CRV_5G)
@@ -546,3 +548,180 @@ def test_brake_edge_never_enters_or_keeps_braking_on_positive_accel():
   for _ in range(int(BOSCH_A_BRAKE_MIN_HOLD_S / 0.02) + 2):
     assert edge.update(-0.50, False, True, accel=-0.50)
   assert not edge.update(-0.30, False, True, accel=0.20)
+
+
+def test_launch_tune_release_after_a_late_brake_drop_uses_the_launch_ramp():
+  # the planner leaves the stopping state on a small negative request, so the brake request drops a few frames
+  # after the stopping state ended: with the launch tune on that release is still a launch (0.5 s gas ramp); with
+  # it off, and for a brake-cycle release while rolling, the 1 s ramp applies as before
+  from opendbc.car.honda.bosch_longitudinal import BOSCH_A_LAUNCH_GAS_RAMP_S, BOSCH_A_RELEASE_GAS_RAMP_S
+
+  def release(launch_tune, speed):
+    controller = owner(launch_tune=launch_tune)
+    controller.brake_onset = None      # isolate the release from the onset relief and the low-speed assist
+    controller.low_speed_brake = None
+    cc, cs = inputs(speed=speed, state="stopping")
+    for _ in range(100):  # 2 s, past the minimum brake hold
+      assert controller.update(cc, cs, -2.0)[3]
+    cc.actuators.longControlState = "pid"
+    for _ in range(3):
+      assert controller.update(cc, cs, -0.04)[3]  # still at or below the release force: the request stays on
+    gas = []
+    for k in range(60):
+      _, g, _, braking = controller.update(cc, cs, 0.1 + 0.03 * k)
+      assert not braking
+      gas.append(g)
+    return controller.brake_edge.ramp_s, gas
+
+  ramp_on, gas_on = release(True, 0.0)
+  ramp_off, gas_off = release(None, 0.0)
+  assert ramp_on == BOSCH_A_LAUNCH_GAS_RAMP_S and ramp_off == BOSCH_A_RELEASE_GAS_RAMP_S
+  assert gas_on[0] == gas_off[0] == 35.0 and gas_on[25] > 2.0 * gas_off[25]
+  assert max(b - a for a, b in zip(gas_on, gas_on[1:], strict=False)) <= 60.0 + 1e-9
+  # rolling at 3 m/s there is no launch window: a brake-cycle release keeps the 1 s ramp with the tune on
+  assert release(True, 3.0)[0] == BOSCH_A_RELEASE_GAS_RAMP_S
+
+
+def test_wheel_speed_grade_takes_the_pose_filter_acceleration_error_out_of_the_pitch():
+  from opendbc.car.honda.bosch_longitudinal import BOSCH_A_GRADE_FIX_MAX, BOSCH_A_GRADE_FIX_TAU, WheelSpeedGrade
+  g = ACCELERATION_DUE_TO_GRAVITY
+  dt = 0.01
+  # the case of route 000000e8 t=693-705: level road, the pose filter believes +0.24 m/s^2 the wheels do not show and
+  # reads the pitch 0.24 m/s^2 downhill; after a few time constants the corrected hill term is back at zero
+  fix = WheelSpeedGrade(dt)
+  wrong_pitch = math.asin(-0.24 / g)
+  for _ in range(int(5 * BOSCH_A_GRADE_FIX_TAU / dt)):
+    pitch = fix.update(wrong_pitch, 0.19, -0.05, 24.0)
+  assert math.sin(pitch) * g == pytest.approx(0.0, abs=0.005)
+  # one time constant in, 63 % of the error is gone
+  fix = WheelSpeedGrade(dt)
+  for _ in range(int(BOSCH_A_GRADE_FIX_TAU / dt)):
+    pitch = fix.update(wrong_pitch, 0.19, -0.05, 24.0)
+  assert math.sin(pitch) * g == pytest.approx(-0.24 * math.exp(-1.0), abs=0.01)
+  # a real grade with the filter and the wheels agreeing passes through unchanged
+  fix = WheelSpeedGrade(dt)
+  real = math.asin(-0.40 / g)
+  for a in (-1.0, 0.0, 0.8):
+    for _ in range(300):
+      assert fix.update(real, a, a, 24.0) == pytest.approx(real)
+  # the fix is bounded, fades out at low speed and ignores non-finite input
+  fix = WheelSpeedGrade(dt)
+  for _ in range(5000):
+    pitch = fix.update(0.0, 3.0, 0.0, 24.0)
+  assert math.sin(pitch) * g == pytest.approx(BOSCH_A_GRADE_FIX_MAX)
+  assert fix.update(0.0, 3.0, 0.0, 5.0) == 0.0
+  assert 0.0 < math.sin(fix.update(0.0, 3.0, 0.0, 6.5)) * g < BOSCH_A_GRADE_FIX_MAX
+  leak = fix.leak
+  assert fix.update(0.01, math.nan, 0.0, 24.0) == 0.01 and fix.leak == leak
+
+
+def test_wheel_speed_grade_for_gates_on_accord_bosch_a_and_coast():
+  from opendbc.car.honda.bosch_longitudinal import WheelSpeedGrade, wheel_speed_grade_for
+  accord = CarInterface.get_params(CAR.HONDA_ACCORD, gen_empty_fingerprint(), [], True, False, False)
+  assert isinstance(wheel_speed_grade_for(accord, True, 0.01), WheelSpeedGrade)
+  # the coast band off: no fix
+  assert wheel_speed_grade_for(accord, False, 0.01) is None
+  # another Honda car: no fix
+  civic = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+  assert wheel_speed_grade_for(civic, True, 0.01) is None
+  # an Accord that is not the Bosch-A harness: no fix
+  not_bosch_a = SimpleNamespace(brand="honda", carFingerprint=CAR.HONDA_ACCORD, radarUnavailable=True, flags=0)
+  assert wheel_speed_grade_for(not_bosch_a, True, 0.01) is None
+  # a non-Honda brand: no fix
+  not_honda = SimpleNamespace(brand="toyota", carFingerprint=CAR.HONDA_ACCORD, radarUnavailable=False, flags=0)
+  assert wheel_speed_grade_for(not_honda, True, 0.01) is None
+
+
+def test_corrected_orientation_only_touches_the_pitch():
+  from opendbc.car.honda.bosch_longitudinal import WheelSpeedGrade, corrected_orientation
+  # grade None: the very same list object comes back unchanged
+  plain = [0.1, 0.2, 0.3]
+  assert corrected_orientation(None, plain, 0.5, 0.0, 24.0) is plain
+  # with a grade: a new list, only the pitch (index 1) moves, roll and yaw bit-identical
+  grade = WheelSpeedGrade(0.01)
+  for _ in range(50):
+    grade.update(0.0, 1.0, 0.0, 24.0)  # wind the leak up so the pitch visibly moves
+  src = [0.1, 0.05, 0.2]
+  out = corrected_orientation(grade, src, 1.0, 0.0, 24.0)
+  assert out is not src
+  assert isinstance(out, list) and len(out) == 3
+  assert all(isinstance(v, float) for v in out)
+  assert out[0] == 0.1 and out[2] == 0.2
+  assert out[1] != 0.05
+  # a non-finite filter acceleration leaves the pitch exactly as read
+  out = corrected_orientation(grade, [0.1, 0.05, 0.2], math.nan, 0.0, 24.0)
+  assert out[1] == 0.05 and out[0] == 0.1 and out[2] == 0.2
+
+
+def test_wheel_speed_grade_numeric_log_case():
+  from opendbc.car.honda.bosch_longitudinal import WheelSpeedGrade
+  g = ACCELERATION_DUE_TO_GRAVITY
+  dt = 0.01
+  # level road, the pose filter reads the pitch 0.25 m/s^2 downhill while it believes +0.18 m/s^2 the wheels do
+  # not show (-0.04): after 6 s of the 100 Hz fix the hill term is down from -0.25 to about -0.04 (the asymptotic
+  # residual is -0.03, the filter-aEgo difference of 0.22 not quite cancelling the 0.25 reading)
+  fix = WheelSpeedGrade(dt)
+  reading = math.asin(-0.25 / g)
+  pitch = reading
+  for _ in range(int(6.0 / dt)):
+    pitch = fix.update(reading, 0.18, -0.04, 24.0)
+  assert math.sin(pitch) * g == pytest.approx(0.0, abs=0.05)
+  # a real -0.40 grade with the filter and the wheels agreeing passes through unchanged
+  fix = WheelSpeedGrade(dt)
+  real = math.asin(-0.40 / g)
+  for _ in range(int(6.0 / dt)):
+    real = fix.update(real, 0.6, 0.6, 24.0)
+  assert math.sin(real) * g == pytest.approx(-0.40, abs=1e-6)
+
+
+def test_measurement_x_is_the_forward_component():
+  import numpy as np
+  from openpilot.selfdrive.locationd.helpers import Measurement
+  assert Measurement(np.array([1., 2., 3.]), np.zeros(3)).x == 1.0
+
+
+def test_brake_edge_needs_a_slowing_request():
+  """Downhill: a gas request (accel > 0) plus a negative hill term can put the force under the on threshold; no brake then.
+  Ported from bob-unify-car 336bf04370."""
+  from opendbc.car.honda.bosch_longitudinal import BoschABrakeEdge, BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_BRAKE_MIN_HOLD_S
+  edge = BoschABrakeEdge(0.02)
+  low = BOSCH_A_BRAKE_FORCE_ON - 0.5
+  assert not edge.update(low, False, True, accel=0.05)
+  assert edge.update(low, False, True, accel=0.0)
+  # past the minimum hold, a gas request releases even with the force still low
+  for _ in range(int(BOSCH_A_BRAKE_MIN_HOLD_S / 0.02) + 2):
+    edge.update(low, False, True, accel=-0.1)
+  assert not edge.update(low, False, True, accel=0.05)
+  # stopping always brakes
+  assert edge.update(low, True, True, accel=0.05)
+
+
+def test_legacy_brake_path_needs_a_slowing_request():
+  """Odyssey (brake_edge is None) uses update_honda_bosch_braking: same accel guard as BoschABrakeEdge (0bb17c4b54)."""
+  from opendbc.car.honda.bosch_longitudinal import (update_honda_bosch_braking, BOSCH_BRAKE_FORCE_ON, BOSCH_BRAKE_FORCE_RELEASE)
+  low = BOSCH_BRAKE_FORCE_ON - 0.1
+  assert low < BOSCH_BRAKE_FORCE_ON and low <= BOSCH_BRAKE_FORCE_RELEASE
+  # brakes with accel <= 0 and low force
+  assert update_honda_bosch_braking(False, low, False, True, 0.0)
+  assert update_honda_bosch_braking(False, low, False, True, -0.3)
+  # no brake with accel > 0, even with the force under the on threshold
+  assert not update_honda_bosch_braking(False, low, False, True, 0.05)
+  # stopping still brakes with accel > 0
+  assert update_honda_bosch_braking(False, low, True, True, 0.05)
+  # a held brake releases once accel > 0, and keeps holding while accel <= 0
+  assert update_honda_bosch_braking(True, low, False, True, -0.1)
+  assert not update_honda_bosch_braking(True, low, False, True, 0.05)
+  # inactive never brakes
+  assert not update_honda_bosch_braking(True, low, True, False, -0.1)
+
+
+def test_legacy_controller_passes_the_planner_accel_to_the_brake():
+  # the Odyssey's field setup has no brake edge (radar harness off); a radarless Civic is the same legacy path in a unit test
+  controller = owner(CAR.HONDA_CIVIC_2022)
+  assert controller.brake_edge is None
+  controller.accel = 0.05
+  assert not controller._update_braking(-1.0, False, True)
+  controller.accel = -0.05
+  assert controller._update_braking(-1.0, False, True)
+  controller.accel = 0.05
+  assert controller._update_braking(-1.0, True, True)

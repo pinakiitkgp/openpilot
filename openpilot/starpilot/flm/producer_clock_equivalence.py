@@ -20,16 +20,18 @@ PRODUCER_SOURCE_HASHES = (
   ('openpilot', 'system/camerad/cameras/camera_common.cc', 'bd9a416a6ee21047b4deec6df04276d8717cd92fe14de43f3e9daff86b62bb8f'),
   # Night Star port: our modeld.py (Blendful, lane change abort, prediction time; lagd's delay since the HondaEPS delay
   # schedule was removed; reprojectd's camera source and the lateral-source param are gone, 2026-12-03; Chronos light_transform
-  # warp after calibration, 2026-12-07; StarPilot 7.1.0's VW/Kona/Bolt steering smoothing; StarPilot 7.1.2, 2026-12-15); same frame clock path
-  ('openpilot', 'selfdrive/modeld/modeld.py', '55dc5f53a2ade05faea95a3f3476068b84e015de463e92c0a6eecb8d9504c58f'),
+  # warp after calibration, 2026-12-07; StarPilot 7.1.0's VW/Kona/Bolt steering smoothing; StarPilot 7.1.2, 2026-12-15;
+  # #305 pose-distrust flag, 2026-12-16; Blendful's model gate admits
+  # Scarab, 2026-12-16; lane-change width-dip pause, 2026-12-17; StarPilot 7.1.3, 2026-12-20); same frame clock path
+  ('openpilot', 'selfdrive/modeld/modeld.py', '4e0b179e9d5b891d69b83e80c4ec4e24a6912c6f56d77554592758679cce8123'),
   ('openpilot', 'starpilot/car/gm/model_smoothing.py', '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f'),
-  ('openpilot', 'starpilot/car/volkswagen/model_smoothing.py', '50bd49cc18ceef6b044ce71a4ab6e31a4ba6f1ecb9b4a6a521ff9c50f05e438d'),
+  ('openpilot', 'starpilot/car/volkswagen/model_smoothing.py', '07a3f7a5fe42afaacfe411ba55239a07d47ad7d4e3150272b8bd4fe3079dd269'),
   ('openpilot', 'starpilot/car/hyundai/model_smoothing.py', '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243'),
-  ('openpilot', 'selfdrive/modeld/fill_model_msg.py', 'b3916c34d1073d0c26a7a8adc51e7b148f63a1ac68b388226170fd0f8b8b56b4'),
+  ('openpilot', 'selfdrive/modeld/fill_model_msg.py', 'eac5cf320e36e438eb0d91ed7c630d06abd726ba8a1d2f913ab2c9342d611b5c'),
   ('openpilot', 'system/sensord/sensord.py', '7c79ab07d775622a43001e5a9b9ccc9a7bafb065940185849b33eefc2fd26420'),
   ('openpilot', 'system/sensord/sensors/lsm6ds3_gyro.py', '3e561f3d8572e1477c9b4b810c7570837d51e81c5672fe21ec67a68cae00dd92'),
   ('openpilot', 'system/sensord/sensors/lsm6ds3_accel.py', 'a7db3f51a2645f9b712dd34c4df4be6fd03a22565b9e72078dba13d2d4c5f073'),
-  ('openpilot', 'selfdrive/locationd/locationd.py', '632ce44e7137d2f5fbadc420a7bafecf0bfa9558ea5d2eb5321273e322c524c5'),
+  ('openpilot', 'selfdrive/locationd/locationd.py', 'f68572e6ede13df5cf15a367642cd4c3ef99df97ca04d763ff760685f88be63b'),
   ('openpilot', 'selfdrive/locationd/models/pose_kf.py', '05925942c847e00ff01f4eade113bf2ef938bc638e5c119942059901219a8901'),
   ('msgq', 'visionipc/visionipc_server.cc', 'a4325a5171eacb931eb271d06a992d2f27216040df113d92099f62cdfa67d81a'),
   ('msgq', 'visionipc/visionipc_client.cc', 'd142cd60eedabfc581e9770fcd6f0ca81b762ba9dbc608b54dd20a27a317a52d'),

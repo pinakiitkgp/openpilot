@@ -32,7 +32,15 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
   - engage: the trajectory starts at the measured angle and wheel rate, its limits ramp
     from ENGAGE_FLOOR to full and the effort fade eases the loop in over ENGAGE_FADE_S (no override setting shapes it)
   - |desired| <= panda's 3.6 m/s^2 angle; the sent angle never moves more than panda's 3.6 m/s^3 jerk step per frame
-  - override: nothing changes, the target stays the plan and the EPS lets go of the wheel by itself
+  - override, setting "Follow Wheel During Override" on (OVERRIDE_FOLLOW_PARAM; openpilot reads it for the Accord only, default
+    on there; every other car and a controller without settings run with it off): once the driver has
+    pressed the wheel more than FOLLOW_GATE_DEG away from the trajectory below FOLLOW_MAX_SPEED, the target follows the
+    wheel until the release
+    (frames stay DRIVE, so the EPS keeps damping the spring-back at the release); after the release the trajectory
+    restarts at the wheel, at rest, with the engage fade (RELEASE_FADE_S) and closes on the plan no faster than
+    HANDBACK_JERK / HANDBACK_RATE_DEG_S on top of the plan's own rate (a wheel rolling toward the plan faster than that
+    takes the trajectory with it). Smaller overrides, highway speed, and the setting
+    off: nothing changes during a press, the target stays the plan and the EPS lets go of the wheel by itself
   - not active: the target is the measured angle (the Tesla pattern), so the first target the EPS sees equals its own
     angle.
 """
@@ -41,7 +49,7 @@ import numpy as np
 from opendbc.car import DT_CTRL
 from opendbc.car import structs
 from opendbc.car.lateral import ISO_LATERAL_ACCEL
-from opendbc.car.honda.meps.angle_profiles import AngleProfile, angle_profile, own_geometry, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps.angle_profiles import MAX_LATERAL_ACCEL, AngleProfile, angle_profile, own_geometry, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, is_angle_image
 
 ANGLE_MODE_PARAM = "HondaMepsAngleMode"   # BOOL, default "1" (params_keys.h); read once at startup
@@ -58,6 +66,14 @@ TARGET_RATE_DEG_S = [150., 150., 100., 60., 40., 25.]
 TARGET_ACCEL_DEG_S2 = [450., 600., 450., 300., 225., 180.]    # 1.5 x torque-mode hands-off p99 (11-15 route)
 ENGAGE_S, ENGAGE_FLOOR = 1.5, 0.15    # limits ramp 15% -> 100% after the request rises; ENGAGE_S = default engage time
 ENGAGE_FADE_S = 1.25                  # the engage fade CarController uses (the EPS owns the override law: no override setting shapes it)
+# Follow Wheel During Override (2026-12-15, Accord jgw32 emulator runs with this sender in the loop, eps_fw_work NOTES (35)):
+FOLLOW_GATE_DEG = 10.0                # the target follows the wheel once a press has moved it this far from the trajectory
+FOLLOW_MAX_SPEED = 12.0               # m/s: and only below this speed (from there up overrides stay with the EPS, as without the setting)
+RELEASE_FADE_S = 0.6                  # the same fade after a driver press, from the wheel where the driver let go
+HANDBACK_JERK = 1.5                   # m/s^3: lateral jerk of the trajectory closing on the plan after a press
+HANDBACK_RATE_DEG_S = 40.0            # and never faster than this (parking speeds, where the jerk bound is loose)
+PLAN_RATE_ALPHA, PLAN_RATE_MAX = 0.2, 200.0   # the plan's own rate (deg/s): first-order filter per frame, clamp
+OVERRIDE_FOLLOW_PARAM = "HondaEpsOverrideFollow"   # BOOL, default "1" (params_keys.h)
 RAW_MAX = 32767
 
 
@@ -85,6 +101,26 @@ DECLARED_EPS_CARS = frozenset((CAR.HONDA_ACCORD_9G,))
 def declare_angle_eps(CP, declared: bool):
   """Startup, before apply_angle_mode: a declared angle EPS on a car whose EPS cannot be queried counts as an angle image."""
   if declared and CP.carFingerprint in DECLARED_EPS_CARS:
+    CP.flags |= HondaFlags.EPS_MODIFIED.value | HondaFlags.EPS_DECLARED.value
+  return CP
+
+
+# Force angle-based steering mode (FORCE_ANGLE_TEST_PARAM, default off): a TEMPORARY test aid for 2018-22 Accords without
+# comma power, whose EPS gives no firmware answer (interface.py sets EPS_FW_UNREAD, a permanent steer fault). Valid only with
+# the ATM Apollo angle image (39990+TVA+A150 / +A160 / +A340), which it then assumes: the Accord's gateway hides 0x6A4, so
+# nothing on this car can confirm the build. On any other EPS firmware the angle frames are inert (request bit 0,
+# meps/protocol.py): nothing steers, 0x18F STEER_CONTROL_ACTIVE never rises and the stock-frame interlock
+# (meps/stock_status.py) faults "loop_not_running" 2 s after each engage. It acts only on an unread EPS and only with angle
+# mode on: a firmware that answered keeps its own path, and with angle mode off the unread fault stays (no torque frames to
+# an EPS nobody identified). Remove it once the firmware can be read without comma power.
+FORCE_ANGLE_TEST_PARAM = "HondaAccordForceAngleMode"   # BOOL, default "0" (params_keys.h); read once at car start
+FORCE_ANGLE_TEST_CARS = frozenset((CAR.HONDA_ACCORD,))
+
+
+def force_angle_test(CP, forced: bool, requested: bool):
+  """Startup, before apply_angle_mode: an Accord whose EPS gave no firmware answer is taken as the ATM Apollo angle image."""
+  if forced and requested and CP.carFingerprint in FORCE_ANGLE_TEST_CARS and CP.flags & HondaFlags.EPS_FW_UNREAD:
+    CP.flags &= ~HondaFlags.EPS_FW_UNREAD.value
     CP.flags |= HondaFlags.EPS_MODIFIED.value | HondaFlags.EPS_DECLARED.value
   return CP
 
@@ -154,10 +190,22 @@ class AngleModeSender:
     self.active_frames = 0
     self.sent_active = False
     self.out_angle = 0.0      # the angle actually sent (= apply_angle once the effort fade is done)
+    self.follow_open = False  # this press has moved the wheel more than FOLLOW_GATE_DEG from the trajectory
+    self.from_press = False   # the fade running now restarted at a driver release (RELEASE_FADE_S), not at engage
+    self.handback = False     # after a press, until the trajectory is back on the plan: the closing rate is capped
+    self.last_target: float | None = None
+    self.target_rate = 0.0    # the plan's own rate, deg/s (the hand-back cap is a closing rate on top of it)
+
+  def _plan_rate(self, target: float) -> None:
+    if self.last_target is not None:
+      rate = float(np.clip((target - self.last_target) / DT_CTRL, -PLAN_RATE_MAX, PLAN_RATE_MAX))
+      self.target_rate += PLAN_RATE_ALPHA * (rate - self.target_rate)
+    self.last_target = target
 
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
-             rate_limit_deg_s: float = 0.0, effort_fade: bool = True) -> tuple[int, bool]:
+             rate_limit_deg_s: float = 0.0, effort_fade: bool = True, driver_pressed: bool = False,
+             override_follow: bool = False) -> tuple[int, bool]:
     active = bool(lat_active and angle_ready)
     if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.profile):
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
@@ -168,17 +216,50 @@ class AngleModeSender:
       self.apply_angle, self.apply_rate = float(measured_deg), float(measured_rate_deg_s)
       self.out_angle = float(measured_deg)
       self.active_frames, self.sent_active = 0, False
+      self.from_press, self.handback, self.last_target, self.target_rate = False, False, None, 0.0
+      self.follow_open = False
       return 0, False
+    # step: 0.6 x the EPS jump threshold and panda's jerk step (the 3.6 m/s^3 standard)
+    step = min(float(np.interp(v_ego, _V, ANGLE_STEP_DEG)), std_angle_step(v_ego, self.profile))
+    std_lim = std_angle_limit(v_ego, self.profile)
+    if not (override_follow and driver_pressed):
+      self.follow_open = False
+    elif not self.follow_open:
+      self.follow_open = v_ego < FOLLOW_MAX_SPEED and abs(self.apply_angle - float(measured_deg)) > FOLLOW_GATE_DEG
+    if self.follow_open:
+      # Driver override. The EPS lets go by itself, but a plan target that keeps moving trails the driver's wheel by up
+      # to ~300 deg in a tight turn, and the EPS pulls against the hand (or back onto the stale target at the release)
+      # whenever its own override latch drops (12-15 drives: grinding at parking speed with a 220-300 deg gap). While
+      # pressed the trajectory is the wheel and the sent angle follows it within the per-frame step; the frames stay
+      # DRIVE (STANDBY would lose the EPS's damping of the spring-back at the release: emulator, highway J5 6.7 -> 19.8).
+      # The trajectory is at rest at the wheel: with the wheel's own rate it would leave the release at the spring-back
+      # speed and run past the plan. Presses that stay within FOLLOW_GATE_DEG, and all presses from
+      # FOLLOW_MAX_SPEED up, are left to the EPS exactly as with the setting off (emulator, 93 windows: the
+      # pulling against the hand is all below ~10 m/s; above, the EPS's own pause before its return is the gentler hand-back).
+      self._plan_rate(float(np.clip(float(desired_deg), -std_lim, std_lim)))
+      self.apply_angle, self.apply_rate = float(measured_deg), 0.0
+      self.active_frames, self.from_press, self.handback = 0, True, True
+      if not self.sent_active:
+        self.out_angle = float(measured_deg)   # panda: the first target within one step of the measured angle
+      self.out_angle = float(np.clip(self.out_angle + np.clip(float(measured_deg) - self.out_angle, -step, step), -std_lim, std_lim))
+      self.sent_active = True
+      return angle_to_raw(self.out_angle), True
+    if self.from_press and engage_s > 0.0:
+      engage_s = min(engage_s, RELEASE_FADE_S)
     lim = angle_limit(v_ego, self.profile)
     # clamp the target, not the output, so the output still moves along the limited trajectory (from a measured angle
     # above the clamp it walks down to it instead of jumping, which the EPS would reject)
     target = float(np.clip(float(desired_deg), -lim, lim))
+    self._plan_rate(target)
     fade = 1.0 if engage_s <= 0.0 else min(1.0, ENGAGE_FLOOR + (1.0 - ENGAGE_FLOOR) * self.active_frames * DT_CTRL / engage_s)
-    # step: 0.6 x the EPS jump threshold and panda's jerk step (the 3.6 m/s^3 standard)
-    step = min(float(np.interp(v_ego, _V, ANGLE_STEP_DEG)), std_angle_step(v_ego, self.profile))
     rate_cap = min(float(np.interp(v_ego, _VT, TARGET_RATE_DEG_S)), step / DT_CTRL)
     if rate_limit_deg_s > 0.0:                # Steering Angle Rate Limit (Night Star / Galaxy), 0 = off
       rate_cap = min(rate_cap, rate_limit_deg_s)
+    if self.handback:
+      # hand-back after a press: the trajectory closes on the plan with lateral jerk <= HANDBACK_JERK (std_lim is the
+      # 3.6 m/s^2 angle, so that share of it per second) and at most HANDBACK_RATE_DEG_S, on top of the plan's own rate
+      # (a plan unwinding out of a turn is followed, not lagged)
+      rate_cap = min(rate_cap, min(HANDBACK_RATE_DEG_S, HANDBACK_JERK / MAX_LATERAL_ACCEL * std_lim) + abs(self.target_rate))
     rate_max = fade * rate_cap
     accel_max = fade * float(np.interp(v_ego, _VT, TARGET_ACCEL_DEG_S2))
     err = target - self.apply_angle
@@ -193,6 +274,13 @@ class AngleModeSender:
     step_rate = step / DT_CTRL
     self.apply_rate = float(np.clip(self.apply_rate, -step_rate, step_rate))
     self.apply_angle += self.apply_rate * DT_CTRL
+    if self.handback:
+      # hand-back: a wheel that rolls toward the plan by itself takes the trajectory with it (up to the plan), so the
+      # command never holds the wheel back from the plan (emulator: the EPS checking such a wheel spiked the torque sensor
+      # and read as a new press)
+      wheel = float(measured_deg)
+      if (target - self.apply_angle) * (wheel - self.apply_angle) > 0.0:
+        self.apply_angle = wheel if abs(wheel - self.apply_angle) < abs(target - self.apply_angle) else target
     # effort fade: the EPS loop pushes in proportion to (target - wheel), so sending wheel + w * (trajectory - wheel)
     # scales its effort by w. w eases 0 -> 1 (smoothstep) over engage_s after the request rises, so the loop takes the
     # wheel over gently instead of pulling it onto the trajectory at full stiffness. The sent angle still moves at most
@@ -204,8 +292,9 @@ class AngleModeSender:
       out = float(measured_deg) + w * (self.apply_angle - float(measured_deg))
     if not self.sent_active:
       self.out_angle = float(measured_deg)   # panda: the first target within one step of the measured angle
-    std_lim = std_angle_limit(v_ego, self.profile)
     self.out_angle = float(np.clip(self.out_angle + np.clip(out - self.out_angle, -step, step), -std_lim, std_lim))
     self.active_frames += 1
     self.sent_active = True
+    if self.handback and abs(target - self.apply_angle) < 1.0 and self.active_frames * DT_CTRL >= engage_s:
+      self.handback = False   # back on the plan: the normal limits from here
     return angle_to_raw(self.out_angle), True

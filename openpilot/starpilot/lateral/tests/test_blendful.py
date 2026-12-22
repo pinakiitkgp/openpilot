@@ -8,7 +8,7 @@ import numpy as np
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.starpilot.lateral.blendful import Blendful, custom_model_driving
+from openpilot.starpilot.lateral.blendful import Blendful, blendful_model_driving, custom_model_driving
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 X = np.array(ModelConstants.X_IDXS)
@@ -248,3 +248,125 @@ class TestCustomModelDriving(OpenpilotTestCase):
     broken = _Raises()
     self.assertFalse(self.check(broken))
     self.assertFalse(self.check(broken, broken))
+
+
+class TestBlendfulModelGate(OpenpilotTestCase):
+  """modeld's gate: every picker model, Scarab (ch3, the shipped default) included; the bundled big ModelState is not."""
+
+  def test_scarab_and_custom_models_drive_blendful(self):
+    from openpilot.starpilot.models.catalog import DEFAULT_SMALL
+    self.assertEqual(DEFAULT_SMALL, "ch3")
+    for model_id in (DEFAULT_SMALL, "rdf43", "cheddar", "custom-lateral"):
+      self.assertTrue(blendful_model_driving(_Model(model_id), None), model_id)
+
+  def test_bundled_big_and_unidentified_models_stay_off(self):
+    from openpilot.starpilot.models.catalog import BUNDLED_CURRENT
+    self.assertFalse(blendful_model_driving(_Model(BUNDLED_CURRENT), None))
+    self.assertFalse(blendful_model_driving(_Model(), None))
+    self.assertFalse(blendful_model_driving(_Raises(), None))
+
+  def test_jetlink_unchanged(self):
+    big = _Model(state="running")
+    self.assertTrue(blendful_model_driving(big, big))
+    joining = _Model("ch3", "joining")
+    self.assertTrue(blendful_model_driving(joining, joining))  # the small model drives until the handover
+    self.assertFalse(blendful_model_driving(_Model(state="ready"), _Model(state="ready")))
+
+
+# Scarab's output layout, read from the metadata of the shipped artifact
+# (selfdrive/modeld/models/ch3_driving_tinygrad.pkl, output_slices).
+SCARAB_OUTPUT_SLICES = {
+  'lane_lines': slice(0, 528), 'lane_lines_prob': slice(528, 536), 'road_edges': slice(536, 800),
+  'meta': slice(800, 855), 'desire_pred': slice(855, 887), 'pose': slice(887, 899),
+  'wide_from_device_euler': slice(899, 905), 'road_transform': slice(905, 917), 'plan': slice(917, 1907),
+  'lead': slice(1907, 2051), 'lead_prob': slice(2051, 2054), 'desire_state': slice(2054, 2062),
+  'action': slice(2062, 2066), 'hidden_state': slice(2066, 2578), 'pad': slice(2578, 2580),
+}
+SCARAB_OUTPUT_WIDTH = 2580
+
+
+def scarab_outputs(center=0.0, k=0.0, plan=0.0, probs=(0.9, 0.9), line_std=0.1, width=3.5, v=20.0):
+  """A raw Scarab output vector for one road, run through the catalog runner's parser (what modeld hands Blendful)."""
+  from openpilot.starpilot.models.parser import Parser
+  raw = np.zeros(SCARAB_OUTPUT_WIDTH, dtype=np.float32)
+  road = k * X ** 2 / 2
+  n = ModelConstants.NUM_LANE_LINES * ModelConstants.IDX_N * ModelConstants.LANE_LINES_WIDTH
+  lines = np.zeros((ModelConstants.NUM_LANE_LINES, ModelConstants.IDX_N, ModelConstants.LANE_LINES_WIDTH))
+  for i, off in enumerate((-1.5 * width, -width / 2, width / 2, 1.5 * width)):
+    lines[i, :, 0] = road + center + off
+  raw[0:n] = lines.ravel()
+  raw[n:2 * n] = np.log(line_std)
+  logits = np.full(8, -5.0)
+  logits[3], logits[5] = np.log(np.array(probs) / (1 - np.array(probs)))
+  raw[528:536] = logits
+  plan_mu = np.zeros((ModelConstants.IDX_N, ModelConstants.PLAN_WIDTH))
+  plan_mu[:, 0] = X
+  plan_mu[:, 1] = road + plan * np.clip(X / 10, 0, 1)
+  raw[917:917 + plan_mu.size] = plan_mu.ravel()
+  raw[2062:2064] = (k * v ** 2, 0.0)  # v16 action: lateral accel, accel
+  sliced = {key: raw[np.newaxis, section].copy() for key, section in SCARAB_OUTPUT_SLICES.items()}
+  return Parser().parse_outputs(sliced)
+
+
+class TestBlendfulScarabOutputs(OpenpilotTestCase):
+  """Blendful on what Scarab really emits: the v16 catalog layout through the catalog parser and action path."""
+
+  def run_scarab(self, seconds, v=20.0, **kw):
+    from functools import partial
+    from openpilot.cereal import log
+    from openpilot.starpilot.models.runner import action_from_outputs
+    bf, previous, out = Blendful(), log.ModelDataV2.Action(), []
+    outputs = scarab_outputs(v=v, **kw)
+    for _ in range(int(seconds / DT_MDL)):
+      previous = action_from_outputs(outputs, "v16", previous, 0.3, 0.3, v, 0.0, 0.3,
+                                     partial(bf.update, outputs, v, True, enabled=True))
+      out.append((bf.curvature, previous.desiredCurvature))
+    return bf, np.array(out)
+
+  def test_parsed_shapes_are_what_blendful_reads(self):
+    outputs = scarab_outputs()
+    self.assertEqual(outputs['lane_lines'].shape, (1, 4, 33, 2))
+    self.assertEqual(outputs['lane_lines_stds'].shape, (1, 4, 33, 2))
+    self.assertEqual(outputs['lane_lines_prob'].shape, (1, 8))
+    self.assertEqual(outputs['plan'].shape, (1, 33, ModelConstants.PLAN_WIDTH))
+    np.testing.assert_allclose(outputs['lane_lines_prob'][0, 1::2][1:3], (0.9, 0.9), atol=1e-5)
+    np.testing.assert_allclose(outputs['lane_lines_stds'][0, 1, :, 0], 0.1, rtol=1e-5)
+
+  def test_centered_scarab_adds_nothing(self):
+    bf, out = self.run_scarab(5.0)
+    self.assertGreater(bf.trust, 0.9)
+    self.assertLess(np.abs(out[:, 0]).max() * 20.0 ** 2, 1e-3)
+    self.assertTrue(np.isfinite(out).all())
+
+  def test_scarab_off_center_pulls_back_gently(self):
+    v = 20.0
+    bf, out = self.run_scarab(5.0, v=v, center=0.5)
+    push = out[:, 0] * v ** 2
+    self.assertTrue(np.isfinite(out).all())
+    self.assertGreater(push[-1], 0.02)  # toward the lane center (+y)
+    self.assertLess(push.max(), 0.6)  # a nudge, not a swerve
+    self.assertTrue(np.all(np.diff(push) <= BUILD * DT_MDL + 1e-6))  # 0.5 m/s^3 build limit
+    self.assertAlmostEqual(out[-1, 1], out[-1, 0], places=6)  # Scarab's own curvature is 0 here; the action adds it
+
+  def test_scarab_in_a_curve_is_finite_and_bounded(self):
+    v, k = 25.0, 1 / 500
+    _, out = self.run_scarab(6.0, v=v, k=k, center=-0.3)
+    self.assertTrue(np.isfinite(out).all())
+    self.assertLess(np.abs(out[:, 0]).max() * v ** 2, 0.6)
+
+  def test_scarab_faint_lines_stay_laneless(self):
+    bf, out = self.run_scarab(5.0, center=0.5, probs=(0.1, 0.1))
+    self.assertLess(bf.trust, 0.25)
+    bf, out = self.run_scarab(5.0, center=0.5, line_std=0.8)
+    self.assertEqual(bf.trust, 0.0)
+    self.assertLess(np.abs(out[:, 0]).max(), 1e-9)
+
+  def test_same_road_same_answer_as_the_unit_frames(self):
+    """The Scarab-parsed input and the hand-built frame() of the same road give Blendful the same answer."""
+    a, b = Blendful(), Blendful()
+    parsed = scarab_outputs(center=0.4)
+    hand = frame(center=0.4)
+    for _ in range(int(4.0 / DT_MDL)):
+      ka = a.update(parsed, 20.0, True, 0.0)
+      kb = b.update(hand, 20.0, True, 0.0)
+    self.assertAlmostEqual(ka, kb, delta=1e-4 / 20.0 ** 2)

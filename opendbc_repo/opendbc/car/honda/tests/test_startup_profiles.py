@@ -7,6 +7,8 @@ from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, HondaFlags
 
+pytestmark = pytest.mark.usefixtures("stock_pid_startup")
+
 
 STARTUP_CASES = (
   CAR.HONDA_CRV_SA,

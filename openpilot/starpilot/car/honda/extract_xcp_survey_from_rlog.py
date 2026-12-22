@@ -14,11 +14,6 @@ import sys
 import zlib
 
 from openpilot.starpilot.car.honda.xcp_fw_survey import PAGE_SIZE, reconstruct_array_b_layout
-from openpilot.starpilot.car.honda.xcp_radar_logger import (
-  WAYB_DEFAULT_OUT18_BASE,
-  WAYB_DEFAULT_P_BASE,
-  WAYB_DEFAULT_T1_BASE,
-)
 
 SURVEY_EVENTS = frozenset({"xcp_fw_survey_meta", "xcp_fw_survey_page", "xcp_fw_survey_done"})
 
@@ -178,8 +173,7 @@ def extract_survey_from_targets(
       f'  "{radar_fw}": _ArrayBLayout(\n'
       + f'    {reconstructed["array_b_base"].upper().replace("0X", "0x")}, '
       + f'{reconstructed["rec0"].upper().replace("0X", "0x")}, '
-      + f'{reconstructed["kin_offset"]}, {reconstructed["lat_offset"]}, '
-      + f'0x{WAYB_DEFAULT_T1_BASE:08X}, 0x{WAYB_DEFAULT_OUT18_BASE:08X}, 0x{WAYB_DEFAULT_P_BASE:08X},\n'
+      + f'{reconstructed["kin_offset"]}, {reconstructed["lat_offset"]},\n'
       + '  ),'
     )
 

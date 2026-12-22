@@ -15,7 +15,9 @@ import math
 import time
 from typing import Any
 from capnp.lib.capnp import _DynamicStructReader
+from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
 from openpilot.starpilot.galaxy.access import AccessStatus, GalaxyAccessOwner
+from openpilot.starpilot.car.brake_lights import detected_vehicle
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice, OnroadAppearance, onroad_appearance
 from openpilot.starpilot.ui.brand import DISPLAY_VERSION, home_description
 from openpilot.starpilot.conditional_mode.curve import CRUISING_SPEED_MPS
@@ -26,7 +28,7 @@ from openpilot.starpilot.conditional_mode.manual import TRAFFIC_MODE_ACTION, rea
 from openpilot.starpilot.feature_capabilities import lateral_supported, longitudinal_supported
 from openpilot.starpilot.aol.wire import INTENT_SERVICE, decode_intent
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
-from openpilot.starpilot.conditional_mode.runtime_settings import ConditionalSettingsOwner
+from openpilot.starpilot.conditional_mode.runtime_settings import ConditionalSettingsOwner, experimental_available
 from openpilot.starpilot.conditional_mode.status import settings_fingerprint
 from openpilot.starpilot.longitudinal.crv_follow_distance import hud_bars
 from openpilot.starpilot.longitudinal.profile_runtime import read_traffic_settings
@@ -389,6 +391,7 @@ class RuntimeSnapshotAdapter:
     self._conditional_choice: ModeChoice | None = None
     self._saved_e2e: bool | None = None
     self._conditional_read_ns: int | None = None
+    self._saved_safe_mode = False
     self._display_cp = None
     self._lateral_display_supported = False
     self._longitudinal_display_supported = False
@@ -520,8 +523,11 @@ class RuntimeSnapshotAdapter:
       if rotation_readable and rotation_raw == b'1':
         self._customization_value['layouts']['large']['steering_wheel']['rotate'] = True
       self._appearance_value = onroad_appearance(self.ui_state.params)
+      if self._appearance_value.wheel_brake_lights and detected_vehicle(self.ui_state.params, self.ui_state.CP) is None:
+        self._appearance_value = replace(self._appearance_value, wheel_brake_lights=False)
       self._navigation_enabled = _flag(self.ui_state.params, "NavigationEnabled")
       self._show_curve_status = _flag(self.ui_state.params, "ShowCSCStatus")
+      self._saved_safe_mode = _flag(self.ui_state.params, "SafeMode")
       try:
         raw, readable = read_saved(self.ui_state.params, "SLCOffsetSchedule", offset_document.MAX_DOCUMENT_BYTES)
         offsets = offset_document.decode(raw) if readable and raw is not None else None
@@ -532,7 +538,10 @@ class RuntimeSnapshotAdapter:
         self._appearance_value = self.appearance_override(self._appearance_value)
       self._appearance_read_ns = now_ns
     ui, params = self.ui_state, self.ui_state.params
-    if (self._conditional_read_ns is None or now_ns < self._conditional_read_ns or
+    if getattr(ui, "replay_clock", None) is None:
+      self._conditional_choice = ModeChoice.STOCK
+      self._saved_e2e = experimental_available(ui.CP) and not self._saved_safe_mode
+    elif (self._conditional_read_ns is None or now_ns < self._conditional_read_ns or
         now_ns - self._conditional_read_ns >= 1_000_000_000):
       # A route with no recorded preference must not acquire the live Automatic default.
       try:
@@ -582,17 +591,18 @@ class RuntimeSnapshotAdapter:
     slc = display_message(sm, "slcState", now_ns, after_frame=after) if started else None
     curve_envelope = current_curve_message(sm, now_ns, after_frame=after) if started else None
     curve = self._curve_curvature.update(curve_observation(curve_envelope, now_ns) if curve_envelope is not None else None, now_ns)
-    conditional_envelope = display_message(sm, 'starpilotSelfdriveState', now_ns, after_frame=after) if started else None
+    conditional_envelope = (display_message(sm, 'starpilotSelfdriveState', now_ns, after_frame=after)
+                            if started and replay is not None else None)
 
     from openpilot.starpilot.navigation.wire import navigation_state
     navigation = navigation_state(_message_at_age(sm, "starpilotNavigation", now_ns, after, 3_000_000_000)) if started else None
     displayed_navigation = navigation_display(navigation, now_ns=now_ns, drive_id=drive_id)
-    if displayed_navigation is None and started and self._navigation_enabled:
-      displayed_navigation = official_navigation_display(
-        _message_at_age(sm, "navInstruction", now_ns, after, 3_000_000_000),
-        _message_at_age(sm, "navRoute", now_ns, after, 30_000_000_000),
-        destination=params.get("NavDestination"), drive_id=drive_id)
-
+    if displayed_navigation is None and started and self._navigation_enabled and drive_id > 0:
+      instruction = _message_at_age(sm, "navInstruction", now_ns, after, 3_000_000_000)
+      if instruction is not None:
+        route = _message_at_age(sm, "navRoute", now_ns, after, 30_000_000_000)
+        if route is not None:
+          displayed_navigation = official_navigation_display(instruction, route, destination=params.get("NavDestination"), drive_id=drive_id)
 
     long_active = bool(control.longActive) if control is not None else False
     system_long = bool(long_active and controls is not None and str(controls.longControlState) != "off" and
@@ -689,6 +699,11 @@ class RuntimeSnapshotAdapter:
         )
     elif not started or traffic_wire is not None and getattr(traffic_wire, 'version', 0) == 1:
       self._traffic.reset()
+    # ICBM: selfdrived runs Conditional Experimental Mode as op-long (long_cp), but carControl.longActive stays false, so mirror
+    # icbm_planner._long_active here or the CEM status would never show on a stock-ACC Honda.
+    icbm_cem_active = bool(cp is not None and display_selfdrive is not None and display_car_valid and
+                           getattr(display_selfdrive, 'enabled', False) and getattr(getattr(display_car, 'cruiseState', None), 'enabled', False) and
+                           not display_car.gasPressed and not display_car.brakePressed and icbm_planner_active(cp, ui.params))
     conditional = self._conditional.project(
       conditional_envelope, now_ns=now_ns,
       event_ns=int(sm.logMonoTime['starpilotSelfdriveState']) if conditional_envelope is not None else 0,
@@ -696,8 +711,9 @@ class RuntimeSnapshotAdapter:
       drive_id=drive_id,
       selfdrive_experimental=bool(display_selfdrive.experimentalMode) if display_selfdrive is not None else False,
       selfdrive_enabled=bool(getattr(display_selfdrive, 'enabled', False)) if display_selfdrive is not None else False,
-      long_active=bool(display_control is not None and display_control.longActive), car_valid=display_car_valid,
-      system_long=bool(cp is not None and getattr(cp, 'openpilotLongitudinalControl', False) and
+      long_active=bool(display_control is not None and display_control.longActive) or icbm_cem_active,
+      car_valid=display_car_valid,
+      system_long=bool(cp is not None and (getattr(cp, 'openpilotLongitudinalControl', False) or icbm_cem_active) and
                        not getattr(cp, 'passive', False)),
     )
     if not display_car_valid:
@@ -780,7 +796,7 @@ class RuntimeSnapshotAdapter:
     # openpilot/starpilot/ui/old_starpilot_route_shim.py.
     observation = speed_limit_fallback(ui, observation, now_ns, cruise_kph=cruise,
                                       car=display_car if display_car_valid else None, read_message=display_message)
-    experimental = bool(display_selfdrive.experimentalMode) if display_selfdrive is not None else _flag(params, "ExperimentalMode")
+    experimental = bool(display_selfdrive.experimentalMode) if display_selfdrive is not None else bool(self._saved_e2e)
     observed_experimental = bool(display_selfdrive.experimentalMode) if display_selfdrive is not None else False
     try:
       persona = _personality(log.LongitudinalPersonality.schema.enumerants[str(getattr(display_selfdrive, "personality", None))])
@@ -1027,7 +1043,7 @@ class RuntimeSnapshotAdapter:
                          speed_display_offset_percent=self._customization_value.get("speedDisplayOffset", 0.),
                          appearance=self._appearance_value, customization=self._customization_value,
                          alert=alert, metric=bool(ui.is_metric), slc_offset_schedule=self._slc_offset_schedule,
-                         experimental_available=bool(ui.has_longitudinal_control),
+                         experimental_available=False,
                          experimental_enabled=observed_experimental, e2e_selected=self._saved_e2e,
                          e2e_slowdown=e2e_slowdown, e2e_preview_slowdown=e2e_preview_slowdown,
                          extra_boost_active=extra_boost_valid and extra_boost >= .08,
@@ -1052,6 +1068,7 @@ class RuntimeSnapshotAdapter:
                          torque_is_demand=torque.source == "lateral_acceleration_demand",
                          torque_drive_frame=after if started else None, drive_frame=after if started else None, observed_ns=now_ns,
                          wheel_acceleration=observe_wheel_acceleration(display_car),
+                         brake_lights=display_car_valid and getattr(drive_mode_source, 'brakeLights', False) is True,
                          wheel_rotation=observe_wheel_rotation(display_car),
                          aol_latched=aol_latched, aol_armed_at_stop=armed_at_stop,
                          lateral_active=display_lat_active, longitudinal_active=display_long_active,
@@ -1121,8 +1138,8 @@ class RuntimeSnapshotAdapter:
                      description=home_description(_text(params, "UpdaterCurrentDescription")),
                      mode=(HomeMode.CONDITIONAL_EXPERIMENTAL if self._conditional_choice is ModeChoice.CEM else
                            HomeMode.CONDITIONAL_CHILL if self._conditional_choice is ModeChoice.CCM else
-                           HomeMode.EXPERIMENTAL if experimental else HomeMode.CHILL),
-                     experimental_enabled=experimental, experimental_available=bool(ui.has_longitudinal_control),
+                           HomeMode.EXPERIMENTAL if experimental else HomeMode.CHILL if replay is not None else None),
+                     experimental_enabled=experimental, experimental_available=False,
                      stats=self.home_stats(bool(ui.is_metric)) if mode == ShellMode.HOME and self.home_stats is not None else None,
                      paired=bool(ui.prime_state.is_paired()), network=network, network_strength=strength,
                      temperature_c=device.maxTempC if device is not None else None,
@@ -1174,7 +1191,7 @@ class RuntimeSnapshotAdapter:
                                offroad=confirmed_offroad,
                                available_actions=frozenset(device_actions))
     software = SoftwareState(current_version=home_description(_text(params, 'UpdaterCurrentDescription')),
-                             automatic_updates=None, download_status='Updater status unavailable',
+                             automatic_updates=None, offroad=confirmed_offroad, download_status='Updater status unavailable',
                              available_actions=frozenset((SoftwareRequest.OPEN_UNINSTALL_CONFIRMATION, SoftwareRequest.OPEN_ERROR_LOG))
                              if confirmed_offroad else frozenset())
     if mode == ShellMode.SETTINGS and selected == Destination.SOFTWARE and self.software_update is not None:

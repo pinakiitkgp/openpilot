@@ -29,8 +29,8 @@ def _diagnostic_mask(cp):
         return (1 << 2) | (1 << 3)
     if cp.brand == 'honda':
       from opendbc.car.honda.stock_aol import qualified, CLASSIC_BOSCH, RADARLESS, CANFD_STOCK
-      if (cp.carFingerprint in CLASSIC_BOSCH and cp.openpilotLongitudinalControl) or str(cp.fingerprintSource) == 'fixed':
-        return 0  # New alpha owner and explicit selection cannot borrow the recorded exception.
+      if str(cp.fingerprintSource) == 'fixed':
+        return 0  # Explicit selection cannot borrow the recorded exception.
       from opendbc.car.honda.values import HondaFlags
       # Only the reported CAN2 interrupt-rate diagnostic is exempt. Qualification
       # requires a marked, supported, single-panda Bosch AOL configuration.

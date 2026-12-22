@@ -1,6 +1,6 @@
 """Capability and start condition for running the Bosch-A XCP radar reader (xcpd) as its own process.
 
-There is one user-facing toggle, AlphaHondaXcpRadarAssist ("XCP Radar Assist (Beta)"). On starts xcpd and lets radard
+There is one user-facing toggle, AlphaHondaXcpRadarAssist ("XCP Radar Assist (Bosch-A)"). On starts xcpd and lets radard
 fuse; Off runs neither. xcpd's capability (excluding radarless and CAN FD) gates the combined row.
 """
 

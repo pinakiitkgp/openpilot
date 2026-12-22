@@ -10,41 +10,12 @@ if TYPE_CHECKING:
   from openpilot.starpilot.ui.feature_settings_owner import FeatureRow, FeatureSettingsOwner, FeatureSettingsRequest
 
 
-def _jetlink_selected(owner: FeatureSettingsOwner) -> bool:
-  """Jetlink is on. The big model may be picked on the device (JetlinkModel) or by the Jetson app (no key), so
-  JetlinkMode alone counts; modeld still applies Blendful only while the Jetson model is driving. A read error is
-  not selected."""
-  try:
-    return int(owner.params.get("JetlinkMode") or 0) != 0
-  except Exception:
-    return False
-
-
-def _preferences_selected() -> bool:
-  try:
-    from openpilot.starpilot.models.catalog import DEFAULT_SMALL
-    from openpilot.starpilot.models.manager import preferences
-    prefs = preferences()
-    return bool(prefs.get("small") != DEFAULT_SMALL or prefs.get("big") != "")
-  except (OSError, ValueError, TypeError):
-    return False
-
-
-def model_selected(owner: FeatureSettingsOwner) -> bool:
-  """Blendful's custom-model gate: a non-Default model chosen for either slot, or Jetlink on."""
-  return _preferences_selected() or _jetlink_selected(owner)
-
-
 def row(owner: FeatureSettingsOwner, allowed: bool) -> FeatureRow:
-  selected = model_selected(owner)
-  base = owner._bool_row("Blendful", "Blendful (Alpha)", allowed and selected)
-  if not selected:
-    return replace(base, available=False,
-                   reason="Select a non-Default model or turn on Jetlink to use Blendful")
+  """Blendful runs with every picker model, Scarab (the shipped default) included, so the row has no model gate."""
+  base = owner._bool_row("Blendful", "Blendful (Alpha)", allowed)
   return replace(base, reason=base.reason if not base.available else
                  ("Adds a gentle nudge toward lane center on top of the model's own steering, stronger when lane " +
-                  "lines are clear. Yields around obstacles. Turns Lane Centering off; not available with the " +
-                  "Default model."))
+                  "lines are clear. Yields around obstacles. Turns Lane Centering off."))
 
 
 def _flip_off(owner: FeatureSettingsOwner, key: str, expected: bytes, group: str) -> bool:
@@ -72,8 +43,6 @@ def apply_toggle(owner: FeatureSettingsOwner, request: FeatureSettingsRequest) -
     return False
   if not runtime_supported(owner.vehicle_params()):
     return False
-  if key == "Blendful" and request.value == "On" and not model_selected(owner):
-    return False
   if request.value == "On" and owner._raw(other) == b"1" and not _flip_off(owner, other, b"1", group):
     return False
 
@@ -81,7 +50,6 @@ def apply_toggle(owner: FeatureSettingsOwner, request: FeatureSettingsRequest) -
     return (owner.authority(group) and owner._readable(key) and owner._raw(key) == request.expected and
             request.vehicle_fingerprint == owner.vehicle_fingerprint() and
             (request.value == "Off" or owner._raw(other) != b"1") and
-            (key != "Blendful" or model_selected(owner)) and
             runtime_supported(owner.vehicle_params()))
   result = commit_exact(owner.params, key=key, max_bytes=8, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".lane-center-toggle-")

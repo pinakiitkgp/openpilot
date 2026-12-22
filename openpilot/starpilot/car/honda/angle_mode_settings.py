@@ -11,8 +11,13 @@ the setting says.
 An EPS that cannot be queried (the 9th-gen Accord's T2F EPS, no CAN diagnostics) has no firmware version to read: the
 owner declares the angle image with HondaAccordT2FAngleEps (default off), and the 0x6A4 build interlock still decides
 whether anything steers.
+
+A 2018-22 Accord without comma power gives no EPS firmware answer (EPS_FW_UNREAD, a steer fault): HondaAccordForceAngleMode
+(Force angle-based steering mode, default off, a temporary test aid) takes it as the ATM Apollo angle image, with angle mode on
+only. Unreadable setting -> off.
 """
-from opendbc.car.honda.meps.angle_mode import ANGLE_MODE_PARAM, DECLARED_EPS_PARAM, apply_angle_mode, declare_angle_eps
+from opendbc.car.honda.meps.angle_mode import (ANGLE_MODE_PARAM, DECLARED_EPS_PARAM, FORCE_ANGLE_TEST_PARAM, apply_angle_mode,
+                                               declare_angle_eps, force_angle_test)
 
 DEFAULT = True
 
@@ -32,5 +37,13 @@ def declared(params) -> bool:
     return False
 
 
+def forced(params) -> bool:
+  try:
+    return bool(params.get(FORCE_ANGLE_TEST_PARAM, return_default=True))
+  except Exception:   # unknown key (params library not rebuilt), unreadable file: not forced (default off)
+    return False
+
+
 def prepare(cp, params):
-  return apply_angle_mode(declare_angle_eps(cp, declared(params)), requested(params))
+  angle = requested(params)
+  return apply_angle_mode(force_angle_test(declare_angle_eps(cp, declared(params)), forced(params), angle), angle)

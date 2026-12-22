@@ -209,13 +209,16 @@ class LaneChangeFeatureTests(unittest.TestCase):
     self.assertFalse(self.row(SPEED).available)
 
   def test_close_gap_requires_system_long_and_confirmed_current_source(self):
-    self.assertEqual(self.row(CLOSE).value, "Off")
+    self.assertEqual(self.row(CLOSE).value, "On")  # default On since 2026-12-17
+    self.assertEqual(self.row(CLOSE).default_value, "On")
     self.assertEqual(self.row(GAP).value, "0.75")
     stale = self.request(self.row(CLOSE))
     self.cp.openpilotLongitudinalControl = False
     self.assertFalse(self.owner.apply(stale))
     self.assertFalse(self.row(CLOSE).available)
     self.cp.openpilotLongitudinalControl = True
+    self.assertTrue(self.owner.apply(self.request(self.row(CLOSE))))
+    self.assertFalse(read_saved(self.params).policy.close_gap)  # an explicitly saved Off stays Off
     self.assertTrue(self.owner.apply(self.request(self.row(CLOSE))))
     self.assertTrue(read_saved(self.params).policy.close_gap)
     self.assertTrue(self.owner.apply(self.request(self.row(GAP))))

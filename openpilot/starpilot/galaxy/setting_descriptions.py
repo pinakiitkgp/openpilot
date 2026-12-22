@@ -4,6 +4,7 @@ Rows and their availability still come from the canonical feature owners.
 This presentation catalog supplies the purpose before any genuine prerequisite.
 """
 from openpilot.starpilot.ui.long_profile_feature import CATEGORY_HELP, VALUE_HELP
+from openpilot.starpilot.galaxy.tesla_vehicle_text import WAKE_DESCRIPTION, alpha_long_description, is_tesla
 from openpilot.starpilot.ui.feature_settings_state import SLC_OFFSET_KEYS
 
 from openpilot.starpilot.longitudinal.enhanced_stop_hold import KEY as HOLD_KEY, DESCRIPTION as HOLD_DESCRIPTION
@@ -22,20 +23,42 @@ DESCRIPTIONS = {
   'DisengageOnAccelerator': 'Both planners · Pressing the accelerator disengages openpilot.',
   'TurnByTurn:large': 'Shows the next maneuver on the comma screen without changing the StarPort layout.',
   'TurnByTurn:compact': 'Shows the next maneuver on the comma screen without changing the StarPort layout.',
-  'TurnByTurnAutoHide': 'Keeps turn-by-turn as a small nav icon on the comma screen until a turn, maneuver or lane change is coming up.',
+  'TurnByTurnAutoHide:large': 'Keeps turn-by-turn as the turn icon on the comma screen until a turn, maneuver or lane change is coming up.',
+  'TurnByTurnAutoHide:compact': 'Keeps turn-by-turn as the turn icon on the comma screen until a turn, maneuver or lane change is coming up.',
   'TurnByTurnPopout': 'Chooses what opens from the nav icon when a turn is coming up: the full card or a compact arrow and distance.',
   'ReduceMotion': 'Reduces interface animations for a steadier display.',
-  'RadarPoints': ('Draws a dot on the road view for every point the radar reports, on vehicles whose radar is read. ' +
+  'RadarPoints': ('Draws a dot on the road view for every object the car reports. Red: the object list the car publishes, which on Bosch ' +
+                  'Hondas comes from the Bosch LKAS Camera and not the radar. Blue: points read from the radar itself. ' +
+                  'Purple: a camera object the radar confirms. ' +
                   'Display only; it does not change how the car drives.'),
   'IsMetric': 'On displays speed and distance in kilometers; Off uses miles. Saved speed-limit offsets keep their physical values.',
   'IsRhdDetected': 'Sets the initial steering-wheel side used by driver monitoring. Applies next drive; automatic side detection continues.',
   'lane_change:turn_signal_guidance': 'Uses your turn signal to help the model choose a turning path at intersections.',
+  'HondaXcpAnchorOnly': ('Limits radar lead selection to XCP-anchored tracks on top of XCP Radar Assist, which must be on: ' +
+                         'unanchored camera-bank tracks fall back to vision, and a 1 s kinematic hold bounded by camera speed bridges pairing drops.'),
   'lane_change:automatic_turn_initiation': 'Allows the model to anticipate a signaled intersection turn.',
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),
-  'AlphaHondaXcpRadarAssist': ('Both planners · Uses Bosch radar data to refine the speed and acceleration of the vehicle ' +
-                               'ahead. Reads XCP data 20 times per second and blends it into verified tracks. Turning this off ' +
-                               'stops XCP reads.'),
+  'xcp_auto_setup': ("One-time radar setup that unlocks XCP Radar Assist (Bosch-A) after saving a factory backup of your radar's setting. " +
+                     'Required before the XCP Radar Assist toggle can be used (it stays Locked until this succeeds). ' +
+                     'To run: shift into Park with ignition ON (accessory or engine idling) and set Drive Mode to Offroad, then tap this row. ' +
+                     'Takes up to 3 minutes; openpilot pauses while it runs. Pre-mapped radar firmwares unlock immediately; unmapped firmwares ' +
+                     'capture a flash survey and verify automatically over your next drives. ' +
+                     'Shows Done (grayed out) once unlocked; use Lock XCP (back to stock) to revert anytime.'),
+  'xcp_auto_lock': ("Restores your Bosch radar's XCP access back to stock (off) and locks XCP Radar Assist. " +
+                    'Shift into Park with ignition ON and Drive Mode set to Offroad; takes under a minute. ' +
+                    'Cycle ignition OFF for 5 s afterward so the radar reloads stock settings.'),
+  'AlphaHondaXcpRadarAssist': (
+    "If this row shows Locked: go to Vehicle Settings > Set up XCP automatically while parked with ignition ON " +
+    "and Drive Mode set to Offroad. That one-time setup backs up your radar setting, unlocks XCP, and enables this toggle. " +
+    "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
+    "tracking of the car ahead at 20 Hz: its range, closing speed, and acceleration. Normally " +
+    "openpilot only sees the object list the camera publishes. " +
+    "On: reads XCP in its own process and blends the radar's own range and speed into verified radar tracks. " +
+    "It also applies the lead rules tuned on a 10th-gen Accord. The radar's speed is used only while it is fresh " +
+    "and from a range that matches the camera. A short hold covers a pairing that drops. A dropped in-lane lead " +
+    "is kept for up to 2 s. A lead the model also sees is picked up early. A camera speed that both the model " +
+    "and the radar contradict is voted down. Off: no XCP reads at all."),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',
   'lane_change:pace': 'Sets how quickly steering moves into the adjacent lane. Higher values change lanes more quickly; lower values make steering gentler.',
   'lane_change:speed': ('Sets the lowest speed at which lane-change assistance can begin. ' +
@@ -61,7 +84,7 @@ DESCRIPTIONS = {
   'LaneCenteringE2EAuthority': 'Lets a confident driving-model path reduce lane-centering correction when the model path differs from the lane center.',
   'LaneCenteringStrength': 'Sets the strength of lane-centering correction. 100% is normal; higher values strengthen it.',
   'Blendful': ('Adds a gentle nudge toward lane center on top of the driving model steering, stronger when lane lines are clear. ' +
-               'Yields around obstacles. Not available with the Default model, and turns Lane Centering off.'),
+               'Yields around obstacles. Turns Lane Centering off.'),
   'PauseLateralSpeed': 'Pauses steering assistance below this speed. Zero disables the speed-based pause.',
   'PauseLateralOnSignal': 'Limits the low-speed steering pause to times when a turn signal is on.',
   'LateralResumeDelay': 'Waits before resuming steering after signaling ends, if speed fell below half the steering-pause threshold.',
@@ -96,36 +119,35 @@ DESCRIPTIONS = {
   'RelaxedPersonalityBoostStrength': ('Sets how strongly End to End accelerates on clear roads. 0% leaves normal boost off. ' +
                                      'Add Extra Boost can still help return to set speed.'),
   'TrafficPersonalityBoost': 'Scales clear-road End to End assistance in Traffic Mode. 200% is the default and 0% is off.',
-  'AccelBoost': ('Both planners · Adds acceleration in Experimental mode when the plan ahead supports it. ' +
-                 'Uses your driving personality. Turn off Set Speed Assist to use this switch.'),
-  'ConvergeToSetSpeed': ('StarPilot planner only · Helps End to End return to set speed on clear roads. Your personality’s ' +
-                         'Boost Strength sets the amount. Lead spacing, stops, speed limits, curves and driver input take ' +
-                         'priority. Pauses while Set Speed Assist is on.'),
-  'SetSpeedAssist': ('Both planners · In Experimental mode, helps you accelerate toward set speed when the model holds back. ' +
-                     'It respects the planner’s limits for following traffic. Turning it on turns off Accel Boost and Add Extra Boost.'),
-  'ExperimentalEngageAtSetSpeed': ('Stock planner only · In Experimental mode, SET uses the higher of your current speed and ' +
-                                   'the speed below. Off keeps your current speed. Low-Speed Cruise Start can override the ' +
-                                   'selected speed. Works with Set Speed Assist.'),
-  'ExperimentalEngageSpeedMph': ('Stock planner only · Sets the starting cruise speed in Experimental mode from 30 to 66 mph. ' +
-                                 'If you are already going faster, cruise uses your current speed.'),
-  'FasterLeadTakeoff': ('StarPilot planner only · Helps you pull away from a stop and respond sooner when the vehicle ahead ' +
-                        'moves. Stop detection, acceleration profiles and vehicle limits still apply.'),
-  'LongitudinalPersonality': ('Both planners · Choose Aggressive, Standard or Relaxed to adjust following distance and ' +
-                              'acceleration.'),
-  'CustomPersonalities': ('StarPilot planner only · Uses your saved following times and jerk settings for each personality. ' +
-                          'Jerk controls how quickly acceleration and braking change.'),
-  'profile:stopped_gap': ('StarPilot planner only · Adds space behind slow or stopped vehicles. The extra gap fades to zero as ' +
-                          'the vehicle ahead reaches 11 mph. Set to zero to keep the usual gap.'),
-  'profile:global_acceleration': ('StarPilot planner only · Sets the acceleration curve for personalities that use the global ' +
-                                  'preset.'),
-  'profile:global_braking': 'StarPilot planner only · Sets the braking response for personalities that use the global preset.',
+  'ConvergeToSetSpeed': ('Helps End to End reach set speed when the road is clear, even when normal boost would do little or nothing. ' +
+                         'Adjust the amount with your driving personality’s Boost Strength. ' +
+                         'Lead spacing, stops, speed limits, curves and driver overrides still take priority. ' +
+                         'Turning this on turns off Set Speed Assist; the two never run together.'),
+  'SetSpeedAssist': ('Drive toward your set speed and following distance whenever the driving model holds back. ' +
+                     'The model still makes every slowdown.'),
+  'StockFollowMpcWins': ("On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow distance for " +
+                         "your personality instead of letting the driving model hang back. Off: stock behavior."),
+  'ExperimentalEngageAtSetSpeed': ('With the upstream planner in Experimental mode, engaging sets the engage speed below ' +
+                                   '(30-66 mph) or the current speed if faster. Off keeps the current speed, as in Chill. ' +
+                                   'Applies with Set Speed Assist on too.'),
+  'ExperimentalEngageSpeedMph': ('The speed a fresh engage sets with the upstream planner in Experimental mode, 30 to 66 mph, ' +
+                                 'or the current speed if faster. Shown when Engage at set speed in Experimental is on.'),
+  'FasterLeadTakeoff': ('Improves launches from a stop and responds sooner when a lead starts moving. ' +
+                        'Selected acceleration profiles, stop detection and vehicle limits still apply.'),
+  'CustomPersonalities': 'Uses your following-time and jerk settings for the selected driving personality.',
+  'profile:stopped_gap': ('Adds up to this distance to the following gap behind slow or stopped leads, fading to zero as ' +
+                          'the lead reaches 11 mph. Needs the StarPilot planner; zero keeps the normal gap.'),
+  'profile:global_acceleration': 'Chooses the acceleration curve used by personalities set to Selected Profile.',
+  'profile:global_braking': 'Chooses the braking response used by personalities set to Selected Profile.',
   'reset_profiles': 'Restores the default acceleration, braking and following curves and presets.',
   'CurveSpeedController': 'Adjusts cruise speed for curves ahead using available learned cornering preferences.',
-  'GentleCurveSlowdown': 'StarPilot planner only · Gently slows for curves in End to End when Curve Speed Controller has no speed target.',
+  'GentleCurveSlowdown': 'Gently slows for curves in End to End when Curve Speed Controller has no speed target.',
+  'CurveComfortFloor': 'Lowest sideways acceleration the curve controller plans for, in m/s². Higher = faster through curves. 1.2 is the default.',
   'CurveSpeedControllerNoLead': 'Pauses curve-speed adjustments while following a lead vehicle.',
   'ShowCSCStatus': 'Shows when Curve Speed Controller is adjusting speed on the driving screen.',
   'curve_reset': 'Deletes saved cornering learning so Curve Speed Controller can learn your preferences again.',
   'SpeedLimitController': 'Follows accepted limits plus offsets up to SET speed. Missing data uses the previous accepted limit.',
+  'SLCVisionMinimumMPH': 'Ignores speed limits below this speed when detected by the camera. Off accepts all detected speeds.',
   'SLCOnEngage': ('Starts software cruise SET at the SLC limit plus offset. ' +
                   'A limit accepted this session remains available during data gaps. Previous-drive history does not initialize SET. ' +
                   'RES restores the previous SET. Redneck Cruise lowers the new SET only when a current limit is available.'),
@@ -166,7 +188,6 @@ DESCRIPTIONS = {
   'GMLongitudinalTune': 'Selects the supported vehicle speed-control response tune.',
   'TruckTuning': 'Softens small acceleration requests, reduces grade correction and smooths light braking on supported GM trucks.',
   'EVTuning': 'Selects EV acceleration curves for inherited acceleration presets.',
-  'TeslaAOLDisengageOnBrake': 'Disarms Tesla Always On Lateral when you press the brake, with either harness.',
   'HondaEpsAngleRateLimit': 'Caps how fast the desired steering-wheel angle may move. 0 turns the cap off.',
   'HondaMinSteerSpeed': 'Sends no steering below this speed. 0 steers down to a stop.',
   'HondaBcanTurnSignals': 'Lets openpilot hold the turn signal for a whole lane change and cancel it after. ' +
@@ -187,6 +208,17 @@ DESCRIPTIONS = {
   'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
                             "(39990+XXX+YYY, '+' in the part number); a torque PTM image keeps torque mode. On a Clarity with any " +
                             'other EPS firmware steering stays unavailable, so turn this off. Applies at the next start.'),
+  'HondaAccordForceAngleMode': ('TEMPORARY TEST MODE. Honda Accord only, for cars without comma power, where openpilot cannot read the EPS ' +
+                                'firmware version. Turn on ONLY if the EPS is flashed with the ATM Apollo angle steering firmware ' +
+                                '(39990+TVA+A150, +A160 or +A340). openpilot then assumes that firmware and steers by angle (Angle Mode must be ' +
+                                'on). With any other EPS firmware (stock, V300 or another mod) the EPS ignores the commands: openpilot does NOT ' +
+                                'steer, and shows a steering fault about 2 seconds after each engage. Does nothing when the EPS firmware can be ' +
+                                'read. This setting will be removed once the firmware can be detected without comma power. Takes effect at the ' +
+                                'next car start.'),
+  'HondaEpsOverrideFollow': ('Honda Accord, angle mode: below about 27 mph, once you have turned the wheel more than 10 degrees away from where ' +
+                             'openpilot wants it, the steering target follows the wheel, so the EPS has nothing to pull against. ' +
+                             'After you let go it eases back onto the planned path from where the wheel is. Smaller corrections ' +
+                             'and higher speeds are unchanged. Off: the target stays on the plan during an override.'),
   'DisableSeatbeltCheck': "Allows engaging and staying engaged with the driver's seatbelt unlatched.",
   'RemoteStartBootsComma': 'Wakes comma during GM remote start.',
   'HKGRemoteStartBootsComma': 'Wakes comma during Hyundai, Kia or Genesis remote climate operation.',
@@ -200,14 +232,17 @@ DESCRIPTIONS = {
   'StarPortUsbPhone': 'Over USB, presents the comma as an Android phone until the car asks for Android Auto, for cars that never start it otherwise.',
   'StarPortHeadUnitExperiments': 'Shows experimental fixes for specific cars and dongles, each with its own switch. Off is the standard connection.',
   'StarPortDedicatedWifi': "Joins the car's Wi-Fi on a second interface so the comma stays on its home Wi-Fi or phone hotspot.",
-  'TeslaWakeOnCAN': 'Wakes comma when the Tesla wakes up, before you press the brake.',
+  'TeslaWakeOnCAN': WAKE_DESCRIPTION,
   'RadarRecoveryAlert': 'Play a chime and show a brief message when a radar fault clears. You must re-engage manually.',
+  'ReduceBorderAnimations': 'Plays one sweep per change and keeps the border glow.',
+  'DisableBorderAnimations': 'Keeps the gradient without sweeps or glow. Overrides Reduce.',
   'CameraView': ('Chooses the camera shown on the driving screen. Auto uses the wide camera below about 11 mph and the standard ' +
                  'camera above about 22 mph in Experimental Mode, and the standard camera otherwise.'),
   'DeveloperSidebar': 'Shows live developer metrics on the right of the Big driving screen. Off gives that space back to the road view.',
   'DriverCamera': 'Shows the driver camera while reversing.',
   'StockConfidenceBallWidget': 'Uses StarPilot driving widgets in place of the stock confidence ball.',
   'HidePersonalityAlerts': 'Hides the alert shown when the driving personality changes on the comma and Android Auto.',
+  'WheelBrakeLights': 'Turns the wheel red when the car reports its brake lights are on. Replaces acceleration colors.',
   'ShowBrakeStatus': 'Colors the steering wheel to show braking and acceleration.',
   'HideLeadMarker': 'Shows lines on the driving path for the lead vehicle and for planned stops.',
   'LeadInfo': 'Shows the lead vehicle distance or speed below its line.',
@@ -222,13 +257,13 @@ DESCRIPTIONS = {
   'RetainCameraSaturation': 'Keeps the road camera colors at the fully engaged grade in every on-road driving state.',
   'KeepScreenOnGpuLoading': 'Keeps the driving screen visible while an eGPU model loads. Manual Screen Off still works.',
   'TurnOffCommaScreen': 'Pauses comma UI rendering to reduce CPU and GPU use. Tap once to wake the screen.',
-  'LoudBlindspotAlert': 'Uses the soft-warning sound when a lane change is blocked by a detected blind-spot vehicle.',
+  'LoudBlindspotAlert': 'Chimes once for a vehicle in the blind spot on the side you’re signaling toward.',
   'LoudBlindspotAlertMuteAtStandstill': 'Mutes Blindspot Alert While Lateral Is Off when stopped or moving below 1 mph.',
-  'LoudBlindspotAlertWhenDisengaged': ('Warns when signaling toward a detected blind-spot vehicle with steering assistance off or paused. ' +
-                                      'Independent of Loud Blindspot Alert. Hazards do not trigger it.'),
+  'LoudBlindspotAlertWhenDisengaged': ('Chimes once when signaling toward an occupied blind spot with steering assistance off or paused. ' +
+                                      'Works independently of Loud Blindspot Alert.'),
   'SoundPack': 'Chooses the sounds used for driving alerts and chimes.',
-  'WarningImmediateVolume': 'Sets the starting volume of immediate warnings. These warnings still ramp to full volume.',
-  'WarningSoftVolume': 'Sets the starting volume of soft warnings. Warning volume keeps its required minimum.',
+  'WarningImmediateVolume': 'Sets the starting volume of immediate warnings. 0% mutes soft-disable sounds. Emergency warnings remain audible.',
+  'WarningSoftVolume': 'Sets the starting volume of soft warnings. 0% mutes soft-disable sounds. Emergency warnings remain audible.',
   'RefuseVolume': 'Sets the volume of the engagement-refused sound.',
   'PromptDistractedVolume': 'Sets the volume of distracted-driver prompts.',
   'AolEngageVolume': 'Sets the chime volume when Always On Lateral turns on or off.',
@@ -250,9 +285,9 @@ DESCRIPTIONS = {
   'sentry:sensitivity': 'Sets how large an acceleration change must be to count as parked motion. Lower values detect smaller changes.',
   'sentry:warning': 'Sets how long detected motion must persist before a warning is recorded.',
   'sentry:reset': 'Turns off parked motion monitoring and restores its sensitivity and warning persistence defaults.',
-  'conditional:mode': 'Chooses Chill, End to End or automatic switching based on the configured driving conditions.',
-  'conditional:reset': 'Restores the default conditional driving-mode settings.',
-  'conditional:manual_reset': 'Returns both remembered manual driving-mode choices to Automatic.',
+  'conditional:reset': 'Restores the saved stop settings to defaults.',
+  'conditional:cem:stop_lights': 'Lets Enhanced Stops use model-predicted stops at traffic lights.',
+  'conditional:cem:model_stop_s': 'Sets how far ahead in time to look for a stop predicted by the driving model.',
   'FordPrefLateralControl': ('Chooses BluePilot Curvature, BluePilot Angle or StarPilot Controller. Mach-E and classic Explorer' +
     ' default to StarPilot; other supported Fords default to BluePilot Curvature. Lane centering and offset use the global' +
     ' StarPilot settings. Change while parked.'),
@@ -303,7 +338,8 @@ WHEEL_ACTIONS = {
 # These are initialization explanations, not a second defaults table.
 INITIALIZATION = {
   'HondaBoschCoast': 'Change this while parked. It applies at the next startup.',
-  'AlphaHondaXcpRadarAssist': 'Changes apply on the next drive.',
+  'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
+  'HondaXcpAnchorOnly': 'Applies on the next drive: radard reads this setting once when the car starts.',
   'VolkswagenMuteClusterTakeover': 'Applies after the next startup.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
   'StarPortKeyframeTest': 'Applies from the next StarPort connection.',
@@ -316,7 +352,8 @@ INITIALIZATION = {
   'StarPortDedicatedWifi': 'Applies from the next StarPort connection.',
   'LateralControllerSelection': ('Applies when driving processes next start: the controller class, vehicle policy and ' +
     'PID/filter state are constructed together.'),
-  'UseStarPilotLongitudinalPlanner': 'Changes apply on the next drive.',
+  'UseStarPilotLongitudinalPlanner': 'Applies when the planner next starts: each choice runs a different planner process with its own subscriptions and state.',
+  'ICBM': 'Applies the next time you start the car: the cruise-button caller reads this setting once at startup.',
   'TurnAssist': ('Applies when driving processes next start: the selected torque controller creates its ' +
     'low-speed feedback controller and filter state at initialization.'),
   'ToyotaAutoHold': 'Requires the next vehicle startup to configure the brake-hold permission in CarParams and Panda safety.',
@@ -325,32 +362,11 @@ INITIALIZATION = {
   'VoltOnePedalMode': ('First enable requires the next vehicle startup to configure the braking safety ' +
     'permission. An already admitted mode can be disabled live.'),
   'VoltSNG': 'Applies when the vehicle controller next starts: its fresh resume-plan input is created for the selected stop-and-go mode.',
-  'TeslaAOLDisengageOnBrake': 'Requires the next vehicle startup to configure the Tesla brake/disarm safety permission.',
   'RemoteStartBootsComma': 'Requires a device restart to load the matching Panda ignition firmware.',
   'HKGRemoteStartBootsComma': 'Requires a device restart to load the matching Panda ignition firmware.',
   'IgnoreIgnitionLine': 'Requires a device restart to load the matching Panda ignition firmware.',
-  'TeslaWakeOnCAN': 'Requires a device restart to load the matching Panda ignition firmware.',
+  'TeslaWakeOnCAN': 'Applies after the next comma restart.',
   'FordPrefSteerAngleCurvature': 'Requires the next vehicle startup to configure the pinion measurement in Panda safety.',
-}
-
-CONDITIONS = {
-  'speed_mps': 'Sets the speed threshold for automatic mode switching without a tracked lead vehicle.',
-  'speed_with_lead_mps': 'Sets the speed threshold for automatic mode switching while tracking a lead vehicle.',
-  'signal_speed_mps': 'Requests End to End below this speed while signaling, subject to the configured adjacent-lane check.',
-  'open_road': 'Requests End to End on an open road without a tracked lead vehicle.',
-  'curves': 'Requests End to End for curves without a tracked lead vehicle.',
-  'curves_with_lead': 'Requests End to End for curves while tracking a lead vehicle.',
-  'lead': 'Uses a tracked lead vehicle as a condition for automatic mode switching.',
-  'slower_lead': 'Requests End to End when approaching a slower lead vehicle.',
-  'stopped_lead': 'Requests End to End for a detected stopped lead vehicle.',
-  'stop_lights': 'Requests End to End for detected traffic lights and stop scenes.',
-  'model_stop_s': 'Sets how far ahead in time to look for a stop predicted by the driving model.',
-  'signal_lane_detection': ('Distinguishes a turn from a lane change using the space beside the car. A signal ' +
-    'requests End to End only when no adjacent lane is detected.'),
-  'signal_lane_width_m': 'Sets the minimum adjacent width that counts as a lane when distinguishing a turn from a lane change.',
-  'set_speed_margin_mps': 'Sets the margin below cruise speed required before Conditional Chill selects Chill.',
-  'launch_assist': 'Temporarily selects Chill when a tracked lead moves away from a stop and the launch conditions are met.',
-  'persist_manual': 'Remembers your manual driving-mode choice across drives. Changing this setting resets that choice to Automatic.',
 }
 
 
@@ -478,21 +494,13 @@ def purpose(row):
     from openpilot.starpilot.longitudinal.developer_tuning import FIELDS, PREFIX
     field = FIELDS.get(key.removeprefix(PREFIX).removesuffix(":reset"))
     return field[-1] if field is not None else None
+  if key == 'AlphaLongitudinalEnabled' and is_tesla((row.capability or ('',))[0]):
+    return alpha_long_description(row.capability[0])
   if key in DESCRIPTIONS:
     return DESCRIPTIONS[key]
   if key.startswith(('wheel:', 'conditional:button:')):
     action = WHEEL_ACTIONS.get(row.value)
     return f'Assigns the action performed by {row.label.lower()}.' + (f' {row.value}: {action}' if action else '')
-  if key.startswith('conditional:'):
-    section, field = key.split(':')[1:]
-    if field in ('speed_mps', 'speed_with_lead_mps'):
-      direction, mode = ('below', 'End to End') if section == 'cem' else ('at or above', 'Chill')
-      lead = 'while following a lead' if field == 'speed_with_lead_mps' else 'without a tracked lead'
-      return f'Requests {mode} {direction} this speed {lead}, when the remaining driving conditions qualify.'
-    if field == 'lead':
-      return ('Requests End to End when a qualified slower lead is detected.' if section == 'cem' else
-              'Allows Chill while following a qualified stable lead above the lead-speed threshold.')
-    return CONDITIONS.get(key.rsplit(':', 1)[-1])
   if key.startswith('profile:'):
     parts = key.split(':')
     category = parts[2] if len(parts) >= 3 else None
@@ -577,9 +585,15 @@ def description(row):
   if row.key == 'GMLongitudinalTune':
     suffix = 'ACC Tune refreshes during the drive.'
   warning = row.reason.strip().removeprefix('Saved for this vehicle. ')
+  if 'With ICBM:' in warning:
+    warning = warning[warning.index('With ICBM:'):]
+    suffix = (suffix + ' ' + warning).strip()
+    return ' '.join(value for value in (base, suffix) if value)
+  if row.key == 'LateralControllerSelection' and warning.startswith('StarPilot Controller is not available on Honda'):
+    return ' '.join(value for value in (base, suffix, warning) if value)
   related = any(word in warning.lower() for word in
     ('temporarily ignored', 'temporarily ignores', 'stock power policy applies', 'fixed torque conversion', 'inactive while', 'custom display is off',
-     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused'))
+     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused', 'starpilot planner'))
   actionable = warning and (related or (not row.available or row.repair_value) and any(word in warning.lower() for word in
     ('invalid', 'unreadable', 'cannot be read', 'unavailable', 'not supported', 'not available', 'turn on', 'repair', 'not detected', 'paused', 'required')))
   if actionable and warning.lower() not in base.lower() and warning not in suffix:

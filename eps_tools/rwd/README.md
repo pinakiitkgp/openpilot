@@ -5,6 +5,11 @@ distributed by eps-tools. Supply your own image for the exact EPS ECU,
 retain a validated stock recovery image, and follow [the main README](../README.md).
 Firmware files are ignored by Git. Do not commit them.
 
+On a comma, an openpilot update deletes `.rwd` files in this folder. To keep an image,
+put it in `/data/media/0/eps_tools/` instead, or upload it from Galaxy
+(**Tools → EPS Flasher → Upload .rwd**), which saves it there. `flash.py` and
+Galaxy list both folders.
+
 ## Recommended flashing
 
 Add the tools to your openpilot fork root and commit them. Once the fork is

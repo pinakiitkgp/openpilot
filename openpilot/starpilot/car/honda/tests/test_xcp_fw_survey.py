@@ -13,6 +13,7 @@ from opendbc.car.honda.values import HondaFlags
 from opendbc.car.structs import car
 from openpilot.cereal import log as capnp_log
 from openpilot.selfdrive.pandad import can_list_to_can_capnp
+from openpilot.starpilot.car.honda import xcp_auto_setup
 from openpilot.starpilot.car.honda.extract_xcp_survey_from_rlog import extract_survey_from_targets
 import openpilot.starpilot.car.honda.xcp_fw_survey as survey_mod
 from openpilot.starpilot.car.honda.xcp_fw_survey import (
@@ -136,9 +137,23 @@ class _SurveyResponder:
 
 
 def test_fw_layout_resolution_and_fail_closed_gate():
-  assert len(_ARRAY_B_LAYOUT_BY_FW) == 12
+  assert len(_ARRAY_B_LAYOUT_BY_FW) == 19
+  thr = _ARRAY_B_LAYOUT_BY_FW["36802-THR-A220"]
+  assert (thr.array_b_base, thr.rec0, thr.kin_offset, thr.lat_offset) == (0x4003928C, 0x4003929C, 16, 22)
   tny = _ARRAY_B_LAYOUT_BY_FW["36802-TNY-A030"]
   assert (tny.array_b_base, tny.rec0, tny.kin_offset, tny.lat_offset) == (0x400360FC, 0x4003610C, 16, 22)
+  a050 = _ARRAY_B_LAYOUT_BY_FW["36802-TLA-A050"]
+  assert (a050.array_b_base, a050.rec0, a050.kin_offset, a050.lat_offset) == (0x40034478, 0x40034480, 18, 24)
+  a080 = _ARRAY_B_LAYOUT_BY_FW["36802-TLA-A080"]
+  assert (a080.array_b_base, a080.rec0, a080.kin_offset, a080.lat_offset) == (0x400333E8, 0x400333F0, 18, 24)
+  twa080 = _ARRAY_B_LAYOUT_BY_FW["36802-TWA-A080"]
+  assert (twa080.array_b_base, twa080.rec0, twa080.kin_offset, twa080.lat_offset) == (0x40035074, 0x4003507C, 18, 24)
+  twa330 = _ARRAY_B_LAYOUT_BY_FW["36802-TWA-A330"]
+  assert (twa330.array_b_base, twa330.rec0, twa330.kin_offset, twa330.lat_offset) == (0x400363AC, 0x400363BC, 16, 22)
+  tgv060 = _ARRAY_B_LAYOUT_BY_FW["36802-TGV-A060"]
+  assert (tgv060.array_b_base, tgv060.rec0, tgv060.kin_offset, tgv060.lat_offset) == (0x400381AC, 0x400381BC, 16, 22)
+  tva160 = _ARRAY_B_LAYOUT_BY_FW["36802-TVA-A160"]
+  assert (tva160.array_b_base, tva160.rec0, tva160.kin_offset, tva160.lat_offset) == (0x40034F94, 0x40034F9C, 18, 24)
   for fw_name, expected in _ARRAY_B_LAYOUT_BY_FW.items():
     with car.CarParams.from_bytes(_make_cp_bytes(radar_fw=fw_name)) as cp:
       assert _extract_fwd_radar_fw(cp) == fw_name
@@ -302,6 +317,7 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
   events: list[tuple[str, dict]] = []
   monkeypatch.setattr(survey_mod.cloudlog, "event", lambda name, **kw: events.append((name, kw)))
   monkeypatch.setattr(survey_mod, "SURVEY_CTOR_PAGES", (0xA8000, 0xA9000))
+  xcp_auto_setup.write_state(xcp_auto_setup.DIR, fw="36802-TVA-A199", unlocked=True, survey="needed")  # the connected radar's unlock
 
   blob = bytes(_make_fake_flash_window(array_b_base=0x40034FA0, total_size=5456, anchor_off=0x0900))
   banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A199_XCPD").ljust(BANNER_LEN, b"\x00")
@@ -315,6 +331,9 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
   class _MsgMod:
     def sub_sock(self, topic: str, **_kw):
       return topic
+
+    def PubMaster(self, topics: list[str]):
+      return SimpleNamespace(send=lambda *_a, **_k: None)
 
     def recv_one_or_none(self, sock: str):
       if sock == "carState" and not car_state_sent[0]:
@@ -363,3 +382,83 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
   # Every 0xF4 read stayed strictly inside application flash (no SRAM Array B reads)
   for _a, pkt, _b in sender.sent:
     validate_survey_cto(pkt)
+
+
+class _DeadRegionResponder(_SurveyResponder):
+  """Silently drops SHORT_UPLOADs that overlap [lo, hi), like a radar with an unreadable flash region."""
+
+  def __init__(self, banner: bytes, flash_pages: dict[int, bytes], dead: tuple[int, int]) -> None:
+    super().__init__(banner, flash_pages)
+    self.dead = dead
+
+  def send(self, addr: int, data: bytes, bus: int) -> bool:
+    pkt = bytes(data)
+    if pkt[0] == 0xF4:
+      mem_addr = int.from_bytes(pkt[4:8], "big")
+      if mem_addr < self.dead[1] and mem_addr + pkt[1] > self.dead[0]:
+        self.sent.append((addr, pkt, bus))
+        return True  # no reply -> survey times out on this chunk
+    return super().send(addr, data, bus)
+
+
+def test_survey_midpage_failure_abandons_page_and_records_later_page(monkeypatch, tmp_path):
+  events: list[tuple[str, dict]] = []
+  monkeypatch.setattr(survey_mod.cloudlog, "event", lambda name, **kw: events.append((name, kw)))
+
+  blob = bytes(_make_fake_flash_window(array_b_base=0x40034FA0, total_size=5456, anchor_off=0x0900))
+  banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A199_DEAD").ljust(BANNER_LEN, b"\x00")
+  sender = _DeadRegionResponder(banner, {0xA8000: blob[:PAGE_SIZE]}, dead=(0xA7B80, 0xA7C00))
+  out = tmp_path / "backup.json"
+
+  with car.CarParams.from_bytes(_make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A199")) as cp:
+    sv = XcpFwSurvey(
+      cp, sender=sender, sender_lock_path=None, pages_to_scan=(0xA7000, 0xA8000), survey_out_path=out
+    )
+    t = 1_000_000_000
+    sv.arm_tx(t)
+    t += 600_000_000
+    for _ in range(20000):
+      can_in = list(sender.can_queue)
+      sender.can_queue.clear()
+      sv.step_io(can_in, t, v_ego=0.0, standstill=True)
+      t += 15_000_000
+      if sv.done:
+        break
+
+    assert sv.done
+    assert sv.status_reason == "complete"  # 0xA8000 alone yielded the anchor; failed page did not abort the run
+    assert sv._failed_pages == [0xA7000]
+    assert 0xA8000 in sv._pages and 0xA7000 not in sv._pages
+    assert sv._cur_page is None and not sv._cur_page_buf
+    saved = json.loads(out.read_text())
+    assert saved["failed_pages"] == ["0xa7000"]
+    assert [p["page_addr"] for p in saved["pages"]] == ["0xa8000"]
+    done = [kw for n, kw in events if n == "xcp_fw_survey_done"]
+    assert done and done[-1]["failed_pages"] == ["0xa7000"]
+    sv.close()
+
+
+def test_survey_all_pages_unreadable_finalizes_partial_not_abort(monkeypatch, tmp_path):
+  monkeypatch.setattr(survey_mod.cloudlog, "event", lambda name, **kw: None)
+  banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A199_DEAD").ljust(BANNER_LEN, b"\x00")
+  sender = _DeadRegionResponder(banner, {}, dead=(0xA7000, 0xA9000))
+  out = tmp_path / "backup.json"
+  with car.CarParams.from_bytes(_make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A199")) as cp:
+    sv = XcpFwSurvey(
+      cp, sender=sender, sender_lock_path=None, pages_to_scan=(0xA7000, 0xA8000), survey_out_path=out
+    )
+    t = 1_000_000_000
+    sv.arm_tx(t)
+    t += 600_000_000
+    for _ in range(20000):
+      can_in = list(sender.can_queue)
+      sender.can_queue.clear()
+      sv.step_io(can_in, t, v_ego=0.0, standstill=True)
+      t += 15_000_000
+      if sv.done:
+        break
+    assert sv.done and sv.status_reason == "complete_partial"
+    assert sv._failed_pages == [0xA7000, 0xA8000]
+    saved = json.loads(out.read_text())
+    assert saved["status"] == "complete_partial" and saved["pages"] == [] and saved["banner_sha256"]
+    sv.close()

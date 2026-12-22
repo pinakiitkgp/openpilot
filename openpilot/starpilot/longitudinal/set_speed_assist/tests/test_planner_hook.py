@@ -324,42 +324,6 @@ class HookTests:
       self.assertEqual(boost_state(now.planner.accel_boost), boost_state(before.planner.accel_boost))
 
   @over_cars(*BOTH_CARS)
-  def test_accel_boost_toggle_resets_boost_and_leaves_set_speed_assist_available(self, cp):
-    with self.new(cp, False) as run:
-      enabled = True
-      params = Mock()
-      params.get.side_effect = lambda key, return_default: enabled
-      run.planner.accel_boost.params = params
-      args = {'personality': AGGRESSIVE, 'a_desired': .15}
-      first = run.step(0, **args)
-      self.assertGreater(first['published'], 0.)
-
-      enabled = False
-      for tick in range(1, 41):
-        off = run.step(tick, **args)
-      self.assertEqual(off['published'], 0.)
-      self.assertEqual(off['candidate'], off['args']['a_model'])
-      self.assertEqual(run.planner.accel_boost.bias_filter.x, 0.)
-      self.assertFalse(run.planner.accel_boost.plan_ahead_filter.initialized)
-      if self.kind == 'starpilot':
-        self.assertEqual(run.planner.personality_accel_boost.bias_filter.x, 0.)
-        self.assertFalse(run.planner.personality_accel_boost.plan_ahead_filter.initialized)
-
-      enabled = True
-      for tick in range(41, 81):
-        restored = run.step(tick, **args)
-      self.assertGreater(restored['published'], 0.)
-
-      enabled = False
-      run.params.values['SetSpeedAssist'] = True
-      for tick in range(81, 141):
-        assist = run.step(tick, **args)
-      self.assertEqual(assist['published'], 0.)
-      self.assertTrue(assist['owned'])
-      self.assertGreater(assist['candidate'], assist['args']['a_model'])
-      params.get.assert_called_with('AccelBoost', return_default=True)
-
-  @over_cars(*BOTH_CARS)
   def test_param_on_publishes_zero_and_leaves_accel_boost_alone(self, cp):
     # (b) Accel Boost is never called: its state stays at the initial one even where it would have boosted
     with self.new(cp, True) as run, self.new(cp, None) as before:
@@ -467,7 +431,6 @@ class TestStarPilotPlannerHook(HookTests, unittest.TestCase):
     for traffic_mode in (False, True):
       planner = starpilot_planner.LongitudinalPlanner(cp, init_v=V_EGO)
       planner.set_speed_assist = SetSpeedAssistController(params=FakeParams(SetSpeedAssist=True), dt=.05)
-      planner.accel_boost.poll_enabled = Mock(return_value=True)
       sm, now = make_frame(0, a_desired=.15, personality=AGGRESSIVE)
       with (patch.object(starpilot_planner, 'set_speed_assist_candidate', REAL_HOOK['starpilot']),
             patch.object(planner.personality_accel_boost, 'update', wraps=planner.personality_accel_boost.update) as personality,

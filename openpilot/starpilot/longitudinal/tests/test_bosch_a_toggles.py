@@ -323,9 +323,9 @@ class TestUpstreamPlanner(unittest.TestCase):
          patch.object(plannerd.messaging, 'SubMaster', return_value=SM()):
       with self.assertRaises(InterruptedError):
         plannerd.main()
-    # 7.1.0's upstream plannerd passes its Developer Tuning; no Bosch-A toggle reaches the planner
+    # 7.1.0's upstream plannerd passes its Developer Tuning and the Faster Lead Takeoff port; no Bosch-A toggle reaches the planner
     self.assertEqual(len(calls), 1)
-    self.assertEqual(set(calls[0]), {'developer_tuning'})
+    self.assertEqual(set(calls[0]), {'developer_tuning', 'lead_takeoff'})
     self.assertFalse(hasattr(plannerd, 'read_bosch_a_toggles'))
 
 

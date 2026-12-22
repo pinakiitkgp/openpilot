@@ -9,6 +9,8 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, pedal_crc, qualified
 from opendbc.car.honda.values import CAR, DBC, HondaFlags
 
+pytestmark = pytest.mark.usefixtures("stock_pid_startup")
+
 IDENTITIES = (
   CAR.ACURA_ILX, CAR.HONDA_CRV, CAR.HONDA_CRV_EU, CAR.HONDA_CRV_SA,
   CAR.HONDA_FIT, CAR.HONDA_FREED, CAR.HONDA_HRV, CAR.HONDA_CLARITY,

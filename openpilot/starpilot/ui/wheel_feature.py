@@ -6,9 +6,10 @@ from openpilot.starpilot.car.hyundai.stock_slc_settings import slc_configurable
 from openpilot.starpilot.conditional_mode.manual import ioniq6_media_eligible
 from openpilot.starpilot.feature_capabilities import lateral_supported
 from openpilot.starpilot.controllers.wheel_actions import (
-  ACTIONS, ACTION_VALUES, DEFAULTS, FACTORY_CRUISE_KEYS, KEYS, PADDLE_KEY, RETIRED_MODE_ACTION, SCREEN_OFF_ACTION,
-  button_reported, eligible, paddle_bookmark_available,
+  ACTIONS, ACTION_VALUES, CYCLE_FOLLOW_DISTANCE, FACTORY_CRUISE_KEYS, KEYS, PADDLE_KEY, RETIRED_MODE_ACTION, SCREEN_OFF_ACTION,
+  button_reported, eligible, paddle_bookmark_available, saved_action,
 )
+from openpilot.starpilot.longitudinal.crv_follow_distance import eligible as crv_follow_eligible
 from openpilot.starpilot.longitudinal.sp_planner_only import button_action_label, starpilot_planner_selected
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
@@ -89,6 +90,9 @@ class WheelFeature:
     if self.owner.longitudinal_available():
       codes.update((1, 2, 10, 14))
       codes.add(6)
+      if key == "DistanceButtonControl" and crv_follow_eligible(cp, configuration_longitudinal=self.owner.configuration_longitudinal()):
+        codes.remove(1)
+        codes.add(CYCLE_FOLLOW_DISTANCE)
     if lateral_supported(cp):
       codes.add(7)
     if not policy.fixed_cruise_buttons and policy.settings_supported:
@@ -134,8 +138,10 @@ class WheelFeature:
       if not choices:
         continue
       raw, readable = read_saved(self.owner.params, key, 8)
-      number = DEFAULTS.get(key, 0) if raw is None else int(raw) if raw in ACTION_VALUES else -1
-      selected = "Off" if number == RETIRED_MODE_ACTION else next(
+      number = saved_action(key, raw, cp, configuration_longitudinal=self.owner.configuration_longitudinal())
+      if number is None:
+        number = -1
+      selected = next(
         (button_action_label(name, code, starpilot_selected) for name, code in ACTIONS.items() if code == number), None)
       factory_cruise_button = key in FACTORY_CRUISE_KEYS and number == 10 and slc_configurable(cp, self.owner.params)
       if factory_cruise_button:

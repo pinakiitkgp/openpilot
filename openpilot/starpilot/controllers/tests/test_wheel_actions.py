@@ -2,6 +2,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from opendbc.car import gen_empty_fingerprint
+from opendbc.car.honda.interface import CarInterface as HondaInterface
+from opendbc.car.honda.values import CAR as HONDA
 from opendbc.car.structs import car
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
@@ -9,7 +12,8 @@ from openpilot.selfdrive.car.card import Car
 from openpilot.selfdrive.car.tests.publication_fixture import initialize_publication_sources
 from openpilot.selfdrive.car.cruise import CRUISE_LONG_PRESS, VCruiseHelper
 from openpilot.selfdrive.car.tests.test_hyundai_aol import candidate
-from openpilot.starpilot.controllers.wheel_actions import ACTIONS, KEYS, SCREEN_OFF_ACTION, WheelConsumer, WheelPublisher, capture
+from openpilot.starpilot.conditional_mode.manual import read_button_map
+from openpilot.starpilot.controllers.wheel_actions import ACTIONS, CYCLE_FOLLOW_DISTANCE, KEYS, SCREEN_OFF_ACTION, WheelConsumer, WheelPublisher, capture
 
 
 TYPE = car.CarState.ButtonEvent.Type
@@ -53,7 +57,8 @@ def context(tmp_path):
 
 def test_exact_catalog_and_missing_vs_saved_off(context):
   params, _ = context
-  assert sorted(ACTIONS.values()) == [*range(5), *range(6, 16)]
+  assert sorted(ACTIONS.values()) == [*range(5), *range(6, 17)]
+  assert ACTIONS["Cycle follow distance"] == CYCLE_FOLLOW_DISTANCE
   assert ACTIONS["Toggle Screen Off"] == SCREEN_OFF_ACTION
   assert len(KEYS) == 15
   assert capture(params)['DistanceButtonControl'] == 1
@@ -63,6 +68,21 @@ def test_exact_catalog_and_missing_vs_saved_off(context):
   assert capture(params)['VeryLongDistanceButtonControl'] == 6
   params.put('DistanceButtonControl', 0, block=True)
   assert capture(params)['DistanceButtonControl'] == 0
+
+
+@pytest.mark.parametrize('saved', [None, 1, CYCLE_FOLLOW_DISTANCE])
+def test_crv_distance_short_sends_follow_gap_for_default_and_saved_assignments(context, saved):
+  params, _ = context
+  cp = HondaInterface.get_params(HONDA.HONDA_CRV_5G, gen_empty_fingerprint(), [], True, False, False)
+  if saved is not None:
+    params.put('DistanceButtonControl', saved, block=True)
+  assert read_button_map(params, cp=cp) is not None
+  owner = WheelPublisher(params)
+  owner.observe(params, cp, state(), now_ns=NOW, drive_id=DRIVE)
+  owner.observe(params, cp, state(True), now_ns=NOW + 10_000_000, drive_id=DRIVE)
+  assert owner.observe(params, cp, state(False), now_ns=NOW + 20_000_000, drive_id=DRIVE) == (
+    ('DistanceButtonControl', CYCLE_FOLLOW_DISTANCE),)
+  assert owner.suppress_distance_release
 
 
 def test_screen_off_is_directly_assignable_without_longitudinal_control(context):

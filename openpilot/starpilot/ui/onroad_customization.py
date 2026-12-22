@@ -21,6 +21,7 @@ from openpilot.starpilot.ui.onroad_favorites_geometry import shelf_metadata
 
 PARAM_KEY = "OnroadCustomizations"
 MAX_BYTES = 16384
+COMPACT_DISPLAY_SWITCHES = ("showDrivingModelName", "showJetlinkIcons")
 # Legacy saved layouts retain this field even though the paired speed widget uses fixed alignment.
 SPEED_ALIGNMENTS = ("left", "center", "right")
 PALETTE = {"cardFill": "#000000A6", "cardBorder": "#C4CDD0B4", "text": "#FFFFFFFF"}
@@ -470,7 +471,8 @@ def customization_metadata():
 
 
 def default_document():
-  return {"version": 23, "clock24Hour": False, "reduceMotion": False, "palette": dict(PALETTE), "roadColors": {profile: {} for profile in PROFILES},
+  return {"version": 23, "clock24Hour": False, "reduceMotion": False, **dict.fromkeys(COMPACT_DISPLAY_SWITCHES, True),
+          "palette": dict(PALETTE), "roadColors": {profile: {} for profile in PROFILES},
           "widgetColors": {profile: {} for profile in PROFILES}, "layouts": {
     profile: {key: {**widget["default"], **({"size": WIDGET_SIZES[key][profile][1]} if key in WIDGET_SIZES else {})}
               for key, widget in data["widgets"].items()}
@@ -644,6 +646,11 @@ def validate_document(value):
     fields.add('reduceMotion')
     if type(value['reduceMotion']) is not bool:
       raise ValueError('Invalid motion preference')
+  for key in COMPACT_DISPLAY_SWITCHES:
+    if key in value:
+      fields.add(key)
+      if type(value[key]) is not bool:
+        raise ValueError('Invalid compact display preference')
   for key in ('reduceBorderAnimations', 'disableBorderAnimations'):
     if key in value:
       fields.add(key)
@@ -926,6 +933,9 @@ def validate_document(value):
   if value.get('hideCurrentSpeed') is True:
     result['hideCurrentSpeed'] = True
   result['reduceMotion'] = value.get('reduceMotion', False)
+  for key in COMPACT_DISPLAY_SWITCHES:
+    if key in value:
+      result[key] = value[key]
   if 'borderWidth' in value:
     result['borderWidth'] = value['borderWidth']
   if 'clock24Hour' in value:

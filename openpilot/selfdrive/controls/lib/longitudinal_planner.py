@@ -711,7 +711,7 @@ class LongitudinalPlanner:
       driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
     extra_boost_model = encouraged_model
     personality_model = output_a_target_e2e
-    if (self.set_speed_assist_active or not accel_boost_enabled or boost_blocked or relaxed or traffic_mode is True or
+    if (self.set_speed_assist_active or boost_blocked or relaxed or traffic_mode is True or
         self.personality_boost_scale == 0.0):
       self.personality_accel_boost.reset()
     else:

@@ -105,9 +105,9 @@ DESCRIPTIONS = {
   'CustomCruise': 'Sets how much a short cruise-button press changes the set speed.',
   'CustomCruiseLong': 'Sets how much holding a cruise button changes the set speed.',
   'ReverseCruise': 'Swaps the Toyota short-press and held-press cruise-speed increments.',
-  'ForceStops': ('StarPilot planner only · Adds stopping assistance at detected traffic lights and stop signs. Press the ' +
+  'ForceStops': ('Both planners · Adds stopping assistance at detected traffic lights and stop signs. Press the ' +
                  'accelerator to continue when safe.'),
-  'ForceStopDistanceOffset': ('StarPilot planner only · Adjusts the stopping point for Enhanced Stops. Positive values stop farther ' +
+  'ForceStopDistanceOffset': ('Both planners · Adjusts the stopping point for Enhanced Stops. Positive values stop farther ' +
                               'forward. Negative values stop earlier.'),
   'LeadApproachBuffer': ('StarPilot planner only · Gradually increases the following gap as you approach a slower or braking ' +
                          'vehicle.'),

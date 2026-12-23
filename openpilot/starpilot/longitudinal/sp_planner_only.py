@@ -15,9 +15,9 @@ NOTE = "Only with the StarPilot planner"
 PARTIAL_NOTE = "Partly works without the StarPilot planner"
 
 # Row keys that do nothing (or less than they say) with the upstream planner.
-# ForceStops and SetSpeedAssist are deliberately absent: they apply to both planners. lane_change:close_gap and
-# lane_change:close_gap_seconds are absent too: upstream/lane_change_gap_port.py runs them on the upstream planner (not under ICBM,
-# which always plans with the StarPilot planner).
+# ForceStops, SetSpeedAssist, CoastDownhills and DownhillSpeedSurplus are deliberately absent: they apply to both planners.
+# lane_change:close_gap and lane_change:close_gap_seconds are absent too: upstream/lane_change_gap_port.py runs them on
+# the upstream planner (not under ICBM, which always plans with the StarPilot planner).
 SP_ONLY_KEYS = frozenset((
   "ConvergeToSetSpeed",
   "RelaxedPersonalityBoost", "StandardPersonalityBoost", "AggressivePersonalityBoost", "TrafficPersonalityBoost",
@@ -27,7 +27,6 @@ SP_ONLY_KEYS = frozenset((
   *(key for name in NAMES for key in SCALARS[name]),
   "LeadApproachBuffer",
   "CurveSpeedController", "CurveSpeedControllerNoLead", "CurveComfortFloor",
-  "CoastDownhills", "DownhillSpeedSurplus",
   "GreenLightAlert", "LeadDepartingAlert",
 ))
 SP_PARTIAL_KEYS = frozenset({"FasterLeadTakeoff"})

@@ -148,10 +148,12 @@ LEAD_GATE_FADE_OUT_S = 0.5
 LEAD_GATE_FADE_IN_S = 2.0
 RADAR_LEAD_FADE_IN_S = 0.5
 
+HORIZON = 10.0  # s
 T_IDXS = np.asarray(ModelConstants.T_IDXS)
+HORIZON_MASK = T_IDXS <= HORIZON
 CURVE_LOOKAHEAD_MASK = T_IDXS < CURVE_LOOKAHEAD_TIME
 MODEL_SLOWDOWN_MASK = T_IDXS < MODEL_SLOWDOWN_HORIZON
-PREVIEW_MASK = (T_IDXS >= MODEL_SLOWDOWN_HORIZON) & (T_IDXS <= 10.)
+PREVIEW_MASK = (T_IDXS >= MODEL_SLOWDOWN_HORIZON) & (T_IDXS <= HORIZON)
 
 
 def preview_fade(v_ego: float, vel: np.ndarray) -> float:
@@ -181,6 +183,14 @@ def position_predicts_launch(position, v_ego: float) -> bool:
   # Integrate a linear rise to each of the short-term speed thresholds.
   required = np.asarray(PROMPT_LAUNCH_TIMES) * (max(0., v_ego) + .5 * np.asarray(PROMPT_LAUNCH_SPEED_GAIN))
   return bool(np.all(np.interp(PROMPT_LAUNCH_TIMES, times, distances) - distances[0] >= required))
+
+
+def lateral_accel_ahead(vel: np.ndarray, yaw_rate: np.ndarray, v_ego: float, steer_lat_accel: float) -> float:
+  """The road's bend ahead as a lateral acceleration at the current speed (m/s^2): the model path's largest curvature over
+  HORIZON times v_ego^2, or the measured one if larger. Shared with follow_gate.py; vel and yaw_rate are the model's
+  IDX_N arrays, already checked finite."""
+  kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[HORIZON_MASK]))
+  return max(abs(steer_lat_accel), kappa_ahead * v_ego ** 2)
 
 
 def lead_confirmed(sm, lead) -> bool:

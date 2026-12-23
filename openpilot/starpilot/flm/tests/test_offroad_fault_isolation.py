@@ -315,6 +315,18 @@ class TestRouteFaultIsolation(unittest.TestCase):
       self.assertEqual(worker.run_once()['completed_route'], good)
       self.assertIsNone(params.get(KEY))
 
+  def test_latest_drive_is_reviewed_in_a_folder_of_several_thousand_segments(self):
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory) / 'logs'
+      name, _, _ = recording(root, 18)
+      for number in range(2100):
+        folder = root / f'{0x100 + number // 100:08x}--bbbbbbbbbb--{number % 100}'
+        folder.mkdir()
+        (folder / 'rlog.zst').touch()
+      _, worker = self.setup_worker(directory, name)
+      self.assertEqual(len(route_inventory(root)['routes']), 22)
+      self.assertEqual(worker.run_once()['completed_route'], name)
+
   def test_global_scan_limit_and_cancellation_are_not_route_corruption(self):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory) / 'logs'

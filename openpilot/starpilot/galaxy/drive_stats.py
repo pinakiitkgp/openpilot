@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta, tzinfo
 import hashlib
 import json
@@ -14,9 +14,10 @@ import stat
 import threading
 import time
 
+from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import min_date, system_time_valid
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
-from openpilot.starpilot.galaxy.drive_analysis import ANALYSIS_VERSION, recording_inventory
+from openpilot.starpilot.galaxy.drive_analysis import ANALYSIS_VERSION, recording_inventory, route_listing
 from openpilot.starpilot.storage import galaxy_storage_root
 
 SOURCE_LIMITATIONS = frozenset({'Route has no observed duration', 'End of route was not recorded',
@@ -25,7 +26,8 @@ SOURCE_LIMITATIONS = frozenset({'Route has no observed duration', 'End of route 
 SCHEMA_VERSION = 1
 MAX_CACHED_ROUTES = 5000
 MAX_CACHE_BYTES = 4_000_000
-MAX_SCAN_ROUTES = 100
+# Routes checked for changes in one scan; a larger library takes turns.
+MAX_SCAN_ROUTES = 1000
 MAX_ANALYSES_PER_SCAN = 2
 SCAN_INTERVAL_SECONDS = 60
 RETRY_SECONDS = 300
@@ -97,7 +99,7 @@ def _has_stats(record):
   return record.get('complete') is True or record.get('partial') is True
 
 
-def _route_signature(root: Path, route: dict, allowed: Callable[[], bool] = lambda: True) -> tuple[str, dict]:
+def _route_signature(root: Path, route: dict, allowed: Callable[[], bool] = lambda: True, names: Iterable[str] | None = None) -> tuple[str, dict]:
   parts = []
   manifest = {}
   for segment in route.get('segments', []):
@@ -114,7 +116,7 @@ def _route_signature(root: Path, route: dict, allowed: Callable[[], bool] = lamb
   # History intentionally omits locked/empty directories. Keep those sources in
   # the signature so their repair, deletion, or newly acquired lock retries the
   # same route and replaces its partial coverage.
-  inventory = recording_inventory(root, route.get('routeId', ''), allowed)
+  inventory = recording_inventory(root, route.get('routeId', ''), allowed, names)
   encoded = json.dumps((parts, inventory), sort_keys=True, separators=(',', ':')).encode()
   source = hashlib.sha256(encoded + json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
   return source, manifest
@@ -185,7 +187,8 @@ class DriveStatsOwner:
     self.root = Path(root) if root is not None else None
     self.store = Path(store) if store is not None else galaxy_storage_root() / 'drive-stats.json'
     self.history = history if history is not None else DriveHistory(self.root, max_segments_per_route=MAX_STATS_SEGMENTS_PER_ROUTE,
-                                                                    max_segments=MAX_ROOT_ENTRIES)
+                                                                    max_segments=MAX_ROOT_ENTRIES, max_routes=MAX_ROOT_ENTRIES,
+                                                                    permitted=self._allowed)
     self.root = Path(self.history.root) if self.root is None else self.root
     if analyzer is None:
       from openpilot.starpilot.galaxy.drive_analysis import analyze_recorded_route
@@ -207,11 +210,13 @@ class DriveStatsOwner:
     self._records: dict[str, dict] = {}
     self._failures: dict[str, dict] = {}
     self._scan_incomplete = False
+    self._logged_incomplete = False
     self._scanned = False
     self._truncated = False
     self._corrupt = False
+    self._saved = b''
     self._pending = 0
-    self._cursor = 0
+    self._attempted: set[str] = set()
     self._inventory_cursor = 0
     self._legacy_imported = False
     self._legacy_totals = {}
@@ -332,6 +337,9 @@ class DriveStatsOwner:
     encoded = json.dumps(payload, separators=(',', ':'), allow_nan=False).encode()
     if len(encoded) > MAX_CACHE_BYTES:
       raise OSError('Drive statistics cache exceeds storage limit')
+    digest = hashlib.sha256(encoded).digest()
+    if digest == self._saved and self.store.is_file():
+      return  # Nothing new: do not rewrite the whole history every parked minute.
     temporary = self.store.with_name(f'.{self.store.name}.{os.getpid()}.{threading.get_ident()}.tmp')
     try:
       fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -346,6 +354,7 @@ class DriveStatsOwner:
       finally:
         os.close(directory_fd)
       self._corrupt = False
+      self._saved = digest
     finally:
       try:
         temporary.unlink()
@@ -395,6 +404,16 @@ class DriveStatsOwner:
       end = min(start + MAX_SCAN_ROUTES, len(ordered))
       self._inventory_cursor = end if end < len(ordered) else 0
       candidates = []
+      # One walk of the folder serves every route below; each analysis still verifies its own route against a fresh one.
+      listing = {}
+      try:
+        if ordered:
+          listing = route_listing(self.root, self._allowed)
+      except Exception:
+        ordered = []  # No route can be verified, so none is analyzed.
+        if self._allowed():
+          with self._lock:
+            self._scan_incomplete = True
       for route in ordered[start:end]:
         if not self._allowed():
           break
@@ -402,8 +421,10 @@ class DriveStatsOwner:
         if type(route_id) is not str or len(route_id) > 180:
           continue
         try:
-          signature, manifest = _route_signature(self.root, route, self._allowed)
+          signature, manifest = _route_signature(self.root, route, self._allowed, listing.get(route_id, ()))
         except Exception:
+          if not self._allowed():
+            break  # A drive starting or shutdown is not an unreadable recording.
           # An unreadable/racy route cannot prevent analysis of other drives.
           # Retry its inventory on the next scan; no unverifiable stats publish.
           with self._lock:
@@ -417,7 +438,7 @@ class DriveStatsOwner:
           if (existing and existing.get('sourceSignature') == signature and _has_stats(existing) and
               existing.get('analysisVersion', 0) >= ANALYSIS_VERSION):
             continue
-          if (existing and existing.get('complete') and manifest != existing.get('sourceManifest') and
+          if (existing and _has_stats(existing) and manifest != existing.get('sourceManifest') and
               _only_deleted_sources(existing, manifest, root=self.root, route_id=route_id)):
             prior_signature = existing['sourceSignature']
             existing['sourceSignature'] = signature
@@ -434,12 +455,12 @@ class DriveStatsOwner:
           candidates.append((route, route_id, signature, manifest))
       with self._lock:
         self._pending = len(candidates)
-      if candidates:
-        start = self._cursor % len(candidates)
-        candidates = candidates[start:] + candidates[:start]
-      attempted = 0
-      for offset, (route, route_id, signature, manifest) in enumerate(candidates):
-        if not self._allowed() or attempted >= MAX_ANALYSES_PER_SCAN:
+      # Newest first, so this week is right long before all time is. A drive tried in the last scan and still
+      # waiting goes behind the others, so it cannot hold them up.
+      candidates.sort(key=lambda candidate: candidate[1] in self._attempted)
+      self._attempted = set()
+      for route, route_id, signature, manifest in candidates:
+        if not self._allowed() or len(self._attempted) >= MAX_ANALYSES_PER_SCAN:
           break
         with self._lock:
           existing = self._records.get(route_id)
@@ -454,8 +475,7 @@ class DriveStatsOwner:
             except OSError:
               self._records[route_id] = prior
               raise
-        attempted += 1
-        self._cursor = (start + offset + 1) % len(candidates)
+        self._attempted.add(route_id)
         try:
           result = self.analyzer(self.root, route, permitted=self._allowed)
           if _route_signature(self.root, route, self._allowed) != (signature, manifest):
@@ -510,10 +530,18 @@ class DriveStatsOwner:
             self._pending = max(0, self._pending - 1)
       with self._lock:
         if not self._closed.is_set():
+          self._bound()
           self._save()
     except Exception:
-      with self._lock:
-        self._scan_incomplete = True
+      if self._allowed():  # A drive starting or shutdown is not an unreadable folder.
+        with self._lock:
+          self._scan_incomplete = True
+    if self._allowed() and self._scan_incomplete != self._logged_incomplete:
+      self._logged_incomplete = self._scan_incomplete
+      if self._scan_incomplete:
+        cloudlog.warning('Galaxy drive history: scan incomplete, some drives are not counted')
+      else:
+        cloudlog.info('Galaxy drive history: scan complete again')
 
   def _drop_failures_stamped_before_the_clock_was_set(self):
     # A failure recorded on a not-yet-set clock is retried as new: its firstAt otherwise ages it out of retries.
@@ -535,17 +563,26 @@ class DriveStatsOwner:
             'reason': str(reason)[:200]}
 
   def _bound(self):
-    estimated = 1000 + sum(len(key) + len(json.dumps(record, separators=(',', ':'))) + 8
-                           for key, record in self._records.items())
+    def size(record):
+      return len(record['routeId']) + len(json.dumps(record, separators=(',', ':'))) + 8
+    estimated = 1000 + len(json.dumps(self._failures, separators=(',', ':'))) + sum(map(size, self._records.values()))
     limit = max(1000, MAX_CACHE_BYTES - 1000)
     if len(self._records) <= MAX_CACHED_ROUTES and estimated <= limit:
       return
-    ordered = sorted(self._records.values(), key=lambda r: (r.get('startTime') or 0, r['routeId']))
-    for record in ordered:
+    ordered = sorted(self._records, key=lambda key: (self._records[key].get('startTime') or 0, key))
+    # Most of a record is its list of source files, of use only while the recording is on the device.
+    # Give up the oldest lists before any drive.
+    for key in ordered:
+      if estimated <= limit:
+        break
+      if self._records[key].get('sourceManifest'):
+        estimated -= size(self._records[key])
+        self._records[key] = {**self._records[key], 'sourceManifest': None}
+        estimated += size(self._records[key])
+    for key in ordered:
       if len(self._records) <= MAX_CACHED_ROUTES and estimated <= limit:
         break
-      del self._records[record['routeId']]
-      estimated -= len(record['routeId']) + len(json.dumps(record, separators=(',', ':'))) + 8
+      estimated -= size(self._records.pop(key))
       self._truncated = True
 
   def _start(self):

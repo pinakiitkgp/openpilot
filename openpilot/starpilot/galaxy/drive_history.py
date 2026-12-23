@@ -7,6 +7,7 @@ is an inventory snapshot, not a claim that recordings decode or stats exist.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import fcntl
 import os
 from pathlib import Path
@@ -16,7 +17,8 @@ import stat
 from openpilot.common.hardware.hw import Paths
 from openpilot.starpilot.connect.provider import PROVIDERS, recording_provider, route_url
 
-MAX_ROOT_ENTRIES = 2048
+# One entry per recorded minute: a 1 TB drive holds several thousand.
+MAX_ROOT_ENTRIES = 32768
 MAX_ROUTES = 100
 MAX_SEGMENTS = 512
 MAX_SEGMENTS_PER_ROUTE = MAX_SEGMENTS
@@ -97,7 +99,8 @@ def _segment_files(root_fd: int, name: str) -> tuple[dict[str, bool] | None, boo
 
 class DriveHistory:
   def __init__(self, root: Path | None = None, *, max_segments_per_route: int = MAX_SEGMENTS_PER_ROUTE,
-               max_segments: int = MAX_SEGMENTS, max_routes: int = MAX_ROUTES):
+               max_segments: int = MAX_SEGMENTS, max_routes: int = MAX_ROUTES,
+               permitted: Callable[[], bool] = lambda: True):
     if type(max_segments_per_route) is not int or not 1 <= max_segments_per_route <= MAX_STATS_SEGMENTS_PER_ROUTE:
       raise ValueError('Invalid route segment limit')
     if type(max_segments) is not int or not max_segments_per_route <= max_segments <= MAX_ROOT_ENTRIES:
@@ -108,6 +111,7 @@ class DriveHistory:
     self.max_segments_per_route = max_segments_per_route
     self.max_segments = max_segments
     self.max_routes = max_routes
+    self.permitted = permitted
 
   def delete_videos(self, name: object) -> dict:
     return delete_segment_videos(self.root, name)
@@ -148,6 +152,8 @@ class DriveHistory:
       listed = []
       with os.scandir(root_fd) as entries:
         for scanned, entry in enumerate(entries, 1):
+          if not self.permitted():
+            raise DriveHistoryUnavailable
           if scanned > MAX_ROOT_ENTRIES:
             result['scanIncomplete'] = True
             break
@@ -165,6 +171,8 @@ class DriveHistory:
       listed.sort(key=lambda item: (-newest[item[1].group('route')], item[1].group('route'), len(item[1].group('number')),
                                     item[1].group('number')))
       for entry, matched, _ in listed:
+        if not self.permitted():
+          raise DriveHistoryUnavailable
         route_id = matched.group('route').replace('_', '|')
         number_text = matched.group('number')
         if len(number_text) > 6:

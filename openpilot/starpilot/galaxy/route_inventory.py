@@ -11,11 +11,10 @@ import stat
 from openpilot.common.hardware.hw import Paths
 from openpilot.starpilot.connect.provider import PROVIDERS, ROUTE_MARKER
 from openpilot.starpilot.galaxy.drive_history import (
-  DIR_FLAGS, FILE_KINDS, FILES, MAX_ROUTES, MAX_SEGMENT_ENTRIES, ROUTE, SEGMENT_NAME, DriveHistory, _same_directory,
+  DIR_FLAGS, FILE_KINDS, FILES, MAX_ROOT_ENTRIES, MAX_ROUTES, MAX_SEGMENT_ENTRIES, ROUTE, SEGMENT_NAME, DriveHistory, _same_directory,
 )
 from openpilot.starpilot.galaxy.recording_library import RecordingLibrary, display_name
 
-MAX_ROOT_ENTRIES = 32768
 MAX_ROUTE_SEGMENTS = 512
 MAX_CATALOG_SEGMENTS = 512
 _ROUTE_ENTRY = re.compile(rf'(?P<route>{ROUTE})--.*\Z')

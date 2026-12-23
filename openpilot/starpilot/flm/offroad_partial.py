@@ -12,16 +12,18 @@ from openpilot.starpilot.flm.offroad_route import (
   RouteInputError, RouteInputCancelled, route_reader, source_revisions, _reading_progress,
 )
 from openpilot.starpilot.galaxy.drive_analysis import _route_names, _closed_source, _Incomplete
-from openpilot.starpilot.galaxy.drive_history import _segment_files, DIR_FLAGS, SEGMENT_NAME, MAX_ROOT_ENTRIES
+from openpilot.starpilot.galaxy.drive_history import _segment_files, DIR_FLAGS, SEGMENT_NAME
 
 MAX_LONG_REVIEW_SEGMENTS = 32
+# A partial recording gets one row for each number up to its last segment, present or not.
+MAX_SEGMENT_NUMBERS = 2048
 
 
 def partial_inventory(root, route_id, *, permitted, selected_segment=None):
   if type(route_id) is not str or not LOCAL_ID.fullmatch(route_id):
     raise RouteInputError(route_id, 'Original local partial recording required')
   if selected_segment is not None:
-    if type(selected_segment) is not int or not 0 <= selected_segment < MAX_ROOT_ENTRIES:
+    if type(selected_segment) is not int or not 0 <= selected_segment < MAX_SEGMENT_NUMBERS:
       raise ValueError('Choose one recording segment')
     name = f'{route_id}--{selected_segment}'
     fd = os.open(root, DIR_FLAGS)
@@ -39,7 +41,7 @@ def partial_inventory(root, route_id, *, permitted, selected_segment=None):
     match = SEGMENT_NAME.fullmatch(name)
     assert match is not None
     number = int(match.group('number'))
-    if number >= MAX_ROOT_ENTRIES:
+    if number >= MAX_SEGMENT_NUMBERS:
       raise RouteInputError(route_id, 'Partial recording exceeds the inventory bound')
     if number in numbers:
       raise RouteInputError(route_id, 'Duplicate original segment number')

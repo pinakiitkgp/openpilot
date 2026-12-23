@@ -106,6 +106,14 @@ class DriveHistoryTest(unittest.TestCase):
     self.assertTrue(result['scanIncomplete'])
     self.assertNotIn('00000009--bbbbbbbbbb', [r['routeId'] for r in result['routes']])
 
+  def test_snapshot_stops_when_permission_is_lost(self):
+    for n in range(4):
+      self.segment(f'{n:08x}--aaaaaaaaaa--0', 'rlog.zst')
+    for checks in (2, 6):  # while listing the folder, then while reading the segments
+      permitted = iter([True] * checks)
+      with self.assertRaises(drive_history.DriveHistoryUnavailable):
+        drive_history.DriveHistory(self.root, permitted=lambda left=permitted: next(left, False)).snapshot()
+
   def test_default_includes_long_route_and_explicit_limit_remains_bounded(self):
     route_id = '2026-09-25--12-00-00'
     for number in range(129):
@@ -132,7 +140,7 @@ class DriveHistoryTest(unittest.TestCase):
     self.assertFalse(stats['scanIncomplete'])
     self.assertEqual([(route['routeId'], route['segmentCount']) for route in stats['routes']],
                      [(long_id, 512), (short_id, 1)])
-    for invalid in (True, 0, 2049):
+    for invalid in (True, 0, drive_history.MAX_ROOT_ENTRIES + 1):
       with self.assertRaises(ValueError):
         drive_history.DriveHistory(self.root, max_segments_per_route=512, max_segments=invalid)
 
@@ -158,7 +166,7 @@ class DriveHistoryTest(unittest.TestCase):
     expanded = drive_history.DriveHistory(self.root, max_routes=2048).snapshot()
     self.assertFalse(expanded['scanIncomplete'])
     self.assertEqual(len(expanded['routes']), 101)
-    for invalid in (True, 0, -1, 2049):
+    for invalid in (True, 0, -1, drive_history.MAX_ROOT_ENTRIES + 1):
       with self.assertRaises(ValueError):
         drive_history.DriveHistory(self.root, max_routes=invalid)
 

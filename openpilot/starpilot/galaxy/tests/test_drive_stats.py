@@ -4,13 +4,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 import copy
 import json
+import shutil
 import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
 
-from openpilot.starpilot.galaxy import drive_stats
+from openpilot.starpilot.galaxy import drive_analysis, drive_history, drive_stats
 from openpilot.starpilot.galaxy.drive_stats import DriveStatsOwner, MAX_CACHED_ROUTES
 
 NOW = datetime(2026, 9, 27, 12, tzinfo=UTC).timestamp()
@@ -46,10 +47,10 @@ class DriveStatsTest(unittest.TestCase):
     owner = self.owner(analyzer=mock.Mock(wraps=analyzed))
     signature = drive_stats._route_signature
 
-    def inspect(root, selected, allowed=lambda: True):
+    def inspect(root, selected, *args):
       if selected['routeId'] == 'abc':
         raise OSError('unreadable recording directory')
-      return signature(root, selected, allowed)
+      return signature(root, selected, *args)
 
     with mock.patch.object(drive_stats, '_route_signature', side_effect=inspect):
       owner._run()
@@ -377,7 +378,8 @@ class DriveStatsTest(unittest.TestCase):
     owner = DriveStatsOwner(root=self.root, store=self.store, analyzer=analyzed, permitted=lambda: False)
     self.addCleanup(owner.close)
     self.assertEqual(owner.history.max_segments_per_route, 512)
-    self.assertEqual(owner.history.max_segments, 2048)
+    self.assertEqual(owner.history.max_segments, 32768)
+    self.assertEqual(owner.history.max_routes, 32768)
 
   def test_cleaned_logs_retain_complete_records_and_changed_logs_invalidate(self):
     segment = self.root / 'abc--0'
@@ -812,6 +814,178 @@ class DriveStatsTest(unittest.TestCase):
       bounded._bound()
       self.assertEqual(len(bounded._records), MAX_CACHED_ROUTES)
       self.assertTrue(bounded._truncated)
+
+  def test_byte_limit_gives_up_old_source_lists_before_any_drive(self):
+    owner = self.owner()
+    manifest = {f'segment--{number}/rlog.zst': [1, number, 3, 4, 5] for number in range(20)}
+    for index in range(10):
+      record = analyzed(None, {'routeId': f'route-{index}'}, lambda: True)
+      record.update(startTime=NOW - 1000 + index, ignored=False, sourceSignature='x', sourceManifest=manifest)
+      owner._records[record['routeId']] = record
+    with owner._lock, mock.patch.object(drive_stats, 'MAX_CACHE_BYTES', 9000):
+      owner._bound()
+      owner._save()
+    restored = self.owner()
+    self.assertEqual(restored.snapshot()['totals']['drives'], 10)
+    self.assertFalse(restored.snapshot()['coverage']['truncated'])
+    self.assertIsNone(restored._records['route-0']['sourceManifest'])
+    self.assertEqual(restored._records['route-9']['sourceManifest'], manifest)
+
+  def test_scan_without_news_leaves_the_saved_history_alone(self):
+    owner = self.owner()
+    owner._run()
+    before = self.store.stat().st_ino
+    owner._run()
+    self.assertEqual(self.store.stat().st_ino, before)
+    self.store.unlink()   # a lost file is written again
+    owner._run()
+    self.assertEqual(self.owner().snapshot()['totals'], owner.snapshot()['totals'])
+    owner.ignore('abc', True, lambda: True)   # and so is a change
+    self.assertTrue(json.loads(self.store.read_bytes())['routes']['abc']['ignored'])
+
+
+class LargeLibraryTest(unittest.TestCase):
+  """The owner reads real folders through its own DriveHistory; only decoding is replaced."""
+
+  def setUp(self):
+    temp = tempfile.TemporaryDirectory()
+    self.addCleanup(temp.cleanup)
+    self.root = Path(temp.name) / 'logs'
+    self.root.mkdir()
+    self.store = Path(temp.name) / 'state' / 'drive-stats.json'
+
+  def segments(self, counter, count=1):
+    name = f'{counter:08x}--0123456789'
+    for number in range(count):
+      folder = self.root / f'{name}--{number}'
+      folder.mkdir()
+      (folder / 'qlog.zst').touch()
+    return name
+
+  def owner(self, analyzer=analyzed, permitted=lambda: True):
+    owner = DriveStatsOwner(root=self.root, store=self.store, analyzer=analyzer, permitted=permitted,
+                            clock=lambda: NOW, clock_valid=lambda: True)
+    self.addCleanup(owner.close)
+    return owner
+
+  def test_newest_drives_count_in_a_folder_of_several_thousand_segments(self):
+    names = [self.segments(counter, 420) for counter in range(5)]
+    owner = self.owner()
+    owner._run()
+    self.assertEqual(set(owner._records), set(names[-2:]))
+    self.assertFalse(owner._scan_incomplete)
+    self.assertEqual(owner.snapshot()['week']['drives'], 2)
+    self.assertEqual(owner.snapshot()['analysis']['pending'], 3)
+
+  def test_drives_older_than_the_newest_hundred_are_counted(self):
+    names = [self.segments(counter) for counter in range(130)]
+    owner = self.owner()
+    for done in (2, 4, 6):
+      owner._run()
+      self.assertEqual(set(owner._records), set(names[-done:]), 'newest drives come first')
+    with mock.patch.object(drive_stats, 'MAX_ANALYSES_PER_SCAN', 200), mock.patch.object(drive_stats.os, 'fsync'):
+      owner._run()
+    self.assertEqual(owner.snapshot()['totals']['drives'], 130)
+    self.assertFalse(owner._scan_incomplete)
+    self.assertEqual(self.owner().snapshot()['totals']['drives'], 130)
+
+  def test_folder_above_the_limit_is_refused_and_logged_once(self):
+    self.assertEqual(drive_history.MAX_ROOT_ENTRIES, 32768)
+    for counter in range(5):
+      last = self.segments(counter)
+    analyzer = mock.Mock(wraps=analyzed)
+    owner = self.owner(analyzer)
+    with mock.patch.object(drive_history, 'MAX_ROOT_ENTRIES', 4), mock.patch.object(drive_analysis, 'MAX_ROOT_ENTRIES', 4), \
+         mock.patch.object(drive_stats, 'cloudlog') as log:
+      owner._run()
+      owner._run()
+      analyzer.assert_not_called()
+      self.assertTrue(json.loads(self.store.read_text())['scanIncomplete'])
+      log.warning.assert_called_once()
+      self.assertNotIn('--', str(log.warning.call_args), 'no route names in the log')
+      shutil.rmtree(self.root / f'{last}--0')
+      owner._run()
+      owner._run()
+      log.warning.assert_called_once()
+      log.info.assert_called_once()
+    self.assertFalse(owner._scan_incomplete)
+    self.assertEqual(len(owner._records), 4)
+
+  def test_folder_is_walked_once_for_all_routes(self):
+    for counter in range(6):
+      self.segments(counter)
+    owner = self.owner()
+    with mock.patch.object(drive_stats, 'MAX_ANALYSES_PER_SCAN', 6):
+      owner._run()
+    with mock.patch.object(drive_analysis, '_segments', wraps=drive_analysis._segments) as walks:
+      owner._run()
+    self.assertEqual(walks.call_count, 1)
+
+  def test_segment_deleted_after_the_listing_skips_only_its_drive(self):
+    names = [self.segments(counter) for counter in range(2)]
+    listing = drive_stats.route_listing
+
+    def then_deleted(*args):
+      result = listing(*args)
+      shutil.rmtree(self.root / f'{names[1]}--0')
+      return result
+
+    owner = self.owner()
+    with mock.patch.object(drive_stats, 'route_listing', side_effect=then_deleted):
+      owner._run()
+    self.assertEqual(set(owner._records), {names[0]})
+    self.assertTrue(owner._scan_incomplete)
+
+  def test_listed_segment_replaced_by_a_link_is_not_followed(self):
+    name = self.segments(1)
+    (self.root / f'{name}--0').rename(self.root / 'elsewhere')
+    (self.root / f'{name}--0').symlink_to(self.root / 'elsewhere', target_is_directory=True)
+    with self.assertRaises(drive_analysis._Incomplete):
+      drive_analysis.recording_inventory(self.root, name, lambda: True, [f'{name}--0'])
+
+  def test_partly_deleted_partial_drive_keeps_its_statistics(self):
+    name = self.segments(1, 3)
+    analyzer = mock.Mock(side_effect=lambda *args, **kwargs: {
+      **analyzed(*args, **kwargs), 'complete': False, 'partial': True, 'reason': 'End of route was not recorded'})
+    owner = self.owner(analyzer)
+    owner._run()
+    for number in range(3):
+      shutil.rmtree(self.root / f'{name}--{number}')
+      owner._run()
+      self.assertEqual(owner.snapshot()['totals']['drives'], 1)
+    analyzer.assert_called_once()
+
+  def test_drives_that_keep_changing_do_not_hold_up_older_ones(self):
+    names = [self.segments(counter) for counter in range(4)]
+
+    def changing(root, selected, permitted):
+      if selected['routeId'] in names[2:]:
+        with (root / selected['segments'][0]['segmentName'] / 'qlog.zst').open('ab') as log:
+          log.write(b'x')
+      return analyzed(root, selected, permitted)
+
+    owner = self.owner(changing)
+    owner._run()
+    self.assertEqual(owner._records, {})
+    owner._run()
+    self.assertEqual(set(owner._records), set(names[:2]))
+
+  def test_drive_starting_during_a_scan_is_not_an_incomplete_scan(self):
+    self.segments(1)
+    parked = [True]
+    listing = drive_stats.route_listing
+
+    def drive_starts(root, allowed):
+      parked[0] = False
+      return listing(root, lambda: False)
+
+    owner = self.owner(permitted=lambda: parked[0])
+    owner.monotonic = iter(range(1000)).__next__
+    with mock.patch.object(drive_stats, 'route_listing', side_effect=drive_starts), mock.patch.object(drive_stats, 'cloudlog') as log:
+      owner._run()
+    self.assertFalse(owner._scan_incomplete)
+    self.assertEqual(owner._records, {})
+    log.warning.assert_not_called()
 
 
 if __name__ == '__main__':

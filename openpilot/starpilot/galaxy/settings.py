@@ -35,6 +35,7 @@ from openpilot.starpilot.ui.feature_settings_state import (
   FeatureRow, FeatureSettingsRequest, SettingLevel, setting_levels, FEATURE_CONFIRM_ACTIONS, is_heading, is_long_confirm_action, row_change, row_default,
 )
 from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.ui.feature_defaults import ACCEL_BOOST_KEY, NUDGE_KEY, SET_SPEED_ASSIST_KEY
 from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY, LOCKED_VALUE
 from openpilot.starpilot.car.honda.xcp_auto_setup import locked_message as xcp_locked_message
 from openpilot.starpilot.galaxy.device_settings import CALIBRATION_RESET, DRIVER_MONITORING_RESET, KEY as VOACC_KEY, HOLD_KEY, DeviceSettingsOwner
@@ -492,7 +493,7 @@ def icbm_open_long_keys() -> frozenset[str]:
   from openpilot.starpilot.longitudinal.downhill_coast import KEY as downhill, SURPLUS_KEY
   suffixes = ("Follow", "FollowHigh", "JerkAcceleration", "JerkDeceleration", "JerkSpeed", "JerkSpeedDecrease", "JerkDanger")
   names = ("Aggressive", "Standard", "Relaxed")
-  return frozenset((planner, "ForceStops", "ForceStopDistanceOffset", lead_approach, lead_takeoff, nudge, set_speed_assist,
+  return frozenset((planner, "ForceStops", "ForceStopDistanceOffset", lead_approach, lead_takeoff, ACCEL_BOOST_KEY, nudge, set_speed_assist,
                     downhill, SURPLUS_KEY, *ICBM_CRUISE_STEP_KEYS, *(BOOST_STRENGTH_KEYS[name.lower()] for name in names),
                     *(name + suffix for name in names for suffix in suffixes)))
 
@@ -590,6 +591,11 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return f"Set lane centering strength to {level:.2f}? 5 is normal."
   if key == "UseStarPilotLongitudinalPlanner":
     return f"Select {request.value} for {row.label.lower()}? The selected planner starts with the next driving process."
+  if request.value == "On":
+    if key in (ACCEL_BOOST_KEY, NUDGE_KEY):
+      return f"Turn on {row.label}? This turns off Set Speed Assist."
+    if key == SET_SPEED_ASSIST_KEY:
+      return "Turn on Set Speed Assist? This turns off Accel Boost and Add Extra Boost."
   if _xcp_locked(row):
     return xcp_locked_message()
   if key == XCP_AUTO_SETUP_KEY:

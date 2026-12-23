@@ -52,6 +52,11 @@ def manager_init() -> None:
     except OSError:
       cloudlog.exception("Could not clear stale Save Me request")
   params = Params()
+  from openpilot.starpilot.longitudinal.boost_preferences import migrate_accel_boost
+  try:
+    migrate_accel_boost(params)
+  except (OSError, ValueError, RuntimeError):
+    cloudlog.exception("Could not migrate PBM Accel Boost")
   # rename vfn's older setting names before 7.0's first-start migration would archive them as unknown keys
   from openpilot.starpilot.honda_eps_settings import migrate_honda_eps_param_names
   try:

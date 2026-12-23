@@ -307,6 +307,36 @@ class HookTests:
       self.assertGreater(out['output'], out['args']['a_model'])
       self.assertLessEqual(out['output'], min(out['args']['a_mpc'], out['args']['a_cruise']) + EPS)
 
+  @over_cars('crv')
+  def test_crv_boost_switch_clears_filters_and_allows_neither(self, cp):
+    from openpilot.starpilot.longitudinal.boost_preferences import BoostPreferences
+    with tempfile.TemporaryDirectory() as directory, self.new(cp, False) as run:
+      prefs = BoostPreferences(Params(directory))
+      run.planner.accel_boost.preferences = prefs
+      args = dict(personality=AGGRESSIVE, a_desired=.15)
+      self.assertGreater(run.step(0, **args)['published'], 0.)
+      prefs.path.write_bytes(b'0')
+      for tick in range(1, 41):
+        off = run.step(tick, **args)
+      self.assertFalse(off['owned'])
+      self.assertEqual(off['published'], 0.)
+      self.assertEqual(off['candidate'], off['args']['a_model'])
+      self.assertEqual(run.planner.accel_boost.bias_filter.x, 0.)
+      self.assertFalse(run.planner.accel_boost.plan_ahead_filter.initialized)
+      if self.kind == 'starpilot':
+        self.assertFalse(run.planner.personality_accel_boost.plan_ahead_filter.initialized)
+      run.params.values['SetSpeedAssist'] = True
+      for tick in range(41, 101):
+        assist = run.step(tick, **args)
+      self.assertTrue(assist['owned'])
+      self.assertEqual(assist['published'], 0.)
+      self.assertGreater(assist['candidate'], assist['args']['a_model'])
+      run.params.values['SetSpeedAssist'] = False
+      prefs.path.write_bytes(b'1')
+      for tick in range(101, 201):
+        restored = run.step(tick, **args)
+      self.assertGreater(restored['published'], 0.)
+
   @over_cars(*BOTH_CARS)
   def test_param_off_is_what_the_planner_did_before(self, cp):
     # (a) a scripted sequence with boosts: aggressive personality (initial boost), gas while eligible

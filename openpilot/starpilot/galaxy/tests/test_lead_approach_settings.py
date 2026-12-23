@@ -183,3 +183,73 @@ def test_galaxy_boost_slider_round_trip_and_planner_preference(tmp_path):
   Path(params.get_param_path(BOOST_STRENGTH_KEYS["relaxed"])).write_bytes(b"201")
   assert not viewer.sample(4_000_000_000)
   assert viewer.boost_strengths["relaxed"] == viewer.boost_scales["relaxed"] == 0.
+
+
+@pytest.mark.parametrize("starpilot", [False, True], ids=["stock", "starpilot"])
+def test_crv_boost_assist_and_neither(tmp_path, starpilot):
+  from openpilot.common.params import ParamKeyFlag
+  from openpilot.starpilot.longitudinal.boost_preferences import BoostPreferences
+
+  params = Params(str(tmp_path))
+  params.put_bool("UseStarPilotLongitudinalPlanner", starpilot, block=True)
+  cp = CarInterface.get_non_essential_params(CAR.HONDA_CRV_5G)
+  cp.openpilotLongitudinalControl = True
+  context = SimpleNamespace(sample=lambda: AuthorityContext(True, cp, b"crv-cp"))
+  gateway = SettingsGateway(params, context, clock=lambda: 10.0)
+
+  def change(label, value):
+    page, index, row = page_row(gateway, label)
+    assert row["available"] and row["value"] != value
+    intent = gateway.preview(page["view"], index, 0, "session", b"generation", value=value)
+    assert gateway.confirm(intent["intent"], "session", b"generation")
+
+  def check(boost, assist):
+    for label, enabled in (("Accel Boost", boost), ("Set Speed Assist", assist)):
+      row = page_row(gateway, label)[2]
+      assert row["available"] and row["value"] == ("On" if enabled else "Off")
+    assert page_row(gateway, "Add Extra Boost")[2]["available"] is starpilot
+    assert BoostPreferences(params).enabled() is boost
+    assert params.get_bool("SetSpeedAssist") is assist
+
+  check(True, False)
+  change("Set Speed Assist", "On")
+  check(False, True)
+  assert params.get("ConvergeToSetSpeed") is False
+  change("Accel Boost", "On")
+  check(True, False)
+  change("Accel Boost", "Off")
+  check(False, False)
+  params.clear_all(ParamKeyFlag.CLEAR_ON_MANAGER_START)
+  params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)
+  assert not BoostPreferences(Params(str(tmp_path))).enabled()
+  change("Set Speed Assist", "On")
+  change("Set Speed Assist", "Off")
+  check(False, False)
+
+  # A stale request must not turn its rival off, even if it was valid at preview time.
+  page, index, _ = page_row(gateway, "Set Speed Assist")
+  intent = gateway.preview(page["view"], index, 0, "session", b"generation", value="On")
+  change("Accel Boost", "On")
+  params.remove("SetSpeedAssist")
+  assert not gateway.confirm(intent["intent"], "session", b"generation")
+  check(True, False)
+  params.put_bool("SetSpeedAssist", True, block=True)
+  assert page_row(gateway, "Accel Boost")[2]["value"] == "Off"
+  change("Set Speed Assist", "Off")
+  check(False, False)
+
+
+def test_old_pbm_off_survives_prebuilt_cleanup(tmp_path):
+  from openpilot.common.params import ParamKeyFlag
+  from openpilot.starpilot.longitudinal.boost_preferences import BoostPreferences, migrate_accel_boost
+
+  params = Params(str(tmp_path))
+  legacy = Path(params.get_param_path("AccelBoost"))
+  legacy.write_bytes(b"0")
+  migrate_accel_boost(params)
+  legacy.write_bytes(b"1")
+  migrate_accel_boost(params)
+  params.clear_all(ParamKeyFlag.CLEAR_ON_MANAGER_START)
+  assert not BoostPreferences(params).enabled()
+  BoostPreferences(params).path.write_bytes(b"invalid")
+  assert not BoostPreferences(params).enabled()

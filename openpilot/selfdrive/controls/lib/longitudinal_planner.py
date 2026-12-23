@@ -673,9 +673,11 @@ class LongitudinalPlanner:
     )
     # Set Speed Assist is chosen before Add Extra Boost (below) so that, with both on (or while its lift still eases out),
     # Set Speed Assist wins and Add Extra Boost is inert. Nothing between here and the old site reads or changes its inputs.
+    accel_boost_enabled = self.accel_boost.poll_enabled()
     unboosted_e2e = output_a_target_e2e
     manual_model, self.set_speed_assist_active = set_speed_assist_candidate(
-      self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
+      self.set_speed_assist, self.accel_boost, sm, accel_boost_enabled=accel_boost_enabled,
+      a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
       a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
       is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
       should_stop=(output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or
@@ -711,7 +713,7 @@ class LongitudinalPlanner:
       driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
     extra_boost_model = encouraged_model
     personality_model = output_a_target_e2e
-    if (self.set_speed_assist_active or boost_blocked or relaxed or traffic_mode is True or
+    if (self.set_speed_assist_active or not accel_boost_enabled or boost_blocked or relaxed or traffic_mode is True or
         self.personality_boost_scale == 0.0):
       self.personality_accel_boost.reset()
     else:
@@ -719,10 +721,7 @@ class LongitudinalPlanner:
       scale = self.personality_boost_scale if output_a_target_e2e > 0.0 else min(self.personality_boost_scale, 1.0)
       personality_model = output_a_target_e2e + scale * (boosted_model - output_a_target_e2e)
       encouraged_model = max(personality_model, encouraged_model)
-    # Set Speed Assist (param SetSpeedAssist, default off) or Accel Boost, never both: with it off and no lift left to
-    # ease out this is exactly the Accel Boost call. is_e2e is the condition below under which the e2e candidate is
-    # taken (experimentalMode); a_mpc is the MPC candidate above at the planner's action time; v_target is v_cruise
-    # after every ceiling, the target of get_cruise_accel. The Experimental Speed Nudge floor still takes the max.
+    # The hook returns the unboosted model when both switches are off. Extra Boost is a separate preference.
     if not self.set_speed_assist_active:
       # AccelBoost is the same comma personality boost as PersonalityAccelBoost above; give it StarPilot's per-personality
       # Extra Boost scale too, or the max() below would hold the boost at 100% whenever the scale is set lower.

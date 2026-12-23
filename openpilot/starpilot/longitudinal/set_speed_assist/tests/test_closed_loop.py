@@ -95,7 +95,9 @@ class TestClosedLoop(unittest.TestCase):
     lift = log[:, 3] - log[:, 2]
     jerk = np.diff(lift) / DT
     self.assertGreaterEqual(jerk.min(), -LIFT_FALL - 1e-6)
-    self.assertLessEqual(jerk.max(), op_long_cruise_jerk(0.) + 1e-6)
+    # The logged speed is the input to the next update.
+    limit = np.array([op_long_cruise_jerk(speed) for speed in log[:-1, 1]])
+    self.assertTrue(np.all(jerk <= limit + 1e-6))
     self.assertGreaterEqual(lift.min(), 0.)
 
   def test_yields_to_a_slowdown_within_half_a_second(self):

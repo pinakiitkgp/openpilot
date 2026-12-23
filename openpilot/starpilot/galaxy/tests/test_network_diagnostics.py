@@ -2,6 +2,7 @@
 
 import ast
 from base64 import b64decode
+import contextlib
 from io import BytesIO
 from zipfile import ZipFile
 from pathlib import Path
@@ -205,7 +206,8 @@ class TestNetworkDiagnostics(unittest.TestCase):
       pages.append(page)
       return SimpleNamespace(title=page, rows=[SimpleNamespace(label='Setting', value='Shown', source=b'not-public')])
 
-    owner = SimpleNamespace(lock=threading.Lock(), context=SimpleNamespace(sample=lambda: ctx), _state=state)
+    owner = SimpleNamespace(lock=threading.Lock(), context=SimpleNamespace(sample=lambda: ctx), _state=state,
+                            plain_settings=contextlib.nullcontext)
     result = namespace['diagnostics'](owner)
     self.assertEqual(pages, ['torque', 'torque/developer', 'lane', 'lane_change', 'aol', 'profiles', 'slc', 'curve'])
     self.assertEqual(result['sections'][0]['rows'], [{'label': 'Setting', 'value': 'Shown'}])

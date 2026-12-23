@@ -321,6 +321,7 @@ class BoschLongitudinal:
     self.params = params
     self.pitch = 0.0
     self.pitch_valid = False
+    self.pitch_fresh = False
     self.hill_pitch = 0.0  # guarded pitch for the hill term (issue #305): clipped and slew limited from self.pitch
     self.hill_pitch_seeded = False
     wind_tune = WIND_LEARN_TUNE.get(cp.carFingerprint)
@@ -468,9 +469,10 @@ class BoschLongitudinal:
     self.bosch_wind_factor_before_gasmax = self.bosch_wind_factor
 
   def observe_orientation(self, orientation):
-    self.pitch_valid = len(orientation) == 3 and math.isfinite(orientation[1])
-    if self.pitch_valid:
+    self.pitch_fresh = len(orientation) == 3 and math.isfinite(orientation[1])
+    if self.pitch_fresh:
       self.pitch = orientation[1]
+      self.pitch_valid = True
 
   def _update_launch_window(self, stopping: bool, long_active: bool, gas_pressed: bool, brake_pressed: bool, v_ego: float):
     """Launch window: open at a controlled stop, ends FREEZE_S after first motion, or at once on driver input."""
@@ -624,7 +626,7 @@ class BoschLongitudinal:
       self.gas = self._crv_launch_gas(CC, CS.out, now_nanos, lookup_gas, rate_limited)
       # Match hondacan's actual gas gate. A ramped or clipped gas command cannot identify the full lookup.
       car = CS.out
-      eligible = (now_nanos is not None and self.pitch_valid and CC.longActive and actuators.longControlState == LongCtrlState.pid and
+      eligible = (now_nanos is not None and self.pitch_fresh and self.pitch_valid and CC.longActive and actuators.longControlState == LongCtrlState.pid and
                   car.canValid and not car.canTimeout and not car.standstill and not car.gasPressed and not car.brakePressed and
                   not self.bosch_braking and not self.coast_withhold and min_gas < gas_pedal_force < self.params.BOSCH_ACCEL_MAX and
                   self.accel < self.params.BOSCH_ACCEL_MAX and self.gas == lookup_gas and
@@ -646,7 +648,7 @@ class BoschLongitudinal:
     self.crv_launch_accel = self.accel
     if (edge is None or edge.ramp_s != BOSCH_A_LAUNCH_GAS_RAMP_S or edge.release_s >= edge.ramp_s or
         self.bosch_braking or now_ns is None or not CC.longActive or CC.actuators.longControlState != LongCtrlState.pid or
-        not self.pitch_valid or not car.canValid or car.canTimeout or car.gasPressed or car.brakePressed or
+        not (self.pitch_fresh and self.pitch_valid) or not car.canValid or car.canTimeout or car.gasPressed or car.brakePressed or
         self.accel <= 0.0 or self.accel < previous_accel - 0.05 or not math.isfinite(lookup)):
       self.crv_launch_ns = None
       return self.gas

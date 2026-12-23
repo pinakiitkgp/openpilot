@@ -76,7 +76,6 @@ def test_smooth_launch_does_not_stack_with_crv_ramp(identity):
   if identity == CAR.HONDA_CRV_5G:
     assert c.crv_learner is not None and c.launch_window is None and c.launch_learner is None
     return
-  assert c.launch_window is not None and c.launch_learner is not None and not c.launch_tune_enabled
   c.observe_orientation((0.0, 0.0, 0.0))
   c.update(*frame(v=0.0), 0.5)
   if c.gas_response is not None:

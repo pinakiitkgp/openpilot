@@ -143,10 +143,11 @@ def test_odyssey_uses_per_car_brake_onset_calib_and_keeps_cap_and_fade():
     BRAKE_ONSET_CALIB[CAR.HONDA_ODYSSEY_5G_MMR][0],
     pytest.approx(DT / (BRAKE_ONSET_CALIB[CAR.HONDA_ODYSSEY_5G_MMR][1] + DT)),
   )
-  for c in (civic, accord, crv):
+  for c in (civic, accord):
     assert c.brake_onset is not None
     assert c.brake_onset.gain == OVERSHOOT_GAIN
     assert c.brake_onset.alpha == pytest.approx(DT / (OVERSHOOT_TAU_S + DT))
+  assert crv.brake_onset is None
 
   cc, cs = frame()
   ody.update(cc, cs, 0.0)

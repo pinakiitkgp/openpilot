@@ -62,13 +62,25 @@ class TestOffroadConfigurationPages(unittest.TestCase):
               self.assertEqual([row[1] for row in expected[:2]], [False, False])
               self.assertEqual([row[1] for row in current[:2]], [True, True])
               expected = [(row[0], True, *row[2:]) for row in expected[:2]] + expected[2:]
-            if name == 'profiles':
-              # Saved configuration uses the native catalog; this preference is Galaxy-only.
-              label = 'Disengage on Accelerator Pedal'
+            if name == 'personalities':
+              # Saved configuration uses the native catalog; Driving Personality is Galaxy-only here.
+              label = 'Driving Personality'
               self.assertNotIn(label, [row[0] for row in expected])
               self.assertEqual([row for row in current if row[0] == label],
-                               [(label, True, ('Off', 'On'), 0.0, 0.0, 0.0)])
+                               [(label, True, ('Aggressive', 'Standard', 'Relaxed'), 0.0, 0.0, 0.0)])
               current = [row for row in current if row[0] != label]
+            if name == 'profiles':
+              # Saved configuration uses the native catalog; these rows are always exposed in Galaxy.
+              for row_spec in (
+                ('Experimental engage speed', True, (), 1.0, 30.0, 66.0),
+                ('Maximum Speed Above Set Speed', True, (), 1.0, 0.0, 25.0),
+                ('Driving Personality', True, ('Aggressive', 'Standard', 'Relaxed'), 0.0, 0.0, 0.0),
+                ('Disengage on Accelerator Pedal', True, ('Off', 'On'), 0.0, 0.0, 0.0),
+              ):
+                label = row_spec[0]
+                self.assertNotIn(label, [row[0] for row in expected])
+                self.assertEqual([row for row in current if row[0] == label], [row_spec])
+                current = [row for row in current if row[0] != label]
             self.assertEqual(expected, current)
         self.assert_no_car_cache()
 

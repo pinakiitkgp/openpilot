@@ -135,6 +135,25 @@ class TestUpstreamCurveSpeedPort(unittest.TestCase):
     self.assertTrue(obs.configured and obs.applied and obs.controlling and obs.curve_only)
     self.assertTrue(port.wheel_override_blocked())
 
+  def test_moderate_freeway_bend_matches_stock_without_masking_model_braking(self):
+    self.params.put_bool('CurveSpeedController', True, block=True)
+    port = curve_speed_port.create(self.params, self.cp, {}, replay=True)
+    self.addCleanup(port.close)
+    stock, with_csc = LongitudinalPlanner(self.cp), LongitudinalPlanner(self.cp)
+    for tick in range(60):
+      now = 10_000_000_000 + tick * 50_000_000
+      sm = _make_sm(now_ns=now, v_ego=33.5, v_cruise_kph=120.6, yaw_rate=0.075,
+                    e2e_accel=-1.0 if tick >= 35 else 0.0)
+      stock.update(sm, now_ns=now, drive_id=1)
+      port.refresh(now)
+      provider, results = port.prepare(sm, self.cp, now, drive_id=1)
+      with_csc.update(sm, curve_provider=provider, now_ns=now, drive_id=1)
+      status = port.finish(with_csc, sm, None, results, now_ns=now)
+      self.assertIsNone(results[0].ceiling_mps)
+      self.assertFalse(status.slcState.curve.applied)
+      self.assertAlmostEqual(stock.output_a_target, with_csc.output_a_target)
+    self.assertLess(with_csc.output_a_target, -0.5)
+
   def test_stronger_e2e_braking_wins_over_curve_ceiling(self):
     self.params.put_bool('CurveSpeedController', True, block=True)
     port = curve_speed_port.create(self.params, self.cp, {}, replay=True)

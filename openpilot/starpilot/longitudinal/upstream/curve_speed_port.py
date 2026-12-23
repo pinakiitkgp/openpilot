@@ -2,9 +2,8 @@
 
 The StarPilot plannerd (selfdrive/controls/plannerd.py) hosts CurvePreferenceHost, CurveHost, and
 CurveStatusPublisher, handing a post-MPC curve_provider to LongitudinalPlanner.update() and publishing
-diagnostics on slcState.curve. This module hosts those exact same components for the OP plannerd so
-CurveSpeedController, CurveSpeedControllerNoLead, CurveComfortFloor, and ShowCSCStatus work identically
-under the stock planner.
+diagnostics on slcState.curve. This module hosts those exact same components for the OP plannerd and
+qualifies broad bends against the stock lateral acceleration threshold before applying a new ceiling.
 
 Switch: the saved CurveSpeedController setting (read via feature_runtime.enabled(..., 'curve', ...);
 default off). create() returns None, and plannerd stays unchanged, unless the feature is enabled for
@@ -13,6 +12,7 @@ the current vehicle at startup.
 
 from collections import deque
 
+from openpilot.selfdrive.controls.lib.curve_speed import MAX_LAT_ACCEL
 from openpilot.starpilot.curve_speed.preferences import PreferenceHost as CurvePreferenceHost
 from openpilot.starpilot.curve_speed.runtime import DriverEvent as CurveDriverEvent
 from openpilot.starpilot.curve_speed.status import StatusPublisher as CurveStatusPublisher
@@ -28,6 +28,7 @@ class CurveSpeedPort:
   def __init__(self, params, *, replay: bool = False):
     self.preferences = CurvePreferenceHost(params)
     self.host = self.preferences.make_host(replay=replay)
+    self.host.runtime.entry_lateral_accel = MAX_LAT_ACCEL
     self.status = CurveStatusPublisher()
     self.pending = deque(maxlen=64)
 

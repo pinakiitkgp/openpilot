@@ -32,6 +32,7 @@ A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MIN = -1.2
+A_CURVE_MIN = -1.8
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 ALLOW_THROTTLE_THRESHOLD = 0.4
 MIN_ALLOW_THROTTLE_SPEED = 2.5
@@ -46,7 +47,7 @@ def get_coast_accel(pitch):
 
 def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle, *,
                      predicted_speed: float | None = None, downhill_error: float | None = None, jerk_limit=True,
-                     faster_takeoffs=False, a_min=A_CRUISE_MIN):
+                     faster_takeoffs=False, a_min=A_CRUISE_MIN, a_target_prev: float | None = None):
   # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3); faster_takeoffs: the StarPilot planner's raised cap
   max_accel = ACCEL_MAX if e2e else get_max_accel(v_ego)
   if faster_takeoffs:
@@ -71,7 +72,8 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
   if not jerk_limit:
     return float(target_accel)
   j_cruise = np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS)
-  target_accel = float(np.clip(target_accel, a_cruise_prev - j_cruise * dt, a_cruise_prev + j_cruise * dt))
+  decel_start = a_cruise_prev if a_target_prev is None else min(a_cruise_prev, a_target_prev)
+  target_accel = float(np.clip(target_accel, decel_start - j_cruise * dt, a_cruise_prev + j_cruise * dt))
 
   return min(target_accel, 0.) if downhill_error is not None else target_accel
 
@@ -285,6 +287,7 @@ class LongitudinalPlanner:
     self.last_curve_ceiling_applied = False
     if curve.effective_mps is not None:
       v_cruise = min(v_cruise, curve.effective_mps)
+      a_cruise_min = min(a_cruise_min, A_CURVE_MIN)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -339,6 +342,7 @@ class LongitudinalPlanner:
                                      self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
                                      accel_coast, self.allow_throttle, downhill_error=downhill_error,
                                      faster_takeoffs=faster_takeoffs, a_min=a_cruise_min,
+                                     a_target_prev=(float(a_prev) if curve.effective_mps is not None else None),
                                      predicted_speed=(self.v_desired_filter.x if ceiling.effective_mps is None and
                                                       curve.effective_mps is None and
                                                       not sm['controlsState'].forceDecel else None))

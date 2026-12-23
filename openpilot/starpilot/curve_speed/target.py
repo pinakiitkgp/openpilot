@@ -54,14 +54,39 @@ class CurveProfile:
     try:
       rates = tuple(model.orientationRate.z)
       velocities = tuple(model.velocity.x)
-      distances = tuple(model.position.x)
-      if (not len(rates) == len(velocities) == len(distances) or
-          any(not finite_number(v) or v < 0 for v in velocities) or any(not finite_number(rate) for rate in rates)):
+      xs = tuple(model.position.x)
+      if (not len(rates) == len(velocities) == len(xs) or
+          any(not finite_number(v) or v < 0 for v in velocities) or
+          any(not finite_number(rate) for rate in rates) or
+          any(not finite_number(x) for x in xs)):
         return None
       # The predicted origin can round slightly below zero (observed around
       # -7e-11 meters). Accept only sub-micrometer origin roundoff; the typed
       # profile still rejects negative future points and backwards geometry.
-      distances = normalized_origin(distances)
+      xs = normalized_origin(xs)
+      raw_y = getattr(model.position, 'y', None)
+      if raw_y is not None:
+        ys = tuple(raw_y)
+        if len(ys) != len(xs) or any(not finite_number(y) for y in ys):
+          return None
+        if not xs or xs[0] < 0.0:
+          return None
+        # Use cumulative 2D path arc length so >90-degree cloverleaf/loop paths stay
+        # monotonic when car-frame x bends back, while still rejecting true reversals.
+        arc = [float(xs[0])]
+        prev_dx, prev_dy = 1.0, 0.0
+        for i in range(1, len(xs)):
+          dx = xs[i] - xs[i - 1]
+          dy = ys[i] - ys[i - 1]
+          step = math.hypot(dx, dy)
+          if step > 0.0:
+            if dx * prev_dx + dy * prev_dy < 0.0:
+              return None
+            prev_dx, prev_dy = dx, dy
+          arc.append(arc[-1] + step)
+        distances = tuple(arc)
+      else:
+        distances = xs
       curvatures = tuple(min(abs(rate) / v, 0.1) if v >= 3.0 else 0.0 for rate, v in zip(rates, velocities, strict=True))
       return cls(curvatures, distances, observed_ns)
     except (AttributeError, TypeError, ValueError, OverflowError):

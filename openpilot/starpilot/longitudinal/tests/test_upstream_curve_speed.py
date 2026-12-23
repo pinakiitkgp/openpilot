@@ -150,9 +150,48 @@ class TestUpstreamCurveSpeedPort(unittest.TestCase):
       planner.update(sm, curve_provider=provider, now_ns=now, drive_id=2)
       port.finish(planner, sm, None, results, now_ns=now)
 
-    # E2E -2.5 m/s^2 is stronger than cruise A_CRUISE_MIN (-1.2), so E2E wins and curve is not attributed as winner.
+    # E2E -2.5 m/s^2 is stronger than curve A_CURVE_MIN (-1.8), so E2E wins and curve is not attributed as winner.
     self.assertFalse(planner.last_curve_ceiling_applied)
     self.assertLess(planner.output_a_target, -1.8)
+
+  def test_curve_handoff_seeds_from_active_decel_and_allows_curve_floor(self):
+    self.params.put_bool('CurveSpeedController', True, block=True)
+    port = curve_speed_port.create(self.params, self.cp, {}, replay=True)
+    self.addCleanup(port.close)
+    planner = LongitudinalPlanner(self.cp)
+
+    now = 25_000_000_000
+    # Phase 1: E2E mildly slowing on straight exit so v_ego < v_cruise and a_cruise winds positive.
+    for _ in range(30):
+      now += 50_000_000
+      sm = _make_sm(now_ns=now, v_ego=32.0, v_cruise_kph=120.0, yaw_rate=0.0, e2e_accel=-0.4)
+      port.refresh(now)
+      provider, results = port.prepare(sm, self.cp, now, drive_id=4)
+      planner.update(sm, curve_provider=provider, now_ns=now, drive_id=4)
+      port.finish(planner, sm, None, results, now_ns=now)
+    self.assertGreater(planner.a_cruise, 0.5)
+    self.assertLess(planner.output_a_target, -0.2)
+
+    # Phase 2: Sharp cloverleaf curvature appears (R ~ 65 m -> yaw_rate ~ 0.45 rad/s at 30 m/s).
+    # While TargetFilter ramps from ego+headroom down across v_ego, E2E keeps output_a_target negative
+    # while a_cruise sits positive; on the first frame ceiling < v_ego, handoff seeds braking directly
+    # from output_a_target (no multi-second ramp from positive a_cruise) and reaches A_CURVE_MIN (-1.8).
+    first_overspeed_a_cruise = None
+    for _ in range(60):
+      now += 50_000_000
+      sm = _make_sm(now_ns=now, v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.45, e2e_accel=-0.4)
+      port.refresh(now)
+      provider, results = port.prepare(sm, self.cp, now, drive_id=4)
+      planner.update(sm, curve_provider=provider, now_ns=now, drive_id=4)
+      port.finish(planner, sm, None, results, now_ns=now)
+      if results and results[0].ceiling_mps is not None and results[0].ceiling_mps < 30.0 and first_overspeed_a_cruise is None:
+        first_overspeed_a_cruise = planner.a_cruise
+
+    self.assertIsNotNone(first_overspeed_a_cruise)
+    self.assertLess(first_overspeed_a_cruise, 0.0)
+    self.assertTrue(planner.last_curve_ceiling_applied)
+    self.assertLess(planner.a_cruise, -1.5)
+    self.assertGreaterEqual(planner.a_cruise, -1.8001)
 
   def test_set_speed_assist_never_lifts_over_curve_slowdown(self):
     self.params.put_bool('CurveSpeedController', True, block=True)

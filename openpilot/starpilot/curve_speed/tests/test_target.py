@@ -106,6 +106,32 @@ class TestTarget(unittest.TestCase):
         model.position.x = distances
         self.assertIsNone(CurveProfile.from_model(model, 100))
 
+  def test_model_extraction_uses_2d_arc_length_for_cloverleaf_loops(self):
+    # Path curving >90 deg (like a cloverleaf loop): car-frame x bends back while y keeps advancing.
+    radius = 65.0
+    angles = [math.radians(a) for a in range(0, 130, 10)]
+    xs = [radius * math.sin(a) for a in angles]
+    ys = [radius * (1.0 - math.cos(a)) for a in angles]
+    self.assertLess(xs[-1], max(xs))  # confirms car-frame x reverses past 90 deg
+    model = SimpleNamespace(
+      orientationRate=SimpleNamespace(z=[15.0 / radius] * len(angles)),
+      velocity=SimpleNamespace(x=[15.0] * len(angles)),
+      position=SimpleNamespace(x=xs, y=ys),
+    )
+    profile = CurveProfile.from_model(model, 100)
+    self.assertIsNotNone(profile)
+    self.assertEqual(profile.distances[0], 0.0)
+    self.assertTrue(all(b > a for a, b in zip(profile.distances, profile.distances[1:], strict=False)))
+    # Arc length along 120 deg of R=65 m circle is ~136 m (chord sum slightly under).
+    self.assertAlmostEqual(profile.distances[-1], radius * math.radians(120), delta=1.0)
+    # Straight-line backwards geometry with y=0 must still be rejected.
+    bad = SimpleNamespace(
+      orientationRate=SimpleNamespace(z=[0.1, 0.1, 0.1]),
+      velocity=SimpleNamespace(x=[10.0, 10.0, 10.0]),
+      position=SimpleNamespace(x=[0.0, 10.0, 9.0], y=[0.0, 0.0, 0.0]),
+    )
+    self.assertIsNone(CurveProfile.from_model(bad, 100))
+
   def test_driver_reduction_is_immediate_ceiling_and_clock_gap_resets(self):
     target = TargetFilter()
     target.step(Envelope(35.0, 0.0), ego_mps=30.0, cruise_mps=35.0, dt=0.05)

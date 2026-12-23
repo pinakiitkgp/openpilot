@@ -393,8 +393,8 @@ class TestApproach(unittest.TestCase):
 
   def test_jerk_table_is_the_planners(self):
     from openpilot.selfdrive.controls.lib.longitudinal_planner import A_CRUISE_MAX_BP, J_CRUISE_VALS
-    self.assertEqual(c._OP_LONG_J_BP, A_CRUISE_MAX_BP)
-    self.assertEqual(c._OP_LONG_J_VALS, J_CRUISE_VALS)
+    np.testing.assert_array_equal(c._OP_LONG_J_BP, A_CRUISE_MAX_BP)
+    np.testing.assert_array_equal(c._OP_LONG_J_VALS, J_CRUISE_VALS)
     self.assertTrue(near(op_long_cruise_jerk(5.), 1.4))
 
 

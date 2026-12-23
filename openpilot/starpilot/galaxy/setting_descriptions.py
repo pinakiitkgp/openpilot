@@ -119,12 +119,15 @@ DESCRIPTIONS = {
   'RelaxedPersonalityBoostStrength': ('Sets how strongly End to End accelerates on clear roads. 0% leaves normal boost off. ' +
                                      'Add Extra Boost can still help return to set speed.'),
   'TrafficPersonalityBoost': 'Scales clear-road End to End assistance in Traffic Mode. 200% is the default and 0% is off.',
+  'LongitudinalPersonality': 'Selects Aggressive, Standard or Relaxed for following distance and acceleration behavior.',
+  'AccelBoost': ('Both planners · Adds acceleration on clear roads in Experimental mode based on driving personality. ' +
+                 'Turning this on turns off Set Speed Assist. You can leave both off.'),
   'ConvergeToSetSpeed': ('Helps End to End reach set speed when the road is clear, even when normal boost would do little or nothing. ' +
                          'Adjust the amount with your driving personality’s Boost Strength. ' +
                          'Lead spacing, stops, speed limits, curves and driver overrides still take priority. ' +
-                         'Turning this on turns off Set Speed Assist; the two never run together.'),
-  'SetSpeedAssist': ('Drive toward your set speed and following distance whenever the driving model holds back. ' +
-                     'The model still makes every slowdown.'),
+                         'Turning this on turns off Set Speed Assist.'),
+  'SetSpeedAssist': ('Both planners · Helps reach your set speed and following distance. ' +
+                     'Turning this on turns off Accel Boost and Add Extra Boost. Turning it off leaves both off.'),
   'StockFollowMpcWins': ("On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow distance for " +
                          "your personality instead of letting the driving model hang back. Off: stock behavior."),
   'ExperimentalEngageAtSetSpeed': ('With the upstream planner in Experimental mode, engaging sets the engage speed below ' +

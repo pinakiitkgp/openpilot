@@ -322,7 +322,8 @@ class LongitudinalPlanner:
     # experimentalMode; a_mpc: the MPC candidate above at the planner's action time; v_target: v_cruise after the ceiling.
     unboosted_e2e = output_a_target_e2e
     output_a_target_e2e, self.set_speed_assist_active = set_speed_assist_candidate(
-      self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
+      self.set_speed_assist, self.accel_boost, sm, accel_boost_enabled=self.accel_boost.poll_enabled(),
+      a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
       a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
       is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
       should_stop=output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop,

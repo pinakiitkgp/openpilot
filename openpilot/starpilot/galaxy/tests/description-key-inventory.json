@@ -1,5 +1,6 @@
 [
   "AccEngageVolume",
+  "AccelBoost",
   "AggressiveCoolingEnabled",
   "AggressiveFollow",
   "AggressiveFollowHigh",
@@ -90,6 +91,7 @@
   "LoudBlindspotAlert",
   "LoudBlindspotAlertMuteAtStandstill",
   "LoudBlindspotAlertWhenDisengaged",
+  "LongitudinalPersonality",
   "LowSpeedCruiseOnSet",
   "NostalgiaMode",
   "OnroadScreenOffMinutes",

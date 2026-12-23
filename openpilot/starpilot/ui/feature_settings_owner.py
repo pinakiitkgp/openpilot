@@ -30,6 +30,7 @@ from openpilot.starpilot.longitudinal.accel_profile import A_CRUISE_MAX_VALS_TRA
 from openpilot.starpilot.longitudinal.profile_runtime import TRAFFIC_CRUISE_BRAKE_MAGNITUDE
 from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_APPROACH_KEY
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as LEAD_TAKEOFF_KEY
+from openpilot.starpilot.longitudinal.boost_preferences import BoostPreferences, KEY as ACCEL_BOOST_KEY
 from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT, BOOST_KEYS, BOOST_STRENGTH_KEYS, KEY as NUDGE_KEY, MAX_BOOST_PERCENT
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
@@ -133,8 +134,12 @@ def large_hub(state: FeatureSettingsState) -> FeatureSettingsState:
     FeatureRow("", "Manual Steering Tune", "Manual torque overrides; pauses Auto Learn", page=FeaturePage.TUNING, available=True),))
 
 
-EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
-GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
+EXCLUSIVE_PREFERENCES = {
+  ACCEL_BOOST_KEY: (SET_SPEED_ASSIST_KEY,),
+  NUDGE_KEY: (SET_SPEED_ASSIST_KEY,),
+  SET_SPEED_ASSIST_KEY: (ACCEL_BOOST_KEY, NUDGE_KEY),
+}
+GLOBAL_BOOL_PREFERENCES = frozenset((ACCEL_BOOST_KEY, LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
                                      FOLLOW_MPC_WINS_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
@@ -806,18 +811,18 @@ class FeatureSettingsOwner:
       return False
     def authorized() -> bool:
       return self.authority("preferences")
-    other = EXCLUSIVE_PREFERENCES.get(request.key)
-    if request.value == "On" and other is not None and self._raw(other) == b"1":
-      # Set Speed Assist and Add Extra Boost never run together: turning one on turns the other off first.
-      if not authorized():
-        return False
-      off = commit_exact(self.params, key=other, max_bytes=8, raw=b"0", expected=b"1",
-                         authorized=authorized, temp_prefix=".global-preference-")
-      if not (off.committed and off.verified):
-        return False
-    result = commit_exact(self.params, key=request.key, max_bytes=8,
+    disable = ()
+    prefs = self.params
+    root = None
+    if request.key in EXCLUSIVE_PREFERENCES:
+      prefs = BoostPreferences(self.params)
+      root = prefs.root
+      # Older installs could retain a hidden On behind active assist. Never revive it on switch-off.
+      if request.value == "On" or (request.key == SET_SPEED_ASSIST_KEY and request.expected == b"1"):
+        disable = EXCLUSIVE_PREFERENCES[request.key]
+    result = commit_exact(prefs, key=request.key, max_bytes=8,
                           raw=b"1" if request.value == "On" else b"0", expected=request.expected,
-                          authorized=authorized, temp_prefix=".global-preference-")
+                          authorized=authorized, temp_prefix=".global-preference-", disable_bools=disable, lock_root=root)
     return result.committed and result.verified
 
   def _longitudinal_personality_row(self) -> FeatureRow:
@@ -914,7 +919,8 @@ class FeatureSettingsOwner:
     reads = self._snapshot_reads.get()
     def read():
       try:
-        return read_saved(self.params, key, limit)
+        source = BoostPreferences(self.params) if key == ACCEL_BOOST_KEY else self.params
+        return read_saved(source, key, limit)
       except UnknownKeyName:
         return b"", False
     if reads is None:
@@ -1499,11 +1505,18 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(LEAD_TAKEOFF_KEY, "Faster Takeoffs", self.authority("preferences"),
                                 reason="Improves launches from a stop and responds sooner when a lead starts moving. " +
                                        "Selected acceleration profiles, stop detection and vehicle limits still apply."))
-      rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
-                                reason="Add Extra Boost runs with the StarPilot longitudinal planner and pauses while Set Speed Assist is on."))
-      rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
-                                reason="Drive toward your set speed and following distance whenever the driving model holds back. " +
-                                       "The model still makes every slowdown."))
+      assist = self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
+                              reason="Helps reach set speed. Turning it on turns off Accel Boost and Add Extra Boost.")
+      boost = self._bool_row(ACCEL_BOOST_KEY, "Accel Boost", self.authority("preferences"),
+                             reason="Adds acceleration based on driving personality. Turning it on turns off Set Speed Assist.")
+      extra = self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
+                             reason="Helps StarPilot reach set speed. Turning it on turns off Set Speed Assist.")
+      if assist.value == "On":
+        if boost.value == "On":
+          boost = replace(boost, value="Off")
+        if extra.value == "On":
+          extra = replace(extra, value="Off")
+      rows.extend((boost, assist, extra))
       rows.append(self._bool_row(FOLLOW_MPC_WINS_KEY, "Follow Distance From Planner", self.authority("preferences"),
                                 reason="On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow " +
                                        "distance for your personality instead of letting the driving model hang back. Off: stock behavior."))

@@ -45,6 +45,21 @@ class ToggleBackupTest(unittest.TestCase):
     self.assertGreater(result['unchanged'], 20)
     self.assertEqual(self.fixture.params.get('GithubSshKeys'), 'private')
 
+  def test_legacy_backup_prefers_assist_in_either_order(self):
+    from openpilot.starpilot.longitudinal.boost_preferences import BoostPreferences
+    params = self.fixture.params
+    backup = self.owner.export()
+    saved = [dict(entry, value='On') for entry in backup['settings'] if entry['key'] in ('AccelBoost', 'SetSpeedAssist')]
+    self.assertEqual(len(saved), 2)
+    prefs = BoostPreferences(params)
+    for entries in (saved, saved[::-1]):
+      prefs.path.write_bytes(b'1')
+      params.put_bool('SetSpeedAssist', False, block=True)
+      backup['settings'] = entries
+      self.assertTrue(self.restore(backup)['complete'])
+      self.assertFalse(prefs.enabled())
+      self.assertTrue(params.get_bool('SetSpeedAssist'))
+
   def test_portable_layout_excludes_rotation_and_restore_disables_it(self):
     snapshot = self.layout.snapshot()
     wheel = snapshot['document']['layouts']['large']['steering_wheel']

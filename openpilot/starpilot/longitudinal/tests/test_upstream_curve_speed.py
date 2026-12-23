@@ -1,0 +1,178 @@
+"""Curve Speed Controller port on the OP ("upstream") planner."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from openpilot.cereal import log, messaging
+from opendbc.car import structs
+from opendbc.car.honda.interface import CarInterface
+from opendbc.car.honda.values import CAR
+from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
+from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.starpilot.curve_speed.status import observation as curve_observation
+from openpilot.starpilot.longitudinal.upstream import curve_speed_port
+from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
+
+
+def _crv_cp():
+  cp = CarInterface.get_non_essential_params(CAR.HONDA_CRV_5G)
+  cp.openpilotLongitudinalControl = True
+  return cp.as_reader()
+
+
+def _make_sm(*, now_ns: int, v_ego: float = 30.0, v_cruise_kph: float = 120.0,
+             yaw_rate: float = 0.0, e2e_accel: float = 0.0, experimental: bool = True,
+             lead_present: bool = False, lead_drel: float = 40.0, lead_v: float = 20.0):
+  svcs = ['carControl', 'carState', 'controlsState', 'selfdriveState', 'radarState', 'modelV2', 'vehicleParameters']
+  sm = messaging.SubMaster(svcs)
+  for s in svcs:
+    sm.updated[s] = True
+    sm.valid[s] = True
+    sm.alive[s] = True
+    sm.logMonoTime[s] = now_ns
+
+  cc = structs.CarControl.new_message()
+  cc.longActive = True
+  cc.orientationNED = [0.0, 0.0, 0.0]
+  sm.data['carControl'] = cc.as_reader()
+
+  cs = structs.CarState.new_message()
+  cs.vEgo = v_ego
+  cs.aEgo = 0.0
+  cs.canValid = True
+  cs.canTimeout = False
+  cs.vCruise = v_cruise_kph
+  cs.cruiseState.enabled = True
+  cs.cruiseState.speed = v_cruise_kph / 3.6
+  sm.data['carState'] = cs.as_reader()
+
+  ctrl = log.ControlsState.new_message()
+  ctrl.longControlState = LongCtrlState.pid
+  sm.data['controlsState'] = ctrl.as_reader()
+
+  sd = log.SelfdriveState.new_message()
+  sd.enabled = True
+  sd.experimentalMode = experimental
+  sd.personality = log.LongitudinalPersonality.standard
+  sm.data['selfdriveState'] = sd.as_reader()
+
+  rs = log.RadarState.new_message()
+  if lead_present:
+    rs.leadOne.status = True
+    rs.leadOne.dRel = lead_drel
+    rs.leadOne.vLead = lead_v
+    rs.leadOne.vLeadK = lead_v
+    rs.leadOne.vRel = lead_v - v_ego
+  sm.data['radarState'] = rs.as_reader()
+
+  t_idxs = list(ModelConstants.T_IDXS)
+  md = log.ModelDataV2.new_message()
+  md.position.t = t_idxs
+  md.position.x = [v_ego * t for t in t_idxs]
+  md.position.y = [0.0] * len(t_idxs)
+  md.position.z = [0.0] * len(t_idxs)
+  md.velocity.t = t_idxs
+  md.velocity.x = [v_ego] * len(t_idxs)
+  md.velocity.y = [0.0] * len(t_idxs)
+  md.velocity.z = [0.0] * len(t_idxs)
+  md.acceleration.t = t_idxs
+  md.acceleration.x = [e2e_accel] * len(t_idxs)
+  md.acceleration.y = [0.0] * len(t_idxs)
+  md.acceleration.z = [0.0] * len(t_idxs)
+  md.orientationRate.t = t_idxs
+  md.orientationRate.z = [yaw_rate if t >= 2.0 else 0.0 for t in t_idxs]
+  md.action.desiredAcceleration = e2e_accel
+  sm.data['modelV2'] = md.as_reader()
+  return sm
+
+
+class TestUpstreamCurveSpeedPort(unittest.TestCase):
+  def setUp(self):
+    self.tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(self.tmp.cleanup)
+    self.params = Params(self.tmp.name)
+    self.cp = _crv_cp()
+
+  def test_disabled_by_default_creates_nothing(self):
+    self.assertIsNone(curve_speed_port.create(self.params, self.cp, {}, replay=True))
+
+  def test_enabled_slows_upstream_planner_for_curve_and_publishes_slc_state(self):
+    self.params.put_bool('CurveSpeedController', True, block=True)
+    port = curve_speed_port.create(self.params, self.cp, {}, replay=True)
+    self.assertIsNotNone(port)
+    self.addCleanup(port.close)
+
+    stock = LongitudinalPlanner(self.cp)
+    with_csc = LongitudinalPlanner(self.cp)
+
+    now = 10_000_000_000
+    applied_frames = 0
+    last_status = None
+    for tick in range(50):
+      now += 50_000_000
+      # Curve ahead: 30 m/s with yaw_rate 0.08 rad/s -> ~2.4 m/s^2 lateral accel (below stock CurveSpeed's 2.8 trigger!)
+      sm = _make_sm(now_ns=now, v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.08, e2e_accel=0.0)
+      stock.update(sm, now_ns=now, drive_id=1)
+
+      port.refresh(now)
+      provider, results = port.prepare(sm, self.cp, now, drive_id=1)
+      with_csc.update(sm, curve_provider=provider, now_ns=now, drive_id=1)
+      last_status = port.finish(with_csc, sm, None, results, now_ns=now)
+      if with_csc.last_curve_ceiling_applied:
+        applied_frames += 1
+
+    # Stock planner does not brake (2.4 m/s^2 < 2.8 m/s^2 stock CurveSpeed threshold), while CSC brakes smoothly.
+    self.assertGreater(applied_frames, 10)
+    self.assertLess(with_csc.output_a_target, -0.5)
+    self.assertGreater(stock.output_a_target, with_csc.output_a_target + 0.4)
+
+    # slcState.curve diagnostics validate cleanly (curveOnly=True when SLC is off).
+    self.assertIsNotNone(last_status)
+    obs = curve_observation(last_status.slcState, now)
+    self.assertIsNotNone(obs)
+    self.assertTrue(obs.configured and obs.applied and obs.controlling and obs.curve_only)
+    self.assertTrue(port.wheel_override_blocked())
+
+  def test_stronger_e2e_braking_wins_over_curve_ceiling(self):
+    self.params.put_bool('CurveSpeedController', True, block=True)
+    port = curve_speed_port.create(self.params, self.cp, {}, replay=True)
+    self.addCleanup(port.close)
+    planner = LongitudinalPlanner(self.cp)
+
+    now = 20_000_000_000
+    for _ in range(15):
+      now += 50_000_000
+      sm = _make_sm(now_ns=now, v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.08, e2e_accel=-2.5)
+      port.refresh(now)
+      provider, results = port.prepare(sm, self.cp, now, drive_id=2)
+      planner.update(sm, curve_provider=provider, now_ns=now, drive_id=2)
+      port.finish(planner, sm, None, results, now_ns=now)
+
+    # E2E -2.5 m/s^2 is stronger than cruise A_CRUISE_MIN (-1.2), so E2E wins and curve is not attributed as winner.
+    self.assertFalse(planner.last_curve_ceiling_applied)
+    self.assertLess(planner.output_a_target, -1.8)
+
+  def test_set_speed_assist_never_lifts_over_curve_slowdown(self):
+    self.params.put_bool('CurveSpeedController', True, block=True)
+    self.params.put_bool('SetSpeedAssist', True, block=True)
+    port = curve_speed_port.create(self.params, self.cp, {}, replay=True)
+    self.addCleanup(port.close)
+    planner = LongitudinalPlanner(self.cp)
+
+    now = 30_000_000_000
+    for _ in range(50):
+      now += 50_000_000
+      sm = _make_sm(now_ns=now, v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.08, e2e_accel=0.0)
+      port.refresh(now)
+      provider, results = port.prepare(sm, self.cp, now, drive_id=3)
+      planner.update(sm, curve_provider=provider, now_ns=now, drive_id=3)
+      port.finish(planner, sm, None, results, now_ns=now)
+
+    self.assertTrue(planner.last_curve_ceiling_applied)
+    self.assertLess(planner.output_a_target, -0.5)
+
+
+if __name__ == '__main__':
+  unittest.main()

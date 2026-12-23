@@ -21,7 +21,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.follow_gate import FollowGate
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
-from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
+from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling, select_curve_ceiling
 from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
 from openpilot.starpilot.longitudinal.upstream import force_stop_port
 from openpilot.starpilot.longitudinal.lead_takeoff_op import (_TOTAL_MAX_BP as _A_TOTAL_MAX_BP, _TOTAL_MAX_V as _A_TOTAL_MAX_V,
@@ -138,6 +138,8 @@ class LongitudinalPlanner:
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
+    self.last_curve_ceiling_status = "absent"
+    self.last_curve_ceiling_applied = False
 
   def log_lane_gap(self, gap_follow, base_follow, v_ego):
     # Logging only (never feeds control): one cloudlog event when the close lane-change gap starts, when its follow time moves
@@ -155,8 +157,8 @@ class LongitudinalPlanner:
     cloudlog.event('lane_change_gap', state=state, follow_s=float(base_follow if gap_follow is None else gap_follow),
                    base_follow_s=float(base_follow), v_ego=float(v_ego))
 
-  def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0,
-             wheel_coast=None, lane_change_policy=None):
+  def update(self, sm, *, cruise_ceiling=None, curve_ceiling=None, curve_provider=None, stop_plan=None, stop_room=None,
+             now_ns: int | None = None, drive_id: int = 0, wheel_coast=None, lane_change_policy=None):
     if len(sm['carControl'].orientationNED) == 3:
       accel_coast = get_coast_accel(sm['carControl'].orientationNED[1])
     else:
@@ -259,6 +261,31 @@ class LongitudinalPlanner:
     # ---- end BOSCH-A HOOK ----
     self.mpc.update(sm['radarState'], personality=sm['selfdriveState'].personality, **bosch_a_mpc)
 
+    # ---- CURVE SPEED PORT (curve_speed_port.py): curve_provider/curve_ceiling are None unless CurveSpeedController is on,
+    # keeping the stock path unchanged. Evaluates after MPC picks follow_seconds so Pause-while-following-a-lead uses the live headway. ----
+    if curve_provider is not None:
+      try:
+        selected_follow = float(self.mpc.params[0, 4])
+        if not math.isfinite(selected_follow) or not 0.5 <= selected_follow <= 3.0:
+          selected_follow = None
+      except (AttributeError, IndexError, TypeError, ValueError, OverflowError):
+        selected_follow = None
+      curve_ceiling = curve_provider(selected_follow)
+    curve = select_curve_ceiling(
+      curve_ceiling, model_ns=getattr(sm, 'logMonoTime', {}).get('modelV2', 0),
+      driver_v_cruise_kph=sm['carState'].vCruise, effective_cruise_mps=v_cruise,
+      system_long_available=self.CP.openpilotLongitudinalControl,
+      long_control_active=not long_control_off,
+      car_long_active=bool(sm['carControl'].longActive),
+      selfdrive_enabled=bool(sm['selfdriveState'].enabled),
+      force_decel=bool(sm['controlsState'].forceDecel),
+      driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed),
+    )
+    self.last_curve_ceiling_status = curve.status
+    self.last_curve_ceiling_applied = False
+    if curve.effective_mps is not None:
+      v_cruise = min(v_cruise, curve.effective_mps)
+
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
     self.j_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC[:-1], self.mpc.j_solution)
@@ -297,6 +324,7 @@ class LongitudinalPlanner:
     downhill_error = None
     if (self.downhill_surplus_mps > 0. and self.CP.openpilotLongitudinalControl and sm['selfdriveState'].enabled and
         sm['carControl'].longActive and not reset_state and self.allow_throttle and cruise_ceiling is None and
+        curve.effective_mps is None and
         v_ego >= v_cruise >= 5. and not self.fcw and not sm['controlsState'].forceDecel and curve_offset == 0. and
         not (output_should_stop_mpc or output_should_stop_e2e or stop_forcing) and self.mpc.solution_status == 0 and
         not any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo)) and
@@ -312,6 +340,7 @@ class LongitudinalPlanner:
                                      accel_coast, self.allow_throttle, downhill_error=downhill_error,
                                      faster_takeoffs=faster_takeoffs, a_min=a_cruise_min,
                                      predicted_speed=(self.v_desired_filter.x if ceiling.effective_mps is None and
+                                                      curve.effective_mps is None and
                                                       not sm['controlsState'].forceDecel else None))
     cruise_should_stop = should_stop(v_ego, self.a_cruise, self.stop_speed)
 
@@ -359,6 +388,12 @@ class LongitudinalPlanner:
       candidates.append((stop_a, LongitudinalPlanSource.cruise, False))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
+    e2e_active = bool(sm['selfdriveState'].experimentalMode)
+    self.last_curve_ceiling_applied = bool(
+      curve.effective_mps is not None and self.a_cruise < lead_a and
+      (not e2e_active or self.a_cruise < output_a_target_e2e) and
+      (stop_a is None or self.a_cruise < stop_a)
+    )
     self.output_should_stop = bool(stop is not None and stop.should_stop) or any(should_stop for _, _, should_stop in candidates)
     if self.lead_takeoff_port is not None and self.lead_takeoff_port.enabled:
       # Faster Lead Takeoff (the StarPilot planner's takeoff site, longitudinal_planner.py:755-773): floor the final

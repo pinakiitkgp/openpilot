@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 from openpilot.starpilot.curve_speed.runtime import DriverEvent, Frame, Runtime
 from openpilot.starpilot.curve_speed.status import StatusPublisher, observation
-from openpilot.starpilot.curve_speed.target import CurveProfile
+from openpilot.starpilot.curve_speed.target import CurveProfile, EGO_HEADROOM, TARGET_DOWN_RATE
 
 
 BASE = 10_000_000_000
@@ -51,6 +51,37 @@ class TestStockCurveEntry(unittest.TestCase):
     for n, k in enumerate((0.0027, 0.0022, 0.0027, 0.0022, 0.0027), 1):
       result = self.sample(n, k, speed=30.)
       self.assertEqual(result.ceiling_mps is not None, n == 5)
+
+  def test_signaled_exit_qualifies_before_turn_in(self):
+    # The model sees the ramp while the car is still travelling straight.
+    for n in range(1, 7):
+      item = frame(n, blinker=True, measured_curvature=0.0)
+      result = self.rt.step(item)
+      self.rt.confirm_applied(item.now_ns, applied=result.ceiling_mps is not None)
+      self.assertEqual(result.ceiling_mps is not None, n >= 3)
+    self.assertIsNone(self.rt.step(frame(7, blinker=True, brake_pressed=True)).ceiling_mps)
+
+  def test_signaled_exit_does_not_start_from_distant_freeway_cruise(self):
+    # The car slowed to 25 m/s behind a lead while cruise stayed at 33.5 m/s.
+    for n in range(1, 21):
+      self.assertIsNone(self.sample(n, 0.0, speed=25., blinker=True).ceiling_mps)
+    self.assertAlmostEqual(self.rt.filter.target, 33.5)
+    for n in range(21, 26):
+      result = self.sample(n, 0.01, speed=25., blinker=n != 24)
+      if n < 23:
+        self.assertIsNone(result.ceiling_mps)
+      else:
+        self.assertAlmostEqual(result.ceiling_mps, 25. + EGO_HEADROOM - (n - 22) * TARGET_DOWN_RATE * .05)
+
+  def test_signaling_does_not_reseed_an_existing_ceiling(self):
+    self.sample(1, 0.0, speed=25.)
+    for n in range(2, 11):
+      previous = self.sample(n, 0.01, speed=25.).ceiling_mps
+    self.assertGreater(previous, 25. + EGO_HEADROOM)
+    for n in range(11, 21):
+      current = self.sample(n, 0.01, speed=25., blinker=True).ceiling_mps
+      self.assertAlmostEqual(current, previous - TARGET_DOWN_RATE * .05)
+      previous = current
 
   def test_unconfirmed_frames_expire_even_with_valid_timing(self):
     # Samples at 0, 150 and 300 ms are individually valid, but too spread out.
@@ -204,11 +235,26 @@ class TestCurveRuntime(unittest.TestCase):
     rt.step(frame(30, measured_curvature=0.0, profile=CurveProfile((0.0,), (0.0,), BASE + 30 * 50_000_000)))
     self.assertFalse(rt.override)
 
-  def test_blinker_only_suppresses_outside_curve(self):
+  def test_blinker_does_not_reset_curve_target_before_turn_in(self):
     rt = Runtime(enabled=True)
-    self.assertIsNotNone(rt.step(frame(1, blinker=True)).ceiling_mps)
-    outside = frame(2, blinker=True, measured_curvature=0.0)
-    self.assertIsNone(rt.step(outside).ceiling_mps)
+    reference = Runtime(enabled=True)
+    for n in range(1, 41):
+      item = frame(n, measured_curvature=0.0)
+      expected = reference.step(item)
+      result = rt.step(replace(item, blinker=10 <= n <= 35))
+      self.assertIsNotNone(result.ceiling_mps)
+      self.assertEqual(result.ceiling_mps, expected.ceiling_mps)
+      for controller in (rt, reference):
+        controller.confirm_applied(item.now_ns, applied=True)
+
+  def test_signaled_manual_turn_still_excludes_passive_learning(self):
+    rt = Runtime(enabled=True)
+    for n in range(1, 81):
+      result = rt.step(frame(n, blinker=True, long_active=False))
+      self.assertIsNone(result.ceiling_mps)
+      self.assertFalse(result.training)
+    self.assertEqual(result.learning_reason, 'learning_indicator_active')
+    self.assertEqual(rt.curve.revision, 0)
 
   def test_stale_future_duplicate_and_gap_release(self):
     rt = Runtime(enabled=True)

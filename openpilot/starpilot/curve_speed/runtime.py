@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from openpilot.starpilot.curve_speed.learning import LearnedCurve, finite_number
-from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, TargetFilter, evaluate, FLOOR_DEFAULT, MAX_STEP_SECONDS
+from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, TargetFilter, evaluate, EGO_HEADROOM, FLOOR_DEFAULT, MAX_STEP_SECONDS
 
 MODEL_MAX_AGE_NS = 150_000_000
 INPUT_MAX_AGE_NS = 150_000_000
@@ -366,16 +366,25 @@ class Runtime:
       self.override = True
     if self.override and not in_curve and candidate >= frame.cruise_mps - ACTIVE_OFF_DELTA:
       self.override = False
+    # A driver can signal for a ramp before lateral acceleration builds. Keep
+    # evaluating the path and reserve the indicator exclusion for passive learning.
     allowed = (self.enabled and self.document_valid and frame.system_longitudinal and frame.enabled and
                frame.long_active and not frame.force_decel and frame.ego_mps > CRUISING_SPEED and
                not frame.gas_pressed and not frame.brake_pressed and not self.override and
-               (not self.no_lead or frame.following_lead is False) and not (frame.blinker and not in_curve))
+               (not self.no_lead or frame.following_lead is False))
     if not allowed:
       self._reset_entry()
       self.filter.reset()
       if not self.enabled or not self.document_valid or not frame.system_longitudinal:
         self.watch_until_ns = 0
     entry_ok = allowed and self._entry_confirmed(frame)
+    # On a signaled stock-planner entry, a warm filter may still be at freeway
+    # cruise while the car has already slowed. Use the usual ego + headroom seed
+    # only for a newly confirmed tight path. Never restart an existing ceiling.
+    if (entry_ok and self.entry_lateral_accel is not None and frame.blinker and not self.last_cap and
+        self.filter.target is not None and candidate <= frame.ego_mps + EGO_HEADROOM < self.filter.target and
+        max(map(abs, frame.profile.curvatures)) >= TIGHT_CURVATURE):
+      self.filter.reset()
     control_envelope = envelope
     if allowed and not entry_ok and candidate < frame.cruise_mps:
       # Keep the filter warm, without winding it down below ego on a broad bend.

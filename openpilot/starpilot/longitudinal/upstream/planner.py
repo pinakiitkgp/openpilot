@@ -17,7 +17,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
-from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
+from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed, high_lateral_accel
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.follow_gate import FollowGate
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
@@ -305,7 +305,15 @@ class LongitudinalPlanner:
     action_t = self.bosch_a_release.action_t(action_delay)
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
-    curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
+    # Keep native slowdown through confirmation. Only a selected, current-frame CSC ceiling takes over.
+    csc_blocks_boost = False
+    if curve.effective_mps is None:
+      curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
+    else:
+      self.curve_speed.reset()
+      curve_offset = 0.0
+      # Keep acceleration aids from lifting through the bend, but allow recovery as the ceiling rises.
+      csc_blocks_boost = v_cruise <= v_ego or high_lateral_accel(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     depart_floor = self.bosch_a_stop_gap.departing_lead_floor(
@@ -354,8 +362,11 @@ class LongitudinalPlanner:
     # Accel Boost when enabled. is_e2e: the e2e candidate is taken below only in
     # experimentalMode; a_mpc: the MPC candidate above at the planner's action time; v_target: v_cruise after the ceiling.
     unboosted_e2e = output_a_target_e2e
+    accel_boost_enabled = self.accel_boost.poll_enabled()
+    if csc_blocks_boost:
+      self.accel_boost.reset()
     output_a_target_e2e, self.set_speed_assist_active = set_speed_assist_candidate(
-      self.set_speed_assist, self.accel_boost, sm, accel_boost_enabled=self.accel_boost.poll_enabled(),
+      self.set_speed_assist, self.accel_boost, sm, accel_boost_enabled=accel_boost_enabled and not csc_blocks_boost,
       a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
       a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
       is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
@@ -363,7 +374,7 @@ class LongitudinalPlanner:
       follow_seconds=(float(self.mpc.params[0, 4]) if self.crv_follow_distance.enabled and self.allow_throttle and not self.fcw and
                       self.mpc.solution_status == 0 else None),
       previous_target=float(a_prev),
-      lead_gate=self.boost_lead_gate, curve_offset=curve_offset,
+      lead_gate=self.boost_lead_gate, curve_offset=curve_offset, curve_active=csc_blocks_boost,
       lead_released=self.bosch_a_stop_gap.lead_released(sm['radarState'].leadOne, sm['radarState'].leadTwo))
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)
 
@@ -410,7 +421,7 @@ class LongitudinalPlanner:
         faster_takeoffs=faster_takeoffs, v_ego=v_ego, v_cruise=v_cruise, steer_angle=steer_angle_without_offset,
         experimental=bool(sm['selfdriveState'].experimentalMode), ceiling=takeoff_ceiling,
         base_cap=get_max_accel(v_ego), mpc_accel=output_a_target_mpc, follow_seconds=float(self.mpc.params[0, 4]),
-        reset_state=bool(reset_state), fcw=bool(self.fcw), allow_throttle=bool(self.allow_throttle),
+        reset_state=bool(reset_state), fcw=bool(self.fcw), allow_throttle=bool(self.allow_throttle and not csc_blocks_boost),
         curve_offset=curve_offset, solution_status=self.mpc.solution_status)
     if stop_a is not None:
       # Force Stop is a safety stop: it overrides any takeoff floor, so re-apply its target and should_stop afterwards.

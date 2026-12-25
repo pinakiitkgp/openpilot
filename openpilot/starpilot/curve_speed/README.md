@@ -56,6 +56,12 @@ at least 0.004 per meter, the upstream calculation multiplies curvature by
   ceiling requires three qualifying observations among five distinct model
   frames within 250 ms. The test uses the original path curvature, before
   the 1.23 correction. Repeated frames cannot vote again.
+- The stock planner keeps native CurveSpeed active until it selects a
+  current-frame CSC ceiling below the effective cruise speed. It then clears
+  the native offset, even when stronger model or lead braking wins. If the
+  ceiling lapses or is rejected, native slowdown can ramp from zero again.
+  Acceleration aids stay inhibited while the selected ceiling is at or below
+  vehicle speed or the forecast still exceeds the lateral acceleration limit.
 - Signaling keeps curve evaluation active. A newly confirmed tight turn can
   reset an elevated filter target on a signaled approach. Driver overrides
   still take priority. Passive learning skips signals and saturated steering.

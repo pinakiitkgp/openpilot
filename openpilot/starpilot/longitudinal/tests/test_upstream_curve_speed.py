@@ -12,6 +12,9 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.curve_speed.status import observation as curve_observation
+from openpilot.starpilot.longitudinal.cruise_ceiling import CurveCeiling
+from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
+from openpilot.starpilot.longitudinal.set_speed_assist.tests.helpers import FakeParams
 from openpilot.starpilot.longitudinal.upstream import curve_speed_port
 from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
 
@@ -97,6 +100,62 @@ class TestUpstreamCurveSpeedPort(unittest.TestCase):
 
   def test_disabled_by_default_creates_nothing(self):
     self.assertIsNone(curve_speed_port.create(self.params, self.cp, {}, replay=True))
+
+  def test_native_slowdown_until_confirmed_then_csc_even_when_model_brakes_harder(self):
+    self.params.put_bool('CurveSpeedController', True, block=True)
+    port = curve_speed_port.create(self.params, self.cp, {}, replay=True)
+    self.addCleanup(port.close)
+    planner = LongitudinalPlanner(self.cp, init_v=30.)
+    planner.set_speed_assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+    for tick in range(25):
+      now = 10_000_000_000 + tick * 50_000_000
+      sm = _make_sm(now_ns=now, yaw_rate=.22, e2e_accel=-2.5)
+      port.refresh(now)
+      provider, results = port.prepare(sm, self.cp, now, drive_id=1)
+      planner.update(sm, curve_provider=provider, now_ns=now, drive_id=1)
+      port.finish(planner, sm, None, results, now_ns=now)
+      if tick < 2:
+        self.assertIsNone(results[0].ceiling_mps)
+        self.assertAlmostEqual(planner.curve_speed.accel_offset, -.025 * (tick + 1))
+      else:
+        self.assertEqual(planner.last_curve_ceiling_status, 'selected')
+        self.assertEqual(planner.curve_speed.accel_offset, 0.)
+        self.assertFalse(planner.last_curve_ceiling_applied)
+        self.assertEqual(planner.set_speed_assist.inhibit.name, 'curve')
+    self.assertAlmostEqual(planner.output_a_target, -2.5)
+
+  def test_native_slowdown_restarts_when_csc_target_disappears_or_is_rejected(self):
+    planner = LongitudinalPlanner(self.cp, init_v=30.)
+    now = 20_000_000_000
+    for status, target, offset in (
+      ('absent', None, -.025),
+      ('selected', CurveCeiling(23., now + 50_000_000), 0.),
+      ('wrong_model_frame', CurveCeiling(23., now + 50_000_000), -.025),
+      ('invalid', CurveCeiling(math.nan, now + 150_000_000), -.05),
+      ('not_binding', CurveCeiling(35., now + 200_000_000), -.075),
+      ('selected', CurveCeiling(23., now + 250_000_000), 0.),
+      ('absent', None, -.025),
+    ):
+      sm = _make_sm(now_ns=now, yaw_rate=.22)
+      planner.update(sm, curve_ceiling=target, now_ns=now, drive_id=1)
+      self.assertEqual(planner.last_curve_ceiling_status, status)
+      self.assertAlmostEqual(planner.curve_speed.accel_offset, offset)
+      now += 50_000_000
+
+  def test_selected_curve_clears_boost_and_allows_assist_again_on_exit(self):
+    planner = LongitudinalPlanner(self.cp, init_v=30.)
+    now = 30_000_000_000
+    planner.accel_boost.bias_filter.x = .2
+    planner.update(_make_sm(now_ns=now, yaw_rate=.22), curve_ceiling=CurveCeiling(25., now), now_ns=now)
+    self.assertEqual(planner.accel_boost_added, 0.)
+    self.assertEqual(planner.accel_boost.bias_filter.x, 0.)
+    planner.set_speed_assist = SetSpeedAssistController(FakeParams(SetSpeedAssist=True))
+    for tick, (yaw, cap, blocked) in enumerate(((0., 25., True), (.22, 32., True), (0., 32., False)), start=1):
+      stamp = now + tick * 50_000_000
+      planner.update(_make_sm(now_ns=stamp, yaw_rate=yaw), curve_ceiling=CurveCeiling(cap, stamp), now_ns=stamp)
+      self.assertEqual(planner.last_curve_ceiling_status, 'selected')
+      self.assertEqual(planner.curve_speed.accel_offset, 0.)
+      self.assertEqual(planner.set_speed_assist.inhibit.name == 'curve', blocked)
 
   def test_crv_signaled_lane_opening_needs_a_confirmed_curve(self):
     self.params.put_bool('CurveSpeedController', True, block=True)

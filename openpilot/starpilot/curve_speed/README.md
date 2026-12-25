@@ -42,25 +42,15 @@ Feedback is attributed to Curve only after the actual acceleration composition
 selects it. Card supplies separately identified physical acceleration presses
 after excluding SLC-owned actions. A stale event cannot become new feedback.
 
-## Fifth-generation Honda CR-V on the upstream planner
+## Curve entry on the stock planner
 
-The Curve Speed Controller switch also enables experimental right-exit preview
-on `HONDA_CRV_5G` with native openpilot longitudinal control. The port checks
-vehicle support, the saved switch and Safe Mode at startup. Stock ACC with
-ICBM, passive sessions and other vehicles do not get this preview.
+A turn signal allows normal curve evaluation to continue. A new ceiling
+requires three qualifying path observations among the last five distinct
+model frames within 250 ms. Check the `applied` flag to see whether the
+planner selected the curve request. The controller does not read advisory
+signs or guarantee an entry speed. The no-lead cloverleaf replay from
+75 mph remained well above its 25 mph advisory.
 
-`exit_preview` in `slcState.curve.reason` marks a short, additional speed ceiling
-above 20 m/s on a signaled right exit. It needs a clear lead state, five
-qualifying observations in eight frames, a forecast slowdown and supporting
-lane and road-edge geometry. It waits for lane changes to finish. The ceiling
-can be at most 1 m/s below current speed for up to two seconds per continuous
-preview. It cannot raise a lower speed limit or replace stronger braking.
-
-Check the `applied` flag to distinguish an offered ceiling from one selected by
-the planner. Preview leaves the normal curve target filter and the planner's
-acceleration and jerk limits unchanged. It does not read advisory signs or
-guarantee an entry speed. The no-lead cloverleaf replay from 75 mph remained
-well above its 25 mph advisory.
 Drivers must manage entry speed and be ready to brake. Replay tests do not
 validate behavior on hardware or on roads outside the test set.
 

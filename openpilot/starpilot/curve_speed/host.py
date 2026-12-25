@@ -6,7 +6,6 @@ import time
 
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.realtime import DT_MDL
-from openpilot.starpilot.curve_speed.exit_preview import MIN_SPEED_MPS, observe_exit
 from openpilot.starpilot.curve_speed.runtime import Frame, INPUT_MAX_AGE_NS, MODEL_MAX_AGE_NS, Runtime
 from openpilot.starpilot.curve_speed.target import CurveProfile
 from openpilot.starpilot.lead_tracking import FILTER_THRESHOLD, FILTER_TIME_S, LeadDetector
@@ -103,7 +102,6 @@ class CurveHost:
       self._reset_leads()
     if drive_id:
       self.lead_drive_id = drive_id
-    offset = 0
     if not self.replay:
       pair = self.clock_pair()
       if pair is None or any(type(value) is not int or value <= 0 for value in pair):
@@ -166,12 +164,4 @@ class CurveHost:
                                         observed.tracked is not None else None)
       except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
         self._reset_leads()
-    if (self.runtime.preview is not None and frame.inputs_fresh and frame.profile is not None and
-        frame.long_active and frame.ego_mps > MIN_SPEED_MPS and
-        frame.tracking_lead is False and frame.following_lead is False):
-      model = sm['modelV2']
-      stamp = getattr(model, 'timestampEof', None)
-      if type(stamp) is int and stamp > 0:
-        evidence = observe_exit(model, frame.profile, sm['carState'], stamp)
-        frame = replace(frame, exit_evidence=evidence, camera_offset_ns=offset)
     return self.runtime.step(frame, event=event)

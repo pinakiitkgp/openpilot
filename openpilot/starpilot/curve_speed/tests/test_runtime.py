@@ -64,6 +64,20 @@ class TestStockCurveEntry(unittest.TestCase):
       result = self.sample(n, k, speed=30.)
       self.assertEqual(result.ceiling_mps is not None, n == 5)
 
+  def test_repeat_releases_stock_ceiling_on_driver_input_or_loss_of_control(self):
+    self.rt.no_lead = True
+    for changes in ({'brake_pressed': True}, {'gas_pressed': True}, {'long_active': False},
+                    {'force_decel': True}, {'following_lead': True}, {'event': True}):
+      with self.subTest(changes=changes):
+        self.rt.reset()
+        arm_selected(self.rt)
+        last = frame(26)
+        now = last.now_ns + 50_000_000
+        event = DriverEvent('wheel', 1, now, 'curveAccelPress', 'accel', now) if 'event' in changes else None
+        repeat = replace(last, now_ns=now, **({} if event else changes))
+        self.assertIsNone(self.rt.step(repeat, event=event).ceiling_mps)
+        self.assertIsNone(self.rt.filter.target)
+
   def test_signaled_exit_qualifies_before_turn_in(self):
     # The model sees the ramp while the car is still travelling straight.
     for n in range(1, 7):

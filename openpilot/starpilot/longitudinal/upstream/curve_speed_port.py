@@ -13,14 +13,12 @@ the current vehicle at startup.
 from collections import deque
 
 from openpilot.selfdrive.controls.lib.curve_speed import MAX_LAT_ACCEL
-from openpilot.starpilot.curve_speed.exit_preview import ExitPreview
 from openpilot.starpilot.curve_speed.preferences import PreferenceHost as CurvePreferenceHost
 from openpilot.starpilot.curve_speed.runtime import DriverEvent as CurveDriverEvent
 from openpilot.starpilot.curve_speed.status import StatusPublisher as CurveStatusPublisher
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.longitudinal.cruise_ceiling import CurveCeiling
 from openpilot.starpilot.model_geometry import road_curvature
-from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.speed_limits.planner_host import current_cruise_event
 
 EXTRA_SERVICES = ('deviceState',)
@@ -95,11 +93,4 @@ class CurveSpeedPort:
 def create(params, cp, environment, *, replay: bool = False) -> CurveSpeedPort | None:
   if not feature_enabled(params, cp, 'curve', environment):
     return None
-  port = CurveSpeedPort(params, replay=replay)
-  # Native CR-V longitudinal only. ICBM synthesizes openpilotLongitudinalControl
-  # for stock ACC, which retains pcmCruise. Keep normal replay and live decisions identical.
-  if (getattr(cp, 'carFingerprint', None) == 'HONDA_CRV_5G' and getattr(cp, 'brand', None) == 'honda' and
-      cp.openpilotLongitudinalControl and not (cp.pcmCruise or cp.passive or cp.dashcamOnly or cp.notCar) and
-      read_saved(params, 'SafeMode', 8) in ((None, True), (b'0', True))):
-    port.host.runtime.preview = ExitPreview()
-  return port
+  return CurveSpeedPort(params, replay=replay)

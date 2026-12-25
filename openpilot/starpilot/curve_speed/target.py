@@ -133,12 +133,6 @@ class TargetFilter:
     self._filtered = 0.0
     self._release_seconds = 0.0
 
-  def tighten(self, limit_mps: float) -> None:
-    """Remove excess lag from both stages, preserving the ordinary release rate."""
-    if self.target is not None and 0. < limit_mps < self.target:
-      self.target = limit_mps
-      self._filtered = min(self._filtered, limit_mps)
-
   def step(self, envelope: Envelope, *, ego_mps: float, cruise_mps: float, dt: float) -> float:
     if (not finite_number(ego_mps) or ego_mps < 0 or not finite_number(cruise_mps) or cruise_mps <= 0 or
         not finite_number(dt) or not 0 < dt <= MAX_STEP_SECONDS or

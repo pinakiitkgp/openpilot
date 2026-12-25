@@ -13,7 +13,6 @@ the current vehicle at startup.
 from collections import deque
 
 from openpilot.selfdrive.controls.lib.curve_speed import MAX_LAT_ACCEL
-from openpilot.starpilot.curve_speed.approach import BendApproach
 from openpilot.starpilot.curve_speed.exit_preview import ExitPreview
 from openpilot.starpilot.curve_speed.preferences import PreferenceHost as CurvePreferenceHost
 from openpilot.starpilot.curve_speed.runtime import DriverEvent as CurveDriverEvent
@@ -102,7 +101,5 @@ def create(params, cp, environment, *, replay: bool = False) -> CurveSpeedPort |
   if (getattr(cp, 'carFingerprint', None) == 'HONDA_CRV_5G' and getattr(cp, 'brand', None) == 'honda' and
       cp.openpilotLongitudinalControl and not (cp.pcmCruise or cp.passive or cp.dashcamOnly or cp.notCar) and
       read_saved(params, 'SafeMode', 8) in ((None, True), (b'0', True))):
-    from openpilot.starpilot.longitudinal.upstream.planner import A_CURVE_MIN
-    port.host.runtime.approach = BendApproach(-A_CURVE_MIN)
     port.host.runtime.preview = ExitPreview()
   return port

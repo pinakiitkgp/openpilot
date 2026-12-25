@@ -47,6 +47,18 @@ class TestStockCurveEntry(unittest.TestCase):
       self.assertFalse(self.rt.was_controlling or self.rt.glow)
     self.assertAlmostEqual(self.rt.filter.target, 33.5)
 
+  def test_freeway_entry_threshold_at_75_mph(self):
+    # At 75 mph the 2.8 m/s² entry threshold falls between 400 and 405 m.
+    speed = 75 * .44704
+    for radius in (350., 400., 405., 450., 550., 700., 1000.):
+      with self.subTest(radius=radius):
+        self.rt.reset()
+        capped = False
+        for n in range(1, 61):
+          result = self.sample(n, 1. / radius, speed=speed, cruise=speed)
+          capped |= result.ceiling_mps is not None
+        self.assertEqual(capped, radius <= 400.)
+
   def test_three_of_five_recent_frames_allow_a_sustained_bend(self):
     for n, k in enumerate((0.0027, 0.0022, 0.0027, 0.0022, 0.0027), 1):
       result = self.sample(n, k, speed=30.)

@@ -3,7 +3,6 @@
 from collections import deque
 from dataclasses import dataclass
 
-from openpilot.starpilot.curve_speed.approach import Bend, BendApproach
 from openpilot.starpilot.curve_speed.exit_preview import ExitEvidence, ExitPreview
 from openpilot.starpilot.curve_speed.learning import LearnedCurve, finite_number
 from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, TargetFilter, evaluate, EGO_HEADROOM, FLOOR_DEFAULT, MAX_STEP_SECONDS
@@ -48,7 +47,6 @@ class Frame:
   drive_id: int = 0
   following_lead: bool | None = None
   steer_saturated: bool = False
-  bend: Bend | None = None
   exit_evidence: ExitEvidence | None = None
   camera_offset_ns: int = 0
 
@@ -87,7 +85,6 @@ class Runtime:
     self.no_lead = no_lead
     self.comfort_floor = FLOOR_DEFAULT
     self.filter = TargetFilter()
-    self.approach: BendApproach | None = None
     self.preview: ExitPreview | None = None
     self.preview_blocked_until_ns = 0
     self.entry_lateral_accel: float | None = None
@@ -255,8 +252,6 @@ class Runtime:
     self.entry_samples.clear()
     if self.preview is not None:
       self.preview.reset()
-    if self.approach is not None:
-      self.approach.reset()
     if self.entry_lateral_accel is not None:
       self.last_cap = False
 
@@ -313,8 +308,8 @@ class Runtime:
               0 < frame.model_ns <= now and frame.model_ns == self.last_model_ns and
               now - frame.model_ns <= MODEL_MAX_AGE_NS and frame.profile.observed_ns == frame.model_ns and
               now - self.last_valid_ns <= int(MAX_STEP_SECONDS * 1e9))
-    if repeat and self.approach is not None and (not self._eligible(frame) or event is not None or
-                                                (self.held is not None and self.held[3] == 'exit_preview')):
+    if repeat and self.preview is not None and (not self._eligible(frame) or event is not None or
+                                               (self.held is not None and self.held[3] == 'exit_preview')):
       self.filter.reset()
       repeat = False
     if repeat:
@@ -418,20 +413,6 @@ class Runtime:
       target = self.filter.step(control_envelope, ego_mps=frame.ego_mps, cruise_mps=frame.cruise_mps, dt=dt) if allowed else None
     except ValueError:
       target = None
-    camera_now = now + frame.camera_offset_ns
-    tightened = False
-    if self.approach is not None:
-      if entry_ok and target is not None:
-        bend = frame.bend
-        if bend is not None and not 0 <= camera_now - bend.camera_ns <= MODEL_MAX_AGE_NS:
-          bend = None
-        limit = self.approach.limit(bend, envelope, frame.ego_mps)
-        if limit is not None:
-          tightened = limit < target
-          self.filter.tighten(limit)
-          target = self.filter.target
-      else:
-        self.approach.reset()
     ceiling = target if target is not None and target < frame.cruise_mps - ACTIVE_ON_DELTA else None
     clear = target is not None and candidate >= frame.cruise_mps and not in_curve
     self.clear_ns = (self.clear_ns or now) if clear else 0
@@ -446,6 +427,7 @@ class Runtime:
     self.last_cap = ceiling is not None
     previewed = False
     if self.preview is not None:
+      camera_now = now + frame.camera_offset_ns
       obs = frame.exit_evidence
       if (not allowed or target is None or frame.tracking_lead is not False or frame.following_lead is not False or
           now < self.preview_blocked_until_ns or frame.steer_saturated or obs is None or
@@ -518,8 +500,6 @@ class Runtime:
     if ceiling is not None:
       if previewed:
         reason = 'exit_preview'
-      elif tightened:
-        reason = 'adaptive_bend'
       self.held = (candidate, ceiling, envelope.binding_distance_m, reason)
     return self._result(candidate, ceiling, envelope.binding_distance_m, reason, learned, now, learning_reason)
 

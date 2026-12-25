@@ -44,26 +44,23 @@ after excluding SLC-owned actions. A stale event cannot become new feedback.
 
 ## Fifth-generation Honda CR-V on the upstream planner
 
-The Curve Speed Controller switch also enables two experimental changes on
-`HONDA_CRV_5G` with native openpilot longitudinal control. The port checks
+The Curve Speed Controller switch also enables experimental right-exit preview
+on `HONDA_CRV_5G` with native openpilot longitudinal control. The port checks
 vehicle support, the saved switch and Safe Mode at startup. Stock ACC with
-ICBM, passive sessions and other vehicles do not get these changes.
+ICBM, passive sessions and other vehicles do not get this preview.
 
-* `adaptive_bend` in `slcState.curve.reason` marks a downward filter adjustment
-  on a confirmed sharp bend. The calculation reserves distance for actuator
-  delay and braking. It can reduce filter lag while traffic is slowing. The
-  existing pause-while-following setting still applies.
-* `exit_preview` marks a short, additional speed ceiling above 20 m/s on a
-  signaled right exit. It needs a clear lead state, five qualifying observations
-  in eight frames, a forecast slowdown and supporting lane and road-edge
-  geometry. It waits for lane changes to finish. The ceiling can be at most
-  1 m/s below current speed for up to two seconds per continuous preview.
-  It cannot raise a lower speed limit or replace stronger braking.
+`exit_preview` in `slcState.curve.reason` marks a short, additional speed ceiling
+above 20 m/s on a signaled right exit. It needs a clear lead state, five
+qualifying observations in eight frames, a forecast slowdown and supporting
+lane and road-edge geometry. It waits for lane changes to finish. The ceiling
+can be at most 1 m/s below current speed for up to two seconds per continuous
+preview. It cannot raise a lower speed limit or replace stronger braking.
 
 Check the `applied` flag to distinguish an offered ceiling from one selected by
-the planner. Both features leave the planner's acceleration and jerk limits
-unchanged. Neither reads advisory signs or guarantees an entry speed. The
-no-lead cloverleaf replay from 75 mph remained well above its 25 mph advisory.
+the planner. Preview leaves the normal curve target filter and the planner's
+acceleration and jerk limits unchanged. It does not read advisory signs or
+guarantee an entry speed. The no-lead cloverleaf replay from 75 mph remained
+well above its 25 mph advisory.
 Drivers must manage entry speed and be ready to brake. Replay tests do not
 validate behavior on hardware or on roads outside the test set.
 

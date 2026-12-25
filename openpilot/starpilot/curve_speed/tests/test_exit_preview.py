@@ -2,7 +2,6 @@ from dataclasses import replace
 from types import SimpleNamespace as NS
 import unittest
 
-from openpilot.starpilot.curve_speed.approach import BendApproach
 from openpilot.starpilot.curve_speed.exit_preview import ExitEvidence, ExitPreview, observe_exit
 from openpilot.starpilot.curve_speed.runtime import DriverEvent, Frame, Runtime
 from openpilot.starpilot.curve_speed.target import CurveProfile
@@ -28,7 +27,6 @@ def runtime():
   rt = Runtime(enabled=True)
   rt.entry_lateral_accel = 2.8
   rt.preview = ExitPreview()
-  rt.approach = BendApproach(1.8)
   return rt
 
 
@@ -102,6 +100,21 @@ class TestExitPreview(unittest.TestCase):
     self.assertIsNone(rt.step(frame(5), event=event).ceiling_mps)
     for n in range(6, 20):
       self.assertIsNone(rt.step(frame(n)).ceiling_mps)
+
+  def test_repeat_cannot_reissue_preview_or_keep_a_cap_after_braking(self):
+    for preview in (True, False):
+      with self.subTest(preview=preview):
+        rt = runtime()
+        for n in range(10):
+          item = frame(n)
+          if not preview:
+            item = replace(item, profile=CurveProfile((.015,), (0.,), item.model_ns), exit_evidence=None)
+          result = rt.step(item)
+          rt.confirm_applied(item.now_ns, applied=result.ceiling_mps is not None)
+        self.assertIsNotNone(result.ceiling_mps)
+        self.assertEqual(result.reason, 'exit_preview' if preview else 'available')
+        repeat = replace(item, now_ns=item.now_ns + STEP, brake_pressed=not preview)
+        self.assertIsNone(rt.step(repeat).ceiling_mps)
 
   def test_suppression_and_immediate_release(self):
     for changes in ({'inputs_fresh': False}, {'drive_id': 2}, {'long_active': False}, {'gas_pressed': True},

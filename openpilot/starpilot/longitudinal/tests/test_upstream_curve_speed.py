@@ -1,5 +1,6 @@
 """Curve Speed Controller port on the OP ("upstream") planner."""
 
+import math
 import tempfile
 import unittest
 
@@ -97,13 +98,12 @@ class TestUpstreamCurveSpeedPort(unittest.TestCase):
   def test_disabled_by_default_creates_nothing(self):
     self.assertIsNone(curve_speed_port.create(self.params, self.cp, {}, replay=True))
 
-  def test_crv_native_long_enables_both_features_in_live_and_replay(self):
+  def test_crv_native_long_enables_exit_preview_in_live_and_replay(self):
     self.params.put_bool('CurveSpeedController', True, block=True)
     cp = self.cp.as_builder()
     cp.pcmCruise = False
     for replay in (False, True):
       port = curve_speed_port.create(self.params, cp.as_reader(), {}, replay=replay)
-      self.assertIsNotNone(port.host.runtime.approach)
       self.assertIsNotNone(port.host.runtime.preview)
       self.assertEqual(port.host.replay, replay)
       port.close()
@@ -112,14 +112,44 @@ class TestUpstreamCurveSpeedPort(unittest.TestCase):
       setattr(other, key, value)
       port = curve_speed_port.create(self.params, other.as_reader(), {})
       if port is not None:
-        self.assertIsNone(port.host.runtime.approach)
         self.assertIsNone(port.host.runtime.preview)
         port.close()
     self.params.put_bool('SafeMode', True, block=True)
     port = curve_speed_port.create(self.params, cp.as_reader(), {})
     self.addCleanup(port.close)
-    self.assertIsNone(port.host.runtime.approach)
     self.assertIsNone(port.host.runtime.preview)
+
+  def test_crv_sharp_bend_uses_normal_target_rate(self):
+    self.params.put_bool('CurveSpeedController', True, block=True)
+    cp = self.cp.as_builder()
+    cp.pcmCruise = False
+    cp.longitudinalActuatorDelay = .5
+    port = curve_speed_port.create(self.params, cp.as_reader(), {}, replay=True)
+    self.addCleanup(port.close)
+    self.assertIsNotNone(port.host.runtime.preview)
+    # A sustained 70 m radius arc starting 80 m ahead, without an exit signal.
+    distances = [26. * t for t in ModelConstants.T_IDXS]
+    angles = [max(0., d - 80.) / 70. for d in distances]
+    previous = None
+    for n in range(1, 25):
+      now = 10_000_000_000 + n * 50_000_000
+      sm = _make_sm(now_ns=now, v_ego=26.)
+      model = sm['modelV2'].as_builder()
+      model.frameId = n
+      model.timestampEof = now - 50_000_000
+      model.position.x = [float(min(d, 80.) + 70. * math.sin(a)) for d, a in zip(distances, angles, strict=True)]
+      model.position.y = [70. * (1. - math.cos(a)) for a in angles]
+      model.orientationRate.z = [26. / 70. if a > 0 else 0. for a in angles]
+      sm.data['modelV2'] = model.as_reader()
+      port.refresh(now)
+      result = port.host.sample(sm, cp, now, drive_id=1, follow_time_s=1.5)
+      port.host.runtime.confirm_applied(now, applied=False)
+      if n >= 3:
+        self.assertEqual(result.reason, 'available')
+        if previous is not None:
+          self.assertAlmostEqual(previous - result.ceiling_mps, 2.5 * .05)
+        previous = result.ceiling_mps
+    self.assertLess(previous, 26.)
 
   def test_enabled_slows_upstream_planner_for_curve_and_publishes_slc_state(self):
     self.params.put_bool('CurveSpeedController', True, block=True)

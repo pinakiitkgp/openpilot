@@ -27,8 +27,6 @@ APPROACH_DECEL = 0.5           # m/s^2
 APPROACH_TAU = 1.5             # s
 DELAY_MARGIN_S = 0.25          # s
 MIN_KINEMATIC_DIST_M = 12.0    # m
-MIN_MODEL_V_DIST_M = 25.0      # m
-MIN_MODEL_V_MPS = 5.0          # m/s
 MIN_EGO_SPEED_MPS = 3.0        # m/s
 ENGAGE_MARGIN_MPS2 = 0.05      # m/s^2
 JERK_DOWN = 1.2                # m/s^3
@@ -46,8 +44,8 @@ def _finite(value: object) -> bool:
     return False
 
 
-def _extract_geometry(model) -> tuple[list[float], list[float], list[float]] | None:
-  """Return (arc_lengths, curvatures, model_speeds) from modelV2, or None if invalid."""
+def _extract_geometry(model) -> tuple[list[float], list[float]] | None:
+  """Return (arc_lengths, curvatures) from modelV2, or None if invalid."""
   try:
     xs = list(model.position.x)
     vs = list(model.velocity.x)
@@ -91,7 +89,7 @@ def _extract_geometry(model) -> tuple[list[float], list[float], list[float]] | N
 
     curvs = [min(abs(float(r)) / float(v), 0.1) if v >= MIN_EGO_SPEED_MPS else 0.0
              for r, v in zip(rs, vs, strict=True)]
-    return arc, curvs, [float(v) for v in vs]
+    return arc, curvs
   except (AttributeError, TypeError, ValueError, OverflowError):
     return None
 
@@ -225,7 +223,7 @@ class CurveBrakingAssist:
       self._reset_braking()
       return a_e2e, False
 
-    arc, curvs, vs = geom
+    arc, curvs = geom
     peak_k = max(curvs)
     qualifies = (peak_k >= TIGHT_CURVATURE) or (peak_k * v_ego * v_ego >= ENTRY_LAT_ACCEL)
     model_ns = self.last_model_ns
@@ -235,11 +233,10 @@ class CurveBrakingAssist:
 
     a_req = 0.0
     if sustained:
-      for s, k, vm in zip(arc, curvs, vs, strict=True):
+      for s, k in zip(arc, curvs, strict=True):
         if k < MIN_CURVE_CURVATURE:
           continue
-        v_lat = math.sqrt(self.comfort_lat / k)
-        v_goal = min(v_lat, vm) if (s >= MIN_MODEL_V_DIST_M and vm >= MIN_MODEL_V_MPS) else v_lat
+        v_goal = math.sqrt(self.comfort_lat / k)
         if v_goal < v_ego:
           v_env = math.sqrt(v_goal * v_goal + 2.0 * APPROACH_DECEL * s)
           a_app = (v_env - v_ego) / APPROACH_TAU if v_env < v_ego else 0.0

@@ -174,7 +174,7 @@ class TestCurveBrakingAssistGeometry(unittest.TestCase):
     )
     geom = _extract_geometry(model)
     self.assertIsNotNone(geom)
-    arc, curvs, _ = geom
+    arc, curvs = geom
     self.assertEqual(arc[0], 0.0)
     self.assertTrue(all(b > a for a, b in zip(arc, arc[1:], strict=False)))
     self.assertAlmostEqual(arc[-1], radius * math.radians(120), delta=1.0)
@@ -509,6 +509,32 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
     override = _make_sm(yaw_rate=.3, brake=True, now_ns=now)
     self.assertEqual(cba.update(override, a_e2e=0., a_prev=0., v_cruise=33., reset_state=False, now_ns=now), (0., False))
     self.assertFalse(cba.active)
+
+  def test_timid_model_speed_does_not_trigger_braking_above_geometry_target(self):
+    # Curve curvature k = 0.00625 (R = 160 m) -> at CurveComfort = 2.5 m/s^2, v_lat = 20.0 m/s.
+    # Driving at v_ego = 18.0 m/s (< 20.0 m/s) with a timid model velocity.x = 10.0 m/s
+    # must NOT trigger CurveBrakingAssist; negative model desiredAcceleration still passes through.
+    cba = _make_cba(self.params, enabled=True, comfort=2.5)
+    t_idxs = list(ModelConstants.T_IDXS)
+    now = 10_000_000_000
+    for _ in range(10):
+      now += 50_000_000
+      sm = _make_sm(v_ego=18.0, v_cruise_kph=120.0, e2e_accel=0.0,
+                    pos_x=[18.0 * t for t in t_idxs],
+                    vel_x=[10.0 for _ in t_idxs],
+                    ori_z=[0.0625 for _ in t_idxs], now_ns=now)
+      out, active = cba.update(sm, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
+      self.assertFalse(active)
+      self.assertEqual(out, 0.0)
+    self.assertTrue(cba.curve_sustained)
+    now += 50_000_000
+    sm_brake = _make_sm(v_ego=18.0, v_cruise_kph=120.0, e2e_accel=-1.2,
+                        pos_x=[18.0 * t for t in t_idxs],
+                        vel_x=[10.0 for _ in t_idxs],
+                        ori_z=[0.0625 for _ in t_idxs], now_ns=now)
+    out, active = cba.update(sm_brake, a_e2e=-1.2, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
+    self.assertFalse(active)
+    self.assertEqual(out, -1.2)
 
   def test_confirmation_rejects_duplicate_gapped_and_invalid_model_frames(self):
     # 1. Same model_ns repeated 5 times never confirms.

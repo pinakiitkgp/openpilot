@@ -108,7 +108,8 @@ def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *,
   result = Envelope(float(cruise_mps), 0.0)
   for curvature, distance in zip(profile.curvatures, profile.distances, strict=True):
     magnitude = abs(curvature)
-    # No far-field inflation: the model plan curvature already runs 8-14% above the driven curvature.
+    if magnitude >= 0.004 and distance >= 30.0:
+      magnitude *= 1.23
     magnitude = min(magnitude, MAX_CURVATURE)
     denominator = max(magnitude, 1e-4)
     # The floor only raises what is planned; learning and the saved document never see it.

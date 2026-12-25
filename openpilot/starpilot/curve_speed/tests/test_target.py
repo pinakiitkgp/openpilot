@@ -7,19 +7,16 @@ from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, Targe
 
 class TestTarget(unittest.TestCase):
   def test_full_profile_selects_binding_apex_and_distance(self):
-    curve = LearnedCurve()
-    result = evaluate(CurveProfile((0.0, 0.02, 0.01), (0.0, 150.0, 200.0), 100), curve, 30.0)
+    result = evaluate(CurveProfile((0.0, 0.02, 0.01), (0.0, 150.0, 200.0), 100), LearnedCurve(), 30.0)
     assert result.binding_distance_m == 150
-    # The upstream comfort curve puts this apex below the nominal 25 mph floor.
-    self.assertLess(curve.comfort(0.02) / 0.02, (25 * 0.44704) ** 2)
     self.assertAlmostEqual(result.speed_mps, math.sqrt((25 * 0.44704) ** 2 + 0.6 * 150))
     assert evaluate(CurveProfile((0.02,), (2000.0,), 100), LearnedCurve(), 30.0) == Envelope(30.0, 0.0)
 
-  def test_no_farfield_inflation_and_weather_only_lower_envelope(self):
+  def test_farfield_correction_and_weather_only_lower_envelope(self):
     curve = LearnedCurve()
     profile = CurveProfile((0.004,), (30.0,), 100)
     corrected = evaluate(profile, curve, 35.0)
-    expected = math.sqrt(curve.comfort(0.004) / 0.004 + 0.6 * 30)
+    expected = math.sqrt(curve.comfort(0.004 * 1.23) / (0.004 * 1.23) + 0.6 * 30)
     self.assertAlmostEqual(corrected.speed_mps, expected)
     assert evaluate(profile, curve, 35.0, weather_reduction=0.3).speed_mps < corrected.speed_mps
     assert evaluate(CurveProfile((-0.004,), (30.0,), 100), curve, 35.0) == corrected
@@ -54,11 +51,17 @@ class TestTarget(unittest.TestCase):
     profile = CurveProfile((0.03,), (0.0,), 100)
     self.assertEqual(evaluate(profile, LearnedCurve(), 30.0, comfort_floor=9), evaluate(profile, LearnedCurve(), 30.0, comfort_floor=2.5))
 
-  def test_far_curve_uses_curvature_as_is(self):
+  def test_floor_and_upstream_correction_at_thresholds(self):
     curve = LearnedCurve()
-    result = evaluate(CurveProfile((0.006,), (100.0,), 100), curve, 35.0)
-    self.assertAlmostEqual(result.speed_mps, math.sqrt(curve.comfort(0.006) / 0.006 + 0.6 * 100))
-    assert result.binding_distance_m == 100.0
+    saved = curve.document()
+    for k, distance, scale in ((0.00399, 30., 1.), (0.004, 29.99, 1.), (0.004, 30., 1.23), (-0.004, 30., 1.23)):
+      with self.subTest(k=k, distance=distance):
+        profile = CurveProfile((k,), (distance,), 100)
+        planned = evaluate(profile, curve, 40., comfort_floor=2.4, weather_reduction=0.1)
+        self.assertAlmostEqual(planned.speed_mps, math.sqrt(2.4 * 0.9 / (abs(k) * scale) + 0.6 * distance))
+        self.assertEqual(planned.binding_distance_m, distance)
+    self.assertEqual(curve.document(), saved)
+    self.assertFalse(curve.dirty)
 
   def test_invalid_profile_rejected_before_arithmetic(self):
     for curvatures, distances in [

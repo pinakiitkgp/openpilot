@@ -6,9 +6,10 @@ import time
 import numpy as np
 
 from opendbc.car.interfaces import ACCEL_MIN
+from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.curve_speed import MAX_LAT_ACCEL
+from openpilot.selfdrive.controls.lib.curve_speed import LOOKAHEAD_TIME, MAX_LAT_ACCEL
 from openpilot.starpilot.longitudinal.curve_braking_assist_preferences import (
   COMFORT_DEFAULT,
   CurveBrakingAssistPreferences,
@@ -19,6 +20,8 @@ MIN_CURVE_CURVATURE = 0.0015   # 1/m (~667 m radius)
 ENTRY_LAT_ACCEL = MAX_LAT_ACCEL  # 2.8 m/s^2
 ENTRY_WINDOW_FRAMES = 5
 ENTRY_MIN_HITS = 3
+ENTRY_WINDOW_NS = 300_000_000  # 300 ms
+MODEL_MAX_AGE_NS = 300_000_000 # 300 ms
 APPROACH_DECEL = 0.5           # m/s^2
 APPROACH_TAU = 1.5             # s
 DELAY_MARGIN_S = 0.25          # s
@@ -92,6 +95,19 @@ def _extract_geometry(model) -> tuple[list[float], list[float], list[float]] | N
     return None
 
 
+def stock_curve_high_lat(model, roll: float) -> bool:
+  """Non-mutating check matching stock CurveSpeed's >= 2.8 m/s^2 6 s forecast for accel safeguards."""
+  try:
+    if not _finite(roll):
+      return False
+    for t, v, yaw_rate in zip(model.position.t, model.velocity.x, model.orientationRate.z, strict=False):
+      if t < LOOKAHEAD_TIME and abs(v * yaw_rate - ACCELERATION_DUE_TO_GRAVITY * roll) >= MAX_LAT_ACCEL:
+        return True
+  except (AttributeError, TypeError, ValueError, OverflowError):
+    return False
+  return False
+
+
 class CurveBrakingAssist:
   """Supplements stock planner E2E braking on sharp curves and exit ramps."""
 
@@ -108,7 +124,8 @@ class CurveBrakingAssist:
     self.stock_curve_slowdown = True
     self.curve_sustained = False
     self._last_poll = -math.inf
-    self.entry_hits: deque[bool] = deque(maxlen=ENTRY_WINDOW_FRAMES)
+    self.entry_hits: deque[tuple[int, bool]] = deque(maxlen=ENTRY_WINDOW_FRAMES)
+    self.last_model_ns: int = 0
     self.active = False
     self.a_target = 0.0
     self.last_delta = 0.0
@@ -133,13 +150,14 @@ class CurveBrakingAssist:
 
   def reset(self) -> None:
     self.entry_hits.clear()
+    self.last_model_ns = 0
     self.curve_sustained = False
     self.active = False
     self.a_target = 0.0
     self.last_delta = 0.0
 
   def update(self, sm, *, a_e2e: float, a_prev: float, v_cruise: float,
-             reset_state: bool) -> tuple[float, bool]:
+             reset_state: bool, now_ns: int | None = None) -> tuple[float, bool]:
     self.poll()
     if not self.enabled:
       self.reset()
@@ -157,6 +175,21 @@ class CurveBrakingAssist:
       self.reset()
       return a_e2e, False
 
+    valid_map = getattr(sm, 'valid', None)
+    alive_map = getattr(sm, 'alive', None)
+    mono_map = getattr(sm, 'logMonoTime', None)
+    model_ns = mono_map.get('modelV2', 0) if mono_map is not None else 0
+    if ((valid_map is not None and not valid_map.get('modelV2', False)) or
+        (alive_map is not None and not alive_map.get('modelV2', False)) or
+        type(model_ns) is not int or model_ns <= 0):
+      self.reset()
+      return a_e2e, False
+    if now_ns is not None and (model_ns > now_ns or now_ns - model_ns > MODEL_MAX_AGE_NS):
+      self.reset()
+      return a_e2e, False
+    if model_ns < self.last_model_ns:
+      self.reset()
+
     geom = _extract_geometry(sm['modelV2'])
     if geom is None:
       self.reset()
@@ -164,14 +197,17 @@ class CurveBrakingAssist:
 
     arc, curvs, vs = geom
     peak_k = max(curvs)
-    ref_v = max(v_ego, v_cruise)
-    qualifies = (peak_k >= TIGHT_CURVATURE) or (peak_k * ref_v * ref_v >= ENTRY_LAT_ACCEL)
-    self.entry_hits.append(qualifies)
-    sustained = sum(self.entry_hits) >= ENTRY_MIN_HITS
+    qualifies = (peak_k >= TIGHT_CURVATURE) or (peak_k * v_ego * v_ego >= ENTRY_LAT_ACCEL)
+    if model_ns > self.last_model_ns:
+      if self.last_model_ns > 0 and model_ns - self.last_model_ns > ENTRY_WINDOW_NS:
+        self.entry_hits.clear()
+      self.last_model_ns = model_ns
+      self.entry_hits.append((model_ns, qualifies))
+    sustained = sum(hit for ns, hit in self.entry_hits if model_ns - ns < ENTRY_WINDOW_NS) >= ENTRY_MIN_HITS
     self.curve_sustained = sustained
 
     a_req = 0.0
-    if sustained or self.active:
+    if sustained:
       for s, k, vm in zip(arc, curvs, vs, strict=True):
         if k < MIN_CURVE_CURVATURE:
           continue

@@ -51,14 +51,15 @@ def _write_pref(params: Params, key: str, raw: bytes) -> None:
 def _make_sm(*, v_ego: float = 30.0, v_cruise_kph: float = 120.0, yaw_rate: float = 0.0,
              e2e_accel: float = 0.0, experimental: bool = True, enabled: bool = True,
              long_active: bool = True, gas: bool = False, brake: bool = False,
-             force_decel: bool = False, pos_x=None, pos_y=None, vel_x=None, ori_z=None):
+             force_decel: bool = False, pos_x=None, pos_y=None, vel_x=None, ori_z=None,
+             now_ns: int = 10_000_000_000, model_valid: bool = True, model_alive: bool = True):
   svcs = ['carControl', 'carState', 'controlsState', 'selfdriveState', 'radarState', 'modelV2', 'vehicleParameters']
   sm = messaging.SubMaster(svcs)
   for s in svcs:
     sm.updated[s] = True
-    sm.valid[s] = True
-    sm.alive[s] = True
-    sm.logMonoTime[s] = 10_000_000_000
+    sm.valid[s] = model_valid if s == 'modelV2' else True
+    sm.alive[s] = model_alive if s == 'modelV2' else True
+    sm.logMonoTime[s] = now_ns
 
   cc = structs.CarControl.new_message()
   cc.longActive = long_active
@@ -212,10 +213,12 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
 
   def test_freeway_bend_stays_inactive_and_matches_stock(self):
     # Moderate freeway bend at 75 mph: R ~ 550 m (k=0.00182 -> lat ~ 2.04 m/s^2 < 2.8, k < 0.003).
-    sm = _make_sm(v_ego=33.5, v_cruise_kph=120.6, yaw_rate=0.061, e2e_accel=-0.1)
     cba = _make_cba(self.params, enabled=True, comfort=2.0)
+    now = 10_000_000_000
     for _ in range(30):
-      out, active = cba.update(sm, a_e2e=-0.1, a_prev=-0.1, v_cruise=33.5, reset_state=False)
+      now += 50_000_000
+      sm = _make_sm(v_ego=33.5, v_cruise_kph=120.6, yaw_rate=0.061, e2e_accel=-0.1, now_ns=now)
+      out, active = cba.update(sm, a_e2e=-0.1, a_prev=-0.1, v_cruise=33.5, reset_state=False, now_ns=now)
       self.assertFalse(active)
       self.assertEqual(out, -0.1)
 
@@ -225,27 +228,34 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
     with_cba = LongitudinalPlanner(cp)
     with_cba.curve_braking_assist = _make_cba(self.params, enabled=True, comfort=2.0)
     for _ in range(20):
-      stock.update(sm, now_ns=10_000_000_000)
-      with_cba.update(sm, now_ns=10_000_000_000)
+      now += 50_000_000
+      sm = _make_sm(v_ego=33.5, v_cruise_kph=120.6, yaw_rate=0.061, e2e_accel=-0.1, now_ns=now)
+      stock.update(sm, now_ns=now)
+      with_cba.update(sm, now_ns=now)
       self.assertFalse(with_cba.curve_braking_assist_active)
       self.assertEqual(stock.output_a_target, with_cba.output_a_target)
 
   def test_spike_filter_requires_three_of_five_frames(self):
     cba = _make_cba(self.params, enabled=True, comfort=2.5)
-    sharp = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.30, e2e_accel=0.0)
-    straight = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.0, e2e_accel=0.0)
+    now = 10_000_000_000
 
     # Two sharp frames only -> rejected.
     for _ in range(2):
-      _, active = cba.update(sharp, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False)
+      now += 50_000_000
+      sharp = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.30, e2e_accel=0.0, now_ns=now)
+      _, active = cba.update(sharp, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
       self.assertFalse(active)
     for _ in range(3):
-      _, active = cba.update(straight, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False)
+      now += 50_000_000
+      straight = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.0, e2e_accel=0.0, now_ns=now)
+      _, active = cba.update(straight, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
       self.assertFalse(active)
 
     # Three sharp frames -> engages.
     for _ in range(3):
-      out, active = cba.update(sharp, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False)
+      now += 50_000_000
+      sharp = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.30, e2e_accel=0.0, now_ns=now)
+      out, active = cba.update(sharp, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
     self.assertTrue(active)
     self.assertLess(out, 0.0)
 
@@ -255,17 +265,21 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
     t_idxs = list(ModelConstants.T_IDXS)
     pos_x = [30.0 * t for t in t_idxs]
     ori_z = [0.45 if 2.0 <= t <= 3.0 else 0.0 for t in t_idxs]
-    sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, e2e_accel=-0.5, pos_x=pos_x, ori_z=ori_z)
 
     min_out = 0.0
+    now = 10_000_000_000
     for _ in range(60):
-      out, active = cba.update(sm, a_e2e=-0.5, a_prev=min_out, v_cruise=33.3, reset_state=False)
+      now += 50_000_000
+      sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, e2e_accel=-0.5, pos_x=pos_x, ori_z=ori_z, now_ns=now)
+      out, active = cba.update(sm, a_e2e=-0.5, a_prev=min_out, v_cruise=33.3, reset_state=False, now_ns=now)
       min_out = min(min_out, out)
     self.assertTrue(active)
     self.assertLess(min_out, -2.0)  # no artificial -1.8 m/s^2 cap
 
     # Stronger model braking always wins.
-    out, active = cba.update(sm, a_e2e=-3.5, a_prev=-3.5, v_cruise=33.3, reset_state=False)
+    now += 50_000_000
+    sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, e2e_accel=-3.5, pos_x=pos_x, ori_z=ori_z, now_ns=now)
+    out, active = cba.update(sm, a_e2e=-3.5, a_prev=-3.5, v_cruise=33.3, reset_state=False, now_ns=now)
     self.assertEqual(out, -3.5)
     self.assertFalse(active)
 
@@ -273,20 +287,23 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
     t_idxs = list(ModelConstants.T_IDXS)
     pos_x = [30.0 * t for t in t_idxs]
     ori_z = [0.12 if t >= 3.0 else 0.0 for t in t_idxs]
-    sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, e2e_accel=0.0, pos_x=pos_x, ori_z=ori_z)
 
     with tempfile.TemporaryDirectory() as d_soft, tempfile.TemporaryDirectory() as d_firm:
       cba_soft = _make_cba(Params(d_soft), enabled=True, comfort=1.8)
       cba_firm = _make_cba(Params(d_firm), enabled=True, comfort=3.0)
+      now = 10_000_000_000
       for _ in range(50):
-        out_soft, _ = cba_soft.update(sm, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False)
-        out_firm, _ = cba_firm.update(sm, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False)
+        now += 50_000_000
+        sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, e2e_accel=0.0, pos_x=pos_x, ori_z=ori_z, now_ns=now)
+        out_soft, _ = cba_soft.update(sm, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
+        out_firm, _ = cba_firm.update(sm, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
       self.assertLess(out_soft, out_firm)
 
       # Gas, brake, and Chill mode reset immediately.
       for kw in (dict(gas=True), dict(brake=True), dict(experimental=False), dict(force_decel=True)):
-        sm_bad = _make_sm(v_ego=30.0, v_cruise_kph=120.0, e2e_accel=0.0, pos_x=pos_x, ori_z=ori_z, **kw)
-        out, active = cba_soft.update(sm_bad, a_e2e=0.0, a_prev=-1.0, v_cruise=33.3, reset_state=False)
+        now += 50_000_000
+        sm_bad = _make_sm(v_ego=30.0, v_cruise_kph=120.0, e2e_accel=0.0, pos_x=pos_x, ori_z=ori_z, now_ns=now, **kw)
+        out, active = cba_soft.update(sm_bad, a_e2e=0.0, a_prev=-1.0, v_cruise=33.3, reset_state=False, now_ns=now)
         self.assertFalse(active)
         self.assertEqual(out, 0.0)
 
@@ -296,11 +313,13 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
     planner = LongitudinalPlanner(cp)
     planner.curve_braking_assist = _make_cba(self.params, enabled=True, comfort=2.5)
     t_idxs = list(ModelConstants.T_IDXS)
-    sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, e2e_accel=0.0,
-                  pos_x=[30.0 * t for t in t_idxs],
-                  ori_z=[0.40 if t >= 2.0 else 0.0 for t in t_idxs])
+    now = 10_000_000_000
     for _ in range(30):
-      planner.update(sm, now_ns=10_000_000_000)
+      now += 50_000_000
+      sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, e2e_accel=0.0,
+                    pos_x=[30.0 * t for t in t_idxs],
+                    ori_z=[0.40 if t >= 2.0 else 0.0 for t in t_idxs], now_ns=now)
+      planner.update(sm, now_ns=now)
     self.assertTrue(planner.curve_braking_assist_active)
     self.assertEqual(planner.accel_boost_added, 0.0)
     self.assertLess(planner.output_a_target, -0.5)
@@ -309,45 +328,54 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
     # Enter a tight loop (R=65 m -> k=0.0154 -> v_lat=12.75 m/s at comfort=2.5).
     cba = _make_cba(self.params, enabled=True, comfort=2.5)
     t_idxs = list(ModelConstants.T_IDXS)
-    fast = _make_sm(v_ego=25.0, v_cruise_kph=120.0, e2e_accel=-0.2,
-                    pos_x=[25.0 * t for t in t_idxs],
-                    ori_z=[0.0154 * 25.0 for _ in t_idxs])
+    now = 10_000_000_000
     for _ in range(10):
-      _, active = cba.update(fast, a_e2e=-0.2, a_prev=-0.5, v_cruise=33.3, reset_state=False)
+      now += 50_000_000
+      fast = _make_sm(v_ego=25.0, v_cruise_kph=120.0, e2e_accel=-0.2,
+                      pos_x=[25.0 * t for t in t_idxs],
+                      ori_z=[0.0154 * 25.0 for _ in t_idxs], now_ns=now)
+      _, active = cba.update(fast, a_e2e=-0.2, a_prev=-0.5, v_cruise=33.3, reset_state=False, now_ns=now)
     self.assertTrue(active)
     self.assertTrue(cba.curve_sustained)
 
     # Now inside the same sustained loop, speed is already below v_lat (10 m/s < 12.75 m/s)
     # and the model requests +0.4 m/s^2 acceleration: assist must ramp up and release cleanly!
-    slow = _make_sm(v_ego=10.0, v_cruise_kph=120.0, e2e_accel=0.4,
-                    pos_x=[10.0 * t for t in t_idxs],
-                    ori_z=[0.0154 * 10.0 for _ in t_idxs])
     for _ in range(40):
-      out, active = cba.update(slow, a_e2e=0.4, a_prev=0.0, v_cruise=33.3, reset_state=False)
+      now += 50_000_000
+      slow = _make_sm(v_ego=10.0, v_cruise_kph=120.0, e2e_accel=0.4,
+                      pos_x=[10.0 * t for t in t_idxs],
+                      ori_z=[0.0154 * 10.0 for _ in t_idxs], now_ns=now)
+      out, active = cba.update(slow, a_e2e=0.4, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
     self.assertTrue(cba.curve_sustained)
     self.assertFalse(active)
     self.assertAlmostEqual(out, 0.4)
 
   def test_stock_curve_slowdown_yields_to_cba_and_toggles_independently(self):
     t_idxs = list(ModelConstants.T_IDXS)
-    # Tight loop at 10 m/s (k=0.0154) with lat accel > 2.8? Use 14 m/s * 0.21 rad/s = 2.94 m/s^2, k=0.015 -> v_lat=12.9
-    # Wait: below v_lat at comfort=2.5 (12.9 m/s) while stock curve_speed triggers at 2.8 m/s^2:
-    # At 12 m/s, k=0.016 -> v_lat=12.5 m/s, lat = 12*12*0.016 = 2.304; with v_model=14.0, lat_stock = 14*0.224 = 3.14 >= 2.8!
-    sm_loop = _make_sm(v_ego=12.0, v_cruise_kph=120.0, e2e_accel=0.2,
-                       pos_x=[12.0 * t for t in t_idxs],
-                       vel_x=[14.0 for _ in t_idxs],
-                       ori_z=[0.224 for _ in t_idxs])
     # 1. With CBA On and StockCurveSlowdown On: once CBA owns sustained tight curve and speed < v_lat,
     # stock -0.5 m/s^2 must NOT drag down the +0.2 model accel, while AccelBoost stays inhibited.
     cp = _crv_cp()
     p_cba = LongitudinalPlanner(cp)
     p_cba.curve_braking_assist = _make_cba(self.params, enabled=True, comfort=2.5, stock_slowdown=True)
+    now = 10_000_000_000
     for _ in range(25):
-      p_cba.update(sm_loop, now_ns=10_000_000_000)
+      now += 50_000_000
+      sm_loop = _make_sm(v_ego=12.0, v_cruise_kph=120.0, e2e_accel=0.2,
+                         pos_x=[12.0 * t for t in t_idxs],
+                         vel_x=[14.0 for _ in t_idxs],
+                         ori_z=[0.224 for _ in t_idxs], now_ns=now)
+      p_cba.update(sm_loop, now_ns=now)
     self.assertTrue(p_cba.curve_braking_assist.curve_sustained)
     self.assertFalse(p_cba.curve_braking_assist_active)
     self.assertEqual(p_cba.accel_boost_added, 0.0)
+    self.assertEqual(p_cba.curve_speed.accel_offset, 0.0)
     self.assertGreaterEqual(p_cba.output_a_target, 0.19)
+
+    # Exiting straight to mild/straight road with +0.05 never dips negative from hidden stock offset.
+    now += 50_000_000
+    sm_exit = _make_sm(v_ego=12.0, v_cruise_kph=120.0, e2e_accel=0.05, now_ns=now)
+    p_cba.update(sm_exit, now_ns=now)
+    self.assertGreaterEqual(p_cba.output_a_target, 0.04)
 
     # 2. With CBA Off and StockCurveSlowdown On: native -0.5 m/s^2 slowdown runs.
     with tempfile.TemporaryDirectory() as d_on, tempfile.TemporaryDirectory() as d_off:
@@ -356,11 +384,81 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
       p_off = LongitudinalPlanner(cp)
       p_off.curve_braking_assist = _make_cba(Params(d_off), enabled=False, stock_slowdown=False)
       for _ in range(25):
-        p_on.update(sm_loop, now_ns=10_000_000_000)
-        p_off.update(sm_loop, now_ns=10_000_000_000)
+        now += 50_000_000
+        sm_loop = _make_sm(v_ego=12.0, v_cruise_kph=120.0, e2e_accel=0.2,
+                           pos_x=[12.0 * t for t in t_idxs],
+                           vel_x=[14.0 for _ in t_idxs],
+                           ori_z=[0.224 for _ in t_idxs], now_ns=now)
+        p_on.update(sm_loop, now_ns=now)
+        p_off.update(sm_loop, now_ns=now)
       self.assertLess(p_on.output_a_target, p_off.output_a_target - 0.35)
       self.assertAlmostEqual(p_off.output_a_target, 0.2, delta=0.05)
       self.assertEqual(p_off.accel_boost_added, 0.0)
+
+  def test_no_cruise_setpoint_false_trigger_and_no_post_confirmation_latch(self):
+    # Driving 74.9 mph (33.5 m/s) with 80 mph (35.8 m/s) cruise on R=440 m bend (k=0.00227, lat@v_ego=2.55 < 2.8)
+    # must stay completely inactive.
+    cba = _make_cba(self.params, enabled=True, comfort=2.5)
+    now = 10_000_000_000
+    for _ in range(40):
+      now += 50_000_000
+      sm = _make_sm(v_ego=33.5, v_cruise_kph=128.7, yaw_rate=0.076, e2e_accel=0.0, now_ns=now)
+      out, active = cba.update(sm, a_e2e=0.0, a_prev=0.0, v_cruise=35.8, reset_state=False, now_ns=now)
+      self.assertFalse(active)
+      self.assertFalse(cba.curve_sustained)
+      self.assertEqual(out, 0.0)
+
+    # Confirm on tight bend, then ease back to mild R=550 m bend: braking must release within ~0.5 s (not latch >2 s).
+    for _ in range(5):
+      now += 50_000_000
+      sharp = _make_sm(v_ego=33.5, v_cruise_kph=120.0, yaw_rate=0.14, e2e_accel=0.0, now_ns=now)
+      _, active = cba.update(sharp, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
+    self.assertTrue(active)
+    released_at = None
+    for i in range(1, 20):
+      now += 50_000_000
+      mild = _make_sm(v_ego=33.5, v_cruise_kph=120.0, yaw_rate=0.061, e2e_accel=0.0, now_ns=now)
+      _, active = cba.update(mild, a_e2e=0.0, a_prev=-0.5, v_cruise=33.3, reset_state=False, now_ns=now)
+      if not active:
+        released_at = i
+        break
+    self.assertIsNotNone(released_at)
+    self.assertLessEqual(released_at, 12)  # <= 0.6 s
+
+  def test_confirmation_rejects_duplicate_gapped_and_invalid_model_frames(self):
+    # 1. Same model_ns repeated 5 times never confirms.
+    cba = _make_cba(self.params, enabled=True, comfort=2.5)
+    same_sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.30, e2e_accel=0.0, now_ns=10_000_000_000)
+    for _ in range(5):
+      _, active = cba.update(same_sm, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=10_000_000_000)
+      self.assertFalse(active)
+      self.assertFalse(cba.curve_sustained)
+
+    # 2. Two qualifying frames, 550 ms stall, then one qualifying frame never confirms.
+    now = 11_000_000_000
+    for _ in range(2):
+      now += 50_000_000
+      sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.30, e2e_accel=0.0, now_ns=now)
+      cba.update(sm, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
+    now += 550_000_000
+    sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.30, e2e_accel=0.0, now_ns=now)
+    _, active = cba.update(sm, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=now)
+    self.assertFalse(active)
+    self.assertFalse(cba.curve_sustained)
+
+    # 3. Invalid, dead, or stale modelV2 resets and never confirms.
+    for kw in (dict(model_valid=False), dict(model_alive=False)):
+      cba_bad = _make_cba(self.params, enabled=True, comfort=2.5)
+      t = 12_000_000_000
+      for _ in range(5):
+        t += 50_000_000
+        bad = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.30, e2e_accel=0.0, now_ns=t, **kw)
+        _, active = cba_bad.update(bad, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=t)
+        self.assertFalse(active)
+    stale_sm = _make_sm(v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.30, e2e_accel=0.0, now_ns=13_000_000_000)
+    _, active = cba.update(stale_sm, a_e2e=0.0, a_prev=0.0, v_cruise=33.3, reset_state=False, now_ns=13_550_000_000)
+    self.assertFalse(active)
+    self.assertFalse(cba.curve_sustained)
 
 
 class TestCurveBrakingAssistSettings(unittest.TestCase):

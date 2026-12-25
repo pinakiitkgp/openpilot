@@ -11,7 +11,6 @@ import threading
 
 from openpilot.starpilot.curve_speed.host import CurveHost
 from openpilot.starpilot.curve_speed.learning import LearnedCurve
-from openpilot.starpilot.curve_speed.target import FLOOR_DEFAULT, clamp_floor
 from openpilot.starpilot.saved_source import read_saved
 
 
@@ -20,7 +19,6 @@ LEGACY_KEY = 'CurvatureData'
 MASTER_KEY = 'CurveSpeedController'
 NO_LEAD_KEY = 'CurveSpeedControllerNoLead'
 GENTLE_KEY = 'GentleCurveSlowdown'
-FLOOR_KEY = 'CurveComfortFloor'
 DOCUMENT_LIMIT = 32768
 REFRESH_NS = 1_000_000_000
 
@@ -138,12 +136,6 @@ class PreferenceHost:
     valid = all(readable for _enabled, readable in choices)
     host.runtime.enabled = choices[0][0] and valid and not self.closed and not self.conflicted and self.session_fd is not None
     host.runtime.no_lead = choices[1][0] if valid else True
-    floor_raw, floor_readable = read_saved(self.params, FLOOR_KEY, 16)
-    try:
-      floor = clamp_floor(floor_raw.decode('ascii')) if floor_readable and floor_raw is not None else FLOOR_DEFAULT
-    except UnicodeDecodeError:
-      floor = FLOOR_DEFAULT
-    host.runtime.comfort_floor = floor
 
   def _write(self, document: dict, revision: int, expected: bytes | None) -> None:
     temporary = None

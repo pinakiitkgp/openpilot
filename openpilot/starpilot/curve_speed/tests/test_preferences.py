@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from openpilot.common.params import Params
-from openpilot.starpilot.curve_speed.preferences import DOCUMENT_KEY, FLOOR_KEY, LEGACY_KEY, MASTER_KEY, NO_LEAD_KEY, PreferenceHost, read_learning
+from openpilot.starpilot.curve_speed.preferences import DOCUMENT_KEY, LEGACY_KEY, MASTER_KEY, NO_LEAD_KEY, PreferenceHost, read_learning
 
 
 class TestCurvePreferences(unittest.TestCase):
@@ -42,28 +42,6 @@ class TestCurvePreferences(unittest.TestCase):
     Path(self.params.get_param_path(NO_LEAD_KEY)).write_bytes(b'false')
     owner.refresh(host, 3_000_000_000)
     self.assertFalse(host.runtime.enabled)
-
-  def test_comfort_floor_is_read_clamped_and_leaves_learning_alone(self):
-    owner, host = self.host()
-    owner.refresh(host, 1_000_000_000)
-    self.assertEqual(host.runtime.comfort_floor, 1.2)
-    document_before = host.runtime.curve.document()
-    path = Path(self.params.get_param_path(FLOOR_KEY))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    for index, (raw, expected) in enumerate(((b'2.0', 2.0), (b'abc', 1.2), (b'0.5', 1.2), (b'9', 2.5), (b'nan', 1.2),
-                                              (b'\xff\xfe', 1.2), (b'1.8', 1.8), (b'', 1.2))):
-      path.write_bytes(raw)
-      owner.refresh(host, (index + 2) * 1_000_000_000)
-      self.assertEqual(host.runtime.comfort_floor, expected, raw)
-    path.write_bytes(b'2.0')
-    owner.refresh(host, 20_000_000_000)
-    self.assertEqual(host.runtime.comfort_floor, 2.0)
-    path.unlink()
-    owner.refresh(host, 21_000_000_000)
-    self.assertEqual(host.runtime.comfort_floor, 1.2)
-    self.assertEqual(host.runtime.curve.document(), document_before)
-    self.assertFalse(host.runtime.curve.dirty)
-    self.assertIsNone(self.params.get(DOCUMENT_KEY))
 
   def test_legacy_data_is_preserved_and_new_document_roundtrips(self):
     legacy = {'0.01': {'average': 2.1, 'count': 100}}

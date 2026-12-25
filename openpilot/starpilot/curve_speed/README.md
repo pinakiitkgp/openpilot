@@ -6,10 +6,7 @@ runtime control ownership. Its numerical policy is derived from StarPilot
 The pure modules do not read Params, publish commands, or enable longitudinal control.
 
 `LearnedCurve` keeps 24 logarithmic curvature buckets and a weighted monotone
-comfort fit. The starting lateral acceleration values match StarPilotHQ
-testing at `e9f9f05` (1.5, 1.8, 2.2, 2.6 and 2.9 m/s²). The fit combines
-these defaults with saved observations. The optional comfort floor affects
-planning only. Historical sample weight is capped at 600 when adding observations;
+comfort fit. Historical sample weight is capped at 600 when adding observations;
 the stored count continues to track calibration. Driver feedback uses a separate
 20-sample weight. Ordinary observations and feedback require runtime permission:
 calling these methods alone does not establish driver ownership of speed.
@@ -23,8 +20,8 @@ from a storage read failure. A successful asynchronous write acknowledges only
 the revision it actually saved, preserving any newer dirty samples.
 
 `CurveProfile` validates an immutable, bounded forward profile. `evaluate`
-produces a target and binding distance using learned comfort, path curvature
-and approach distance. Curvature is not inflated for distant bends. Its weather reduction
+produces a target and binding distance using the learned comfort, approach
+deceleration and distance-dependent curvature correction. Its weather reduction
 argument requires an independently qualified source; absent weather supplies
 zero reduction. Runtime must establish freshness and authority before a target
 can become a planner ceiling. Invalid or stale geometry is unavailable, not a
@@ -36,28 +33,14 @@ clock discontinuity before reentry. Lowering driver cruise immediately caps the
 filtered target. Saved malformed data and malformed geometry receive stricter
 validation than the frozen implementation; these changes are deliberate.
 
-The planner integration requires the default-off saved switch and a supported
-system-longitudinal session. `CURVE_REPLAY_RUNTIME=1` retains
+The planner integration requires the default-off saved switch and an exact
+tagged Ioniq 6 system-longitudinal session; `CURVE_REPLAY_RUNTIME=1` retains
 the explicit developer path. A candidate only lowers the cruise
 ceiling after SLC composition; native lead/MPC braking, experimental model
 braking, force-deceleration and driver overrides retain their authority.
 Feedback is attributed to Curve only after the actual acceleration composition
 selects it. Card supplies separately identified physical acceleration presses
 after excluding SLC-owned actions. A stale event cannot become new feedback.
-
-## Curve entry on the stock planner
-
-A turn signal allows normal curve evaluation to continue. A new ceiling
-requires three qualifying path observations among the last five distinct
-model frames within 250 ms. Check the `applied` flag to see whether the
-planner selected the curve request. The controller does not read advisory
-signs or guarantee an entry speed. The no-lead cloverleaf replay from
-75 mph remained well above its 25 mph advisory.
-
-Drivers must manage entry speed and be ready to brake. Replay tests do not
-validate behavior on hardware or on roads outside the test set.
-
-## Input validation and settings
 
 Live input validation checks the original model event and camera EOF in their
 respective clock domains. Startup and suspend/resume require new source events.

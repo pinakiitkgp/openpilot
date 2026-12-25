@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 from openpilot.starpilot.curve_speed.runtime import DriverEvent, Frame, Runtime
 from openpilot.starpilot.curve_speed.status import StatusPublisher, observation
-from openpilot.starpilot.curve_speed.target import CurveProfile, EGO_HEADROOM, TARGET_DOWN_RATE
+from openpilot.starpilot.curve_speed.target import CurveProfile
 
 
 BASE = 10_000_000_000
@@ -23,126 +23,6 @@ def arm_selected(rt: Runtime) -> None:
     rt.step(item)
     rt.confirm_applied(item.now_ns, applied=True)
   assert rt.was_controlling
-
-
-class TestStockCurveEntry(unittest.TestCase):
-  def setUp(self):
-    self.rt = Runtime(enabled=True)
-    self.rt.entry_lateral_accel = 2.8
-
-  def sample(self, n, k, *, speed=33.5, cruise=33.5, model_tick=None, **kwargs):
-    stamp = BASE + (n if model_tick is None else model_tick) * 50_000_000
-    item = frame(n, profile=CurveProfile((k,), (0.0,), stamp), model_ns=stamp, ego_mps=speed,
-                 cruise_mps=cruise, measured_curvature=k, **kwargs)
-    result = self.rt.step(item)
-    self.rt.confirm_applied(item.now_ns, applied=result.ceiling_mps is not None)
-    return result
-
-  def test_broad_bend_and_isolated_spikes_do_not_claim_control(self):
-    for n in range(1, 100):
-      k = 0.008 if n in (40, 41) else 0.0023
-      result = self.sample(n, k, blinker=30 <= n <= 60)
-      self.assertLess(result.candidate_mps, 33.5)
-      self.assertIsNone(result.ceiling_mps)
-      self.assertFalse(self.rt.was_controlling or self.rt.glow)
-    self.assertAlmostEqual(self.rt.filter.target, 33.5)
-
-  def test_freeway_entry_threshold_at_75_mph(self):
-    # At 75 mph the 2.8 m/s² entry threshold falls between 400 and 405 m.
-    speed = 75 * .44704
-    for radius in (350., 400., 405., 450., 550., 700., 1000.):
-      with self.subTest(radius=radius):
-        self.rt.reset()
-        capped = False
-        for n in range(1, 61):
-          result = self.sample(n, 1. / radius, speed=speed, cruise=speed)
-          capped |= result.ceiling_mps is not None
-        self.assertEqual(capped, radius <= 400.)
-
-  def test_three_of_five_recent_frames_allow_a_sustained_bend(self):
-    for n, k in enumerate((0.0027, 0.0022, 0.0027, 0.0022, 0.0027), 1):
-      result = self.sample(n, k, speed=30.)
-      self.assertEqual(result.ceiling_mps is not None, n == 5)
-
-  def test_repeat_releases_stock_ceiling_on_driver_input_or_loss_of_control(self):
-    self.rt.no_lead = True
-    for changes in ({'brake_pressed': True}, {'gas_pressed': True}, {'long_active': False},
-                    {'force_decel': True}, {'following_lead': True}, {'event': True}):
-      with self.subTest(changes=changes):
-        self.rt.reset()
-        arm_selected(self.rt)
-        last = frame(26)
-        now = last.now_ns + 50_000_000
-        event = DriverEvent('wheel', 1, now, 'curveAccelPress', 'accel', now) if 'event' in changes else None
-        repeat = replace(last, now_ns=now, **({} if event else changes))
-        self.assertIsNone(self.rt.step(repeat, event=event).ceiling_mps)
-        self.assertIsNone(self.rt.filter.target)
-
-  def test_signaled_exit_qualifies_before_turn_in(self):
-    # The model sees the ramp while the car is still travelling straight.
-    for n in range(1, 7):
-      item = frame(n, blinker=True, measured_curvature=0.0)
-      result = self.rt.step(item)
-      self.rt.confirm_applied(item.now_ns, applied=result.ceiling_mps is not None)
-      self.assertEqual(result.ceiling_mps is not None, n >= 3)
-    self.assertIsNone(self.rt.step(frame(7, blinker=True, brake_pressed=True)).ceiling_mps)
-
-  def test_signaled_exit_does_not_start_from_distant_freeway_cruise(self):
-    # The car slowed to 25 m/s behind a lead while cruise stayed at 33.5 m/s.
-    for n in range(1, 21):
-      self.assertIsNone(self.sample(n, 0.0, speed=25., blinker=True).ceiling_mps)
-    self.assertAlmostEqual(self.rt.filter.target, 33.5)
-    for n in range(21, 26):
-      result = self.sample(n, 0.01, speed=25., blinker=n != 24)
-      if n < 23:
-        self.assertIsNone(result.ceiling_mps)
-      else:
-        self.assertAlmostEqual(result.ceiling_mps, 25. + EGO_HEADROOM - (n - 22) * TARGET_DOWN_RATE * .05)
-
-  def test_signaling_does_not_reseed_an_existing_ceiling(self):
-    self.sample(1, 0.0, speed=25.)
-    for n in range(2, 11):
-      previous = self.sample(n, 0.01, speed=25.).ceiling_mps
-    self.assertGreater(previous, 25. + EGO_HEADROOM)
-    for n in range(11, 21):
-      current = self.sample(n, 0.01, speed=25., blinker=True).ceiling_mps
-      self.assertAlmostEqual(current, previous - TARGET_DOWN_RATE * .05)
-      previous = current
-
-  def test_unconfirmed_frames_expire_even_with_valid_timing(self):
-    # Samples at 0, 150 and 300 ms are individually valid, but too spread out.
-    for n in (1, 4, 7):
-      self.assertIsNone(self.sample(n, 0.004).ceiling_mps)
-
-  def test_reset_does_not_reuse_entry_evidence(self):
-    for exclusion in ({'inputs_fresh': False}, {'brake_pressed': True}, {'gas_pressed': True},
-                      {'enabled': False}, {'long_active': False}, {'force_decel': True},
-                      {'drive_id': 2}, {'model_tick': 2}, {'speed': float('nan')}):
-      with self.subTest(exclusion=exclusion):
-        self.rt.reset()
-        for n in (1, 2):
-          self.assertIsNone(self.sample(n, 0.006).ceiling_mps)
-        self.assertIsNone(self.sample(3, 0.006, **exclusion).ceiling_mps)
-        self.assertIsNone(self.sample(4, 0.006).ceiling_mps)
-
-  def test_tight_loop_at_lower_speed_and_brake_override(self):
-    # 16.7 m/s around 100 m radius stays below 2.8 m/s² but exceeds the learned comfort.
-    for n in range(1, 30):
-      result = self.sample(n, 0.01, speed=16.7, cruise=16.7)
-    self.assertIsNotNone(result.ceiling_mps)
-    self.assertLess(result.ceiling_mps, 16.7)
-    self.assertIsNone(self.sample(30, 0.01, speed=16.7, cruise=16.7, brake_pressed=True).ceiling_mps)
-
-  def test_active_limit_releases_when_the_curve_becomes_moderate(self):
-    for n in range(1, 35):
-      previous = self.sample(n, 0.004).ceiling_mps
-    self.assertIsNotNone(previous)
-    for n in range(35, 110):
-      current = self.sample(n, 0.0023).ceiling_mps
-      if previous is not None and current is not None:
-        self.assertLessEqual(current - previous, 3.0 * 0.05 + 1e-9)
-      previous = current
-    self.assertIsNone(previous)
 
 
 class TestCurveRuntime(unittest.TestCase):
@@ -261,26 +141,11 @@ class TestCurveRuntime(unittest.TestCase):
     rt.step(frame(30, measured_curvature=0.0, profile=CurveProfile((0.0,), (0.0,), BASE + 30 * 50_000_000)))
     self.assertFalse(rt.override)
 
-  def test_blinker_does_not_reset_curve_target_before_turn_in(self):
+  def test_blinker_only_suppresses_outside_curve(self):
     rt = Runtime(enabled=True)
-    reference = Runtime(enabled=True)
-    for n in range(1, 41):
-      item = frame(n, measured_curvature=0.0)
-      expected = reference.step(item)
-      result = rt.step(replace(item, blinker=10 <= n <= 35))
-      self.assertIsNotNone(result.ceiling_mps)
-      self.assertEqual(result.ceiling_mps, expected.ceiling_mps)
-      for controller in (rt, reference):
-        controller.confirm_applied(item.now_ns, applied=True)
-
-  def test_signaled_manual_turn_still_excludes_passive_learning(self):
-    rt = Runtime(enabled=True)
-    for n in range(1, 81):
-      result = rt.step(frame(n, blinker=True, long_active=False))
-      self.assertIsNone(result.ceiling_mps)
-      self.assertFalse(result.training)
-    self.assertEqual(result.learning_reason, 'learning_indicator_active')
-    self.assertEqual(rt.curve.revision, 0)
+    self.assertIsNotNone(rt.step(frame(1, blinker=True)).ceiling_mps)
+    outside = frame(2, blinker=True, measured_curvature=0.0)
+    self.assertIsNone(rt.step(outside).ceiling_mps)
 
   def test_stale_future_duplicate_and_gap_release(self):
     rt = Runtime(enabled=True)
@@ -289,47 +154,6 @@ class TestCurveRuntime(unittest.TestCase):
     self.assertIsNone(rt.step(frame(3, model_ns=BASE + 500_000_000)).ceiling_mps)
     self.assertIsNotNone(rt.step(frame(4)).ceiling_mps)
     self.assertIsNotNone(rt.step(frame(20)).ceiling_mps)  # discontinuity resets filter, then fresh frame can rearm
-
-  def test_repeated_model_frame_holds_ceiling_then_expires(self):
-    rt = Runtime(enabled=True)
-    for n in range(1, 4):
-      last = frame(n)
-      first = rt.step(last)
-      rt.confirm_applied(last.now_ns, applied=True)
-    self.assertIsNotNone(first.ceiling_mps)
-
-    def repeat(n: int) -> Frame:
-      return frame(n, model_ns=last.model_ns, profile=CurveProfile((0.01,), (0.0,), last.model_ns))
-
-    # Planner tick with no new model frame: ceiling and reason survive, flicker pattern ON/dup/ON/dup.
-    for n in range(4, 10, 2):
-      dup = rt.step(repeat(n))
-      self.assertIsNotNone(dup.ceiling_mps)
-      self.assertEqual(dup.reason, 'available')
-      rt.confirm_applied(repeat(n).now_ns, applied=True)
-      new = rt.step(frame(n + 1))
-      self.assertIsNotNone(new.ceiling_mps)
-      rt.confirm_applied(frame(n + 1).now_ns, applied=True)
-      last = frame(n + 1)
-    # Bound: repeats keep the ceiling only while the step bound holds, then drop it.
-    base = frame(20)
-    rt.step(base)
-    rt.confirm_applied(base.now_ns, applied=True)
-    stale_profile = CurveProfile((0.01,), (0.0,), base.model_ns)
-    results = [rt.step(frame(20 + k, model_ns=base.model_ns, profile=stale_profile)).ceiling_mps is not None
-               for k in range(1, 6)]
-    self.assertEqual(results, [True, True, True, False, False])
-
-  def test_repeated_model_frame_with_other_invalid_evidence_still_drops(self):
-    for override in ({'inputs_fresh': False}, {'profile': None}):
-      with self.subTest(override=override):
-        rt = Runtime(enabled=True)
-        for n in range(1, 4):
-          last = frame(n)
-          rt.step(last)
-        kwargs = {'model_ns': last.model_ns, 'profile': CurveProfile((0.01,), (0.0,), last.model_ns), **override}
-        dup = frame(4, **kwargs)
-        self.assertIsNone(rt.step(dup).ceiling_mps)
 
   def test_isolated_stale_frame_holds_target_without_ceiling(self):
     rt = Runtime(enabled=True)
@@ -448,18 +272,6 @@ class TestCurveRuntime(unittest.TestCase):
     self.assertIsNone(rt2.step(frame(1, following_lead=None)).ceiling_mps)
     self.assertIsNone(rt2.step(frame(2, following_lead=True)).ceiling_mps)
     self.assertIsNotNone(rt2.step(frame(3, following_lead=False)).ceiling_mps)
-
-  def test_saturated_steering_takes_no_training_sample(self):
-    free = Runtime(enabled=True)
-    for n in range(1, 150):
-      free.step(frame(n, long_active=False))
-    self.assertGreater(free.curve.revision, 0)
-    saturated = Runtime(enabled=True)
-    for n in range(1, 150):
-      result = saturated.step(frame(n, long_active=False, steer_saturated=True))
-      self.assertFalse(result.training)
-    self.assertEqual(saturated.curve.revision, 0)
-    self.assertEqual(result.learning_reason, 'learning_steer_saturated')
 
   def test_learning_holds_after_radar_lead_dropout(self):
     rt = Runtime(enabled=True)

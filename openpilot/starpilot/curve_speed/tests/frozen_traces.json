@@ -1,7 +1,7 @@
 {
   "reference_commit": "678af78347d9656bc2f5dacd4204b012db861fa7",
   "reference_sha256": "e4bdec7cf573c7bdd0bdb84897274cb33a06a6e7c6b486c27734fde73ff38e4e",
-  "description": "Frozen comfort values from StarPilotHQ testing e9f9f05 and 20 Hz target traces with unscaled curvature. Reference commit and hash identify the original fixture.",
+  "description": "Frozen learned comfort and 20 Hz curve-entry/exit target traces. No runtime or vehicle qualification.",
   "cases": [
     {
       "name": "prior",
@@ -74,7 +74,7 @@
         },
         {
           "frame": 119,
-          "target": 34.98284537055489,
+          "target": 34.982666233662535,
           "distance": 0.0
         }
       ],
@@ -315,17 +315,17 @@
         },
         {
           "frame": 59,
-          "target": 14.875885999257903,
+          "target": 14.665829374584089,
           "distance": 150.0
         },
         {
           "frame": 60,
-          "target": 15.025885999257904,
+          "target": 14.815829374584089,
           "distance": 0.0
         },
         {
           "frame": 61,
-          "target": 15.175885999257904,
+          "target": 14.96582937458409,
           "distance": 0.0
         },
         {

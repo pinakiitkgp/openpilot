@@ -425,6 +425,91 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
     self.assertIsNotNone(released_at)
     self.assertLessEqual(released_at, 12)  # <= 0.6 s
 
+  def test_no_stock_offset_from_rejected_frames(self):
+    for enabled in (True, False):
+      for fault in ('invalid', 'dead', 'late', 'future', 'missing', 'backwards'):
+        with self.subTest(enabled=enabled, fault=fault):
+          planner = LongitudinalPlanner(_crv_cp())
+          cba = planner.curve_braking_assist = _make_cba(self.params, enabled=enabled)
+          now = 10_000_000_000
+          before_fault = now + 30 * 50_000_000
+          for i in range(36):
+            now += 50_000_000
+            sm = _make_sm(v_ego=12., e2e_accel=.05, vel_x=[14.] * 33, ori_z=[.224] * 33, now_ns=now)
+            if i >= 30:
+              sm.valid['modelV2'] = fault != 'invalid'
+              sm.alive['modelV2'] = fault != 'dead'
+              sm.logMonoTime['modelV2'] = {'late': now - 310_000_000, 'future': now + 1, 'missing': 0,
+                                           'backwards': before_fault - 1}.get(fault, now)
+            planner.update(sm, now_ns=now)
+            if i >= 30:
+              self.assertFalse(cba.curve_sustained)
+              self.assertEqual(planner.curve_speed.accel_offset, 0.)
+              self.assertEqual(planner.accel_boost_added, 0.)
+          now += 50_000_000
+          planner.update(_make_sm(v_ego=12., e2e_accel=.05, now_ns=now), now_ns=now)
+          self.assertEqual(planner.curve_speed.accel_offset, 0.)
+          # Honda release smoothing may still be unwinding prior valid stock braking.
+          if enabled:
+            self.assertGreaterEqual(planner.output_a_target, .049)
+
+  def test_repeated_frame_holds_both_ramps_and_expires(self):
+    for enabled in (True, False):
+      for republished in (True, False):
+        with self.subTest(enabled=enabled, republished=republished):
+          planner = LongitudinalPlanner(_crv_cp())
+          cba = planner.curve_braking_assist = _make_cba(self.params, enabled=enabled)
+          now = 10_000_000_000
+          for _ in range(3):
+            now += 50_000_000
+            sm = _make_sm(yaw_rate=.3, now_ns=now)
+            md = sm['modelV2'].as_builder()
+            md.timestampEof = now + 2_000_000_000  # camera BOOTTIME can differ from MONOTONIC
+            sm.data['modelV2'] = md.as_reader()
+            planner.update(sm, now_ns=now)
+          self.assertEqual(cba.active, enabled)
+          before = cba.a_target, planner.curve_speed.accel_offset, list(cba.entry_hits)
+          self.assertLess(min(before[:2]), 0.)
+          for tick in range(1, 7):
+            if republished:
+              sm.logMonoTime['modelV2'] = now + tick * 50_000_000
+            planner.update(sm, now_ns=now + tick * 50_000_000)
+            self.assertEqual((cba.a_target, planner.curve_speed.accel_offset, list(cba.entry_hits)), before)
+          planner.update(sm, now_ns=now + 300_000_001)
+          self.assertFalse(cba.active)
+          self.assertEqual(cba.last_delta, 0.)
+          self.assertEqual(planner.curve_speed.accel_offset, 0.)
+
+  def test_gap_after_activation_requires_fresh_confirmation(self):
+    cba = _make_cba(self.params)
+    now = 10_000_000_000
+    for _ in range(15):
+      now += 50_000_000
+      sm = _make_sm(yaw_rate=.3, now_ns=now)
+      cba.update(sm, a_e2e=0., a_prev=0., v_cruise=33., reset_state=False, now_ns=now)
+    self.assertTrue(cba.active)
+    now += 500_000_000
+    for expected in (False, False, True):
+      now += 50_000_000
+      sm = _make_sm(yaw_rate=.3, now_ns=now)
+      _, active = cba.update(sm, a_e2e=0., a_prev=0., v_cruise=33., reset_state=False, now_ns=now)
+      self.assertEqual(active, expected)
+
+  def test_duplicate_preserves_stronger_model_braking_and_driver_override(self):
+    cba = _make_cba(self.params)
+    for i in range(3):
+      now = 10_000_000_000 + i * 50_000_000
+      sm = _make_sm(yaw_rate=.3, now_ns=now)
+      cba.update(sm, a_e2e=0., a_prev=0., v_cruise=33., reset_state=False, now_ns=now)
+    target = cba.a_target
+    self.assertLess(target, 0.)
+    self.assertEqual(cba.update(sm, a_e2e=-3., a_prev=0., v_cruise=33., reset_state=False, now_ns=now), (-3., False))
+    self.assertEqual(cba.a_target, target)
+    self.assertEqual(cba.update(sm, a_e2e=0., a_prev=0., v_cruise=33., reset_state=False, now_ns=now), (target, True))
+    override = _make_sm(yaw_rate=.3, brake=True, now_ns=now)
+    self.assertEqual(cba.update(override, a_e2e=0., a_prev=0., v_cruise=33., reset_state=False, now_ns=now), (0., False))
+    self.assertFalse(cba.active)
+
   def test_confirmation_rejects_duplicate_gapped_and_invalid_model_frames(self):
     # 1. Same model_ns repeated 5 times never confirms.
     cba = _make_cba(self.params, enabled=True, comfort=2.5)

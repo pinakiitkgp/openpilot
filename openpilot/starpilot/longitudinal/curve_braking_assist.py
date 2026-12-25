@@ -1,6 +1,7 @@
 """Stock-planner Curve Braking Assist: supplements model braking on sharp curves and exit ramps."""
 
 from collections import deque
+from enum import Enum, auto
 import math
 import time
 import numpy as np
@@ -108,6 +109,13 @@ def stock_curve_high_lat(model, roll: float) -> bool:
   return False
 
 
+class CurveFrame(Enum):
+  INVALID = auto()
+  FIRST = auto()
+  NEW = auto()
+  REPEAT = auto()
+
+
 class CurveBrakingAssist:
   """Supplements stock planner E2E braking on sharp curves and exit ramps."""
 
@@ -122,13 +130,9 @@ class CurveBrakingAssist:
     self.enabled = False
     self.comfort_lat = COMFORT_DEFAULT
     self.stock_curve_slowdown = True
-    self.curve_sustained = False
     self._last_poll = -math.inf
     self.entry_hits: deque[tuple[int, bool]] = deque(maxlen=ENTRY_WINDOW_FRAMES)
-    self.last_model_ns: int = 0
-    self.active = False
-    self.a_target = 0.0
-    self.last_delta = 0.0
+    self.reset()
 
   def poll(self, now_s: float | None = None) -> tuple[bool, float]:
     now = time.monotonic() if now_s is None else now_s
@@ -149,18 +153,54 @@ class CurveBrakingAssist:
     return self.stock_curve_slowdown
 
   def reset(self) -> None:
-    self.entry_hits.clear()
     self.last_model_ns = 0
+    self.last_eof_ns = 0
+    self.frame_status = CurveFrame.INVALID
+    self._reset_braking()
+
+  def _reset_braking(self) -> None:
+    self.entry_hits.clear()
     self.curve_sustained = False
     self.active = False
     self.a_target = 0.0
     self.last_delta = 0.0
 
+  def _observe_frame(self, sm, now_ns: int | None) -> CurveFrame:
+    """One freshness decision for both curve controllers, even with assist off."""
+    model_ns = (getattr(sm, 'logMonoTime', None) or {}).get('modelV2', 0)
+    if (not (getattr(sm, 'valid', None) or {}).get('modelV2', False) or
+        not (getattr(sm, 'alive', None) or {}).get('modelV2', False) or
+        type(model_ns) is not int or model_ns <= 0 or model_ns < self.last_model_ns):
+      return CurveFrame.INVALID
+
+    now = model_ns if now_ns is None else now_ns
+    if not 0 <= now - model_ns <= MODEL_MAX_AGE_NS:
+      return CurveFrame.INVALID
+
+    # Camera EOF uses BOOTTIME. Compare only with prior EOF, never with MONOTONIC.
+    # Republishing the same camera sample cannot extend its original lifetime.
+    eof_ns = getattr(sm['modelV2'], 'timestampEof', 0)
+    if eof_ns and eof_ns < self.last_eof_ns:
+      return CurveFrame.INVALID
+    if model_ns == self.last_model_ns or (eof_ns and eof_ns == self.last_eof_ns):
+      return CurveFrame.REPEAT if now - self.last_model_ns <= MODEL_MAX_AGE_NS else CurveFrame.INVALID
+
+    first = not self.last_model_ns or model_ns - self.last_model_ns > ENTRY_WINDOW_NS
+    self.last_model_ns = model_ns
+    self.last_eof_ns = eof_ns
+    return CurveFrame.FIRST if first else CurveFrame.NEW
+
+  def _output(self, a_e2e: float) -> tuple[float, bool]:
+    out = min(a_e2e, self.a_target) if self.active else a_e2e
+    self.last_delta = out - a_e2e
+    return out, self.last_delta < -1e-4
+
   def update(self, sm, *, a_e2e: float, a_prev: float, v_cruise: float,
              reset_state: bool, now_ns: int | None = None) -> tuple[float, bool]:
     self.poll()
-    if not self.enabled:
-      self.reset()
+    self.frame_status = self._observe_frame(sm, now_ns)
+    if not self.enabled or self.frame_status == CurveFrame.INVALID:
+      self._reset_braking()
       return a_e2e, False
 
     cs = sm['carState']
@@ -172,37 +212,24 @@ class CurveBrakingAssist:
         ctrl.forceDecel or cs.gasPressed or cs.brakePressed or cs.standstill or
         v_ego < MIN_EGO_SPEED_MPS or
         not all(_finite(x) for x in (a_e2e, a_prev, v_cruise, v_ego))):
-      self.reset()
+      self._reset_braking()
       return a_e2e, False
 
-    valid_map = getattr(sm, 'valid', None)
-    alive_map = getattr(sm, 'alive', None)
-    mono_map = getattr(sm, 'logMonoTime', None)
-    model_ns = mono_map.get('modelV2', 0) if mono_map is not None else 0
-    if ((valid_map is not None and not valid_map.get('modelV2', False)) or
-        (alive_map is not None and not alive_map.get('modelV2', False)) or
-        type(model_ns) is not int or model_ns <= 0):
-      self.reset()
-      return a_e2e, False
-    if now_ns is not None and (model_ns > now_ns or now_ns - model_ns > MODEL_MAX_AGE_NS):
-      self.reset()
-      return a_e2e, False
-    if model_ns < self.last_model_ns:
-      self.reset()
+    if self.frame_status == CurveFrame.REPEAT:
+      return self._output(a_e2e)
+    if self.frame_status == CurveFrame.FIRST:
+      self._reset_braking()
 
     geom = _extract_geometry(sm['modelV2'])
     if geom is None:
-      self.reset()
+      self._reset_braking()
       return a_e2e, False
 
     arc, curvs, vs = geom
     peak_k = max(curvs)
     qualifies = (peak_k >= TIGHT_CURVATURE) or (peak_k * v_ego * v_ego >= ENTRY_LAT_ACCEL)
-    if model_ns > self.last_model_ns:
-      if self.last_model_ns > 0 and model_ns - self.last_model_ns > ENTRY_WINDOW_NS:
-        self.entry_hits.clear()
-      self.last_model_ns = model_ns
-      self.entry_hits.append((model_ns, qualifies))
+    model_ns = self.last_model_ns
+    self.entry_hits.append((model_ns, qualifies))
     sustained = sum(hit for ns, hit in self.entry_hits if model_ns - ns < ENTRY_WINDOW_NS) >= ENTRY_MIN_HITS
     self.curve_sustained = sustained
 
@@ -246,6 +273,4 @@ class CurveBrakingAssist:
       self.last_delta = 0.0
       return a_e2e, False
 
-    out_e2e = min(a_e2e, self.a_target)
-    self.last_delta = out_e2e - a_e2e
-    return out_e2e, (out_e2e < a_e2e - 1e-4)
+    return self._output(a_e2e)

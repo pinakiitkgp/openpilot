@@ -19,7 +19,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
-from openpilot.starpilot.longitudinal.curve_braking_assist import CurveBrakingAssist, stock_curve_high_lat
+from openpilot.starpilot.longitudinal.curve_braking_assist import CurveBrakingAssist, CurveFrame, stock_curve_high_lat
 from openpilot.starpilot.longitudinal.follow_gate import FollowGate
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
@@ -282,21 +282,21 @@ class LongitudinalPlanner:
     raw_e2e = float(sm['modelV2'].action.desiredAcceleration)
     cba_e2e, self.curve_braking_assist_active = self.curve_braking_assist.update(
       sm, a_e2e=raw_e2e, a_prev=float(a_prev), v_cruise=v_cruise, reset_state=bool(reset_state), now_ns=now_ns)
-    if self.curve_braking_assist.enabled and self.curve_braking_assist.curve_sustained:
-      # Curve Braking Assist owns this confirmed tight curve: reset stock offset so it cannot
-      # accumulate invisibly and dip acceleration when leaving the curve.
+    # Invalid samples must not feed stock slowdown when the assist resets. Hold both
+    # ramps on a repeat and discard any old stock offset after a gap or handoff.
+    frame = self.curve_braking_assist.frame_status
+    stock_allowed = (self.curve_braking_assist.stock_curve_slowdown and
+                     not self.curve_braking_assist.curve_sustained and frame != CurveFrame.INVALID)
+    if not stock_allowed or frame == CurveFrame.FIRST:
       self.curve_speed.reset()
-      stock_curve_offset = 0.0
-      output_a_target_e2e = cba_e2e
-    elif self.curve_braking_assist.stock_curve_slowdown:
+    if stock_allowed and frame != CurveFrame.REPEAT:
       stock_curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
-      output_a_target_e2e = min(raw_e2e + stock_curve_offset, cba_e2e)
     else:
-      self.curve_speed.reset()
-      stock_curve_offset = 0.0
-      output_a_target_e2e = cba_e2e
-    # Preserve extra-acceleration safeguards (SetSpeedAssist, AccelBoost, downhill, takeoff) on any curve.
-    stock_curve_inhibit = -0.5 if stock_curve_high_lat(sm['modelV2'], sm['vehicleParameters'].roll) else 0.0
+      stock_curve_offset = self.curve_speed.accel_offset
+    output_a_target_e2e = min(raw_e2e + stock_curve_offset, cba_e2e)
+    # Unknown geometry must not enable extra acceleration while curve braking is reset.
+    inhibit = frame == CurveFrame.INVALID or stock_curve_high_lat(sm['modelV2'], sm['vehicleParameters'].roll)
+    stock_curve_inhibit = -0.5 if inhibit else 0.0
     effective_curve_offset = min(stock_curve_offset, stock_curve_inhibit, self.curve_braking_assist.last_delta)
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     depart_floor = self.bosch_a_stop_gap.departing_lead_floor(

@@ -48,6 +48,7 @@ CARS = {'ioniq6': (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
 def make_frame(tick, *, a_desired=0., gas=False, personality=STANDARD, lead=None, v_ego=V_EGO, model_should_stop=False,
                plan_ahead=2., v_cruise=100., plan_v=None, launch_inputs_ok=True, yaw_rate=0., radar=True, a_ego=0.):
   sm, now = frame(tick)
+  sm['modelV2'].timestampEof += tick * 50_000_000  # advance the camera with the model event
   sm.all_checks = lambda services=None: services is None or launch_inputs_ok
   sm['carState'].vEgo = v_ego
   sm['carState'].vCruise = v_cruise
@@ -140,10 +141,7 @@ class PlannerRun:
   def step(self, tick, **frame_args):
     sm, now = make_frame(tick, **frame_args)
     with patch('openpilot.starpilot.longitudinal.set_speed_assist.controller.monotonic_ns', return_value=now):
-      if self.kind == 'starpilot':
-        self.planner.update(sm, now_ns=now)
-      else:
-        self.planner.update(sm)
+      self.planner.update(sm, now_ns=now)
     pm = Mock()
     self.planner.publish(sm, pm)
     plan = next(call.args[1] for call in pm.send.call_args_list if call.args[0] == 'longitudinalPlan')

@@ -6,7 +6,7 @@ from opendbc.car.honda.values import CAR
 from openpilot.common.constants import CV
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import ACTIVE, snapshot
-from openpilot.starpilot.longitudinal.tests.test_downhill_coast import Frame, LIMIT, SET_SPEED
+from openpilot.starpilot.longitudinal.tests.test_downhill_coast import Frame, LIMIT, NOW, SET_SPEED
 from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
 
 
@@ -39,9 +39,11 @@ def test_downhill_allowance_is_only_used_for_clear_descents(case):
   coast = LongitudinalPlanner(cp, init_v=speed, init_a=.4)
   assert normal.downhill_surplus_mps == 0.
   coast.downhill_surplus_mps = 5 * CV.MPH_TO_MS
-  for _ in range(30):
-    normal.update(frame, cruise_ceiling=ceiling)
-    coast.update(frame, cruise_ceiling=ceiling)
+  for tick in range(30):
+    now = NOW + tick * 50_000_000
+    frame.logMonoTime.update(dict.fromkeys(frame, now - 20_000_000))
+    normal.update(frame, cruise_ceiling=ceiling, now_ns=now)
+    coast.update(frame, cruise_ceiling=ceiling, now_ns=now)
     if case in ('clear', 'past-limit'):
       assert coast.a_cruise <= 0. and coast.output_a_target <= 0.
     else:

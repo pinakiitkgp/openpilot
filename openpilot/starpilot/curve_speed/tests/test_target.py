@@ -2,7 +2,7 @@ import math
 from types import SimpleNamespace
 import unittest
 from openpilot.starpilot.curve_speed.learning import LearnedCurve
-from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, TargetFilter, evaluate
+from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, TargetFilter, clamp_floor, evaluate
 
 
 class TestTarget(unittest.TestCase):
@@ -20,6 +20,48 @@ class TestTarget(unittest.TestCase):
     self.assertAlmostEqual(corrected.speed_mps, expected)
     assert evaluate(profile, curve, 35.0, weather_reduction=0.3).speed_mps < corrected.speed_mps
     assert evaluate(CurveProfile((-0.004,), (30.0,), 100), curve, 35.0) == corrected
+
+  def test_floor_raises_apex_where_comfort_is_below_it(self):
+    curve = LearnedCurve()
+    kappa = 0.002
+    self.assertLess(curve.comfort(kappa), 2.0)
+    profile = CurveProfile((kappa,), (0.0,), 100)
+    self.assertAlmostEqual(evaluate(profile, curve, 40.0, comfort_floor=2.0).speed_mps, math.sqrt(2.0 / kappa))
+    self.assertGreater(evaluate(profile, curve, 40.0, comfort_floor=2.0).speed_mps, evaluate(profile, curve, 40.0).speed_mps)
+    # Where comfort already exceeds the floor, the floor changes nothing; the learned maximum still caps the result.
+    flat = CurveProfile((0.004,), (30.0,), 100)
+    self.assertEqual(evaluate(flat, curve, 35.0, comfort_floor=1.5), evaluate(flat, curve, 35.0))
+
+  def test_default_floor_changes_no_envelope(self):
+    curve = LearnedCurve()
+    for kappa in (0.0005, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1):
+      for distance in (0.0, 40.0, 150.0):
+        profile = CurveProfile((kappa,), (distance,), 100)
+        self.assertEqual(evaluate(profile, curve, 30.0), evaluate(profile, curve, 30.0, comfort_floor=1.2))
+        self.assertEqual(evaluate(profile, curve, 30.0), evaluate(profile, curve, 30.0, comfort_floor=None))
+
+  def test_floor_is_clamped_and_never_exceeds_the_comfort_ceiling(self):
+    self.assertEqual(clamp_floor(0.5), 1.2)
+    self.assertEqual(clamp_floor(9), 2.5)
+    self.assertEqual(clamp_floor('abc'), 1.2)
+    self.assertEqual(clamp_floor(None), 1.2)
+    self.assertEqual(clamp_floor(math.nan), 1.2)
+    self.assertEqual(clamp_floor(math.inf), 1.2)
+    self.assertEqual(clamp_floor('1.8'), 1.8)
+    profile = CurveProfile((0.03,), (0.0,), 100)
+    self.assertEqual(evaluate(profile, LearnedCurve(), 30.0, comfort_floor=9), evaluate(profile, LearnedCurve(), 30.0, comfort_floor=2.5))
+
+  def test_floor_and_upstream_correction_at_thresholds(self):
+    curve = LearnedCurve()
+    saved = curve.document()
+    for k, distance, scale in ((0.00399, 30., 1.), (0.004, 29.99, 1.), (0.004, 30., 1.23), (-0.004, 30., 1.23)):
+      with self.subTest(k=k, distance=distance):
+        profile = CurveProfile((k,), (distance,), 100)
+        planned = evaluate(profile, curve, 40., comfort_floor=2.4, weather_reduction=0.1)
+        self.assertAlmostEqual(planned.speed_mps, math.sqrt(2.4 * 0.9 / (abs(k) * scale) + 0.6 * distance))
+        self.assertEqual(planned.binding_distance_m, distance)
+    self.assertEqual(curve.document(), saved)
+    self.assertFalse(curve.dirty)
 
   def test_invalid_profile_rejected_before_arithmetic(self):
     for curvatures, distances in [

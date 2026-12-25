@@ -105,6 +105,8 @@ class CurveBrakingAssist:
     self._prefs = CurveBrakingAssistPreferences(params) if params is not None else None
     self.enabled = False
     self.comfort_lat = COMFORT_DEFAULT
+    self.stock_curve_slowdown = True
+    self.curve_sustained = False
     self._last_poll = -math.inf
     self.entry_hits: deque[bool] = deque(maxlen=ENTRY_WINDOW_FRAMES)
     self.active = False
@@ -118,13 +120,20 @@ class CurveBrakingAssist:
       if self._prefs is None:
         self.enabled = False
         self.comfort_lat = COMFORT_DEFAULT
+        self.stock_curve_slowdown = True
       else:
         self.enabled = self._prefs.enabled()
         self.comfort_lat = self._prefs.comfort()
+        self.stock_curve_slowdown = self._prefs.stock_curve_slowdown_enabled()
     return self.enabled, self.comfort_lat
+
+  def stock_curve_slowdown_enabled(self) -> bool:
+    self.poll()
+    return self.stock_curve_slowdown
 
   def reset(self) -> None:
     self.entry_hits.clear()
+    self.curve_sustained = False
     self.active = False
     self.a_target = 0.0
     self.last_delta = 0.0
@@ -159,6 +168,7 @@ class CurveBrakingAssist:
     qualifies = (peak_k >= TIGHT_CURVATURE) or (peak_k * ref_v * ref_v >= ENTRY_LAT_ACCEL)
     self.entry_hits.append(qualifies)
     sustained = sum(self.entry_hits) >= ENTRY_MIN_HITS
+    self.curve_sustained = sustained
 
     a_req = 0.0
     if sustained or self.active:
@@ -181,8 +191,9 @@ class CurveBrakingAssist:
 
     a_req = max(ACCEL_MIN, min(0.0, a_req))
 
+    braking_needed = a_req < -1e-4
     if not self.active:
-      if sustained and a_req < a_e2e - ENGAGE_MARGIN_MPS2:
+      if sustained and braking_needed and a_req < a_e2e - ENGAGE_MARGIN_MPS2:
         self.active = True
         self.a_target = min(a_e2e, a_prev, 0.0)
       else:
@@ -190,10 +201,10 @@ class CurveBrakingAssist:
         self.last_delta = 0.0
         return a_e2e, False
 
-    target_now = a_req if (sustained or a_req < 0.0) else max(a_e2e, 0.0)
+    target_now = a_req if braking_needed else max(a_e2e, 0.0)
     self.a_target = float(np.clip(target_now, self.a_target - JERK_DOWN * self.dt, self.a_target + JERK_UP * self.dt))
 
-    if not sustained and self.a_target >= a_e2e - 1e-3:
+    if not braking_needed and self.a_target >= a_e2e - 1e-3:
       self.active = False
       self.a_target = 0.0
       self.last_delta = 0.0

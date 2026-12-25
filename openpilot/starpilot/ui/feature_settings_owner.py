@@ -38,6 +38,7 @@ from openpilot.starpilot.longitudinal.curve_braking_assist_preferences import (
   COMFORT_MIN as CURVE_COMFORT_MIN,
   CurveBrakingAssistPreferences,
   KEY as CURVE_BRAKING_ASSIST_KEY,
+  STOCK_CURVE_SLOWDOWN_KEY,
 )
 from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT, BOOST_KEYS, BOOST_STRENGTH_KEYS, KEY as NUDGE_KEY, MAX_BOOST_PERCENT
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
@@ -148,7 +149,7 @@ EXCLUSIVE_PREFERENCES = {
   SET_SPEED_ASSIST_KEY: (ACCEL_BOOST_KEY, NUDGE_KEY),
 }
 GLOBAL_BOOL_PREFERENCES = frozenset((ACCEL_BOOST_KEY, LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
-                                     FOLLOW_MPC_WINS_KEY, CURVE_BRAKING_ASSIST_KEY,
+                                     FOLLOW_MPC_WINS_KEY, CURVE_BRAKING_ASSIST_KEY, STOCK_CURVE_SLOWDOWN_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
@@ -828,7 +829,7 @@ class FeatureSettingsOwner:
       # Older installs could retain a hidden On behind active assist. Never revive it on switch-off.
       if request.value == "On" or (request.key == SET_SPEED_ASSIST_KEY and request.expected == b"1"):
         disable = EXCLUSIVE_PREFERENCES[request.key]
-    elif request.key == CURVE_BRAKING_ASSIST_KEY:
+    elif request.key in (CURVE_BRAKING_ASSIST_KEY, STOCK_CURVE_SLOWDOWN_KEY):
       if starpilot_planner_selected(self.params):
         return False
       prefs = CurveBrakingAssistPreferences(self.params)
@@ -953,7 +954,7 @@ class FeatureSettingsOwner:
       try:
         if key == ACCEL_BOOST_KEY:
           source = BoostPreferences(self.params)
-        elif key in (CURVE_BRAKING_ASSIST_KEY, CURVE_COMFORT_KEY):
+        elif key in (CURVE_BRAKING_ASSIST_KEY, CURVE_COMFORT_KEY, STOCK_CURVE_SLOWDOWN_KEY):
           source = CurveBrakingAssistPreferences(self.params)
         else:
           source = self.params
@@ -1559,6 +1560,9 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(FOLLOW_MPC_WINS_KEY, "Follow Distance From Planner", self.authority("preferences"),
                                 reason="On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow " +
                                        "distance for your personality instead of letting the driving model hang back. Off: stock behavior."))
+      rows.append(self._bool_row(STOCK_CURVE_SLOWDOWN_KEY, "Stock Curve Slowdown", self.authority("preferences"),
+                                 reason="On the stock planner in Experimental mode, applies openpilot's native gentle curve slowdown " +
+                                        "(up to -0.5 m/s²). Yields automatically while Curve Braking Assist owns a sharp curve."))
       curve_braking = self._bool_row(CURVE_BRAKING_ASSIST_KEY, "Curve Braking Assist", self.authority("preferences"),
                                      reason="On the stock planner in Experimental mode, supplements model braking on sharp curves and exit ramps " +
                                             "while leaving mild freeway bends untouched.")

@@ -279,11 +279,18 @@ class LongitudinalPlanner:
     action_t = self.bosch_a_release.action_t(action_delay)
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
-    curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
-    output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
-    output_a_target_e2e, self.curve_braking_assist_active = self.curve_braking_assist.update(
-      sm, a_e2e=float(output_a_target_e2e), a_prev=float(a_prev), v_cruise=v_cruise, reset_state=bool(reset_state))
-    effective_curve_offset = curve_offset + self.curve_braking_assist.last_delta
+    stock_curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
+    raw_e2e = float(sm['modelV2'].action.desiredAcceleration)
+    cba_e2e, self.curve_braking_assist_active = self.curve_braking_assist.update(
+      sm, a_e2e=raw_e2e, a_prev=float(a_prev), v_cruise=v_cruise, reset_state=bool(reset_state))
+    if self.curve_braking_assist.enabled and self.curve_braking_assist.curve_sustained:
+      # Curve Braking Assist owns this confirmed tight curve: avoid stacking stock -0.5 m/s^2 drag.
+      output_a_target_e2e = cba_e2e
+    else:
+      applied_stock_offset = stock_curve_offset if self.curve_braking_assist.stock_curve_slowdown else 0.0
+      output_a_target_e2e = min(raw_e2e + applied_stock_offset, cba_e2e)
+    # Preserve extra-acceleration safeguards (SetSpeedAssist, AccelBoost, downhill, takeoff) on any curve.
+    effective_curve_offset = min(stock_curve_offset, self.curve_braking_assist.last_delta)
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     depart_floor = self.bosch_a_stop_gap.departing_lead_floor(
       lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo,

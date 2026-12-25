@@ -10,6 +10,7 @@ from dataclasses import replace
 from openpilot.starpilot.longitudinal.curve_braking_assist_preferences import (
   COMFORT_KEY as CURVE_COMFORT_KEY,
   KEY as CURVE_BRAKING_ASSIST_KEY,
+  STOCK_CURVE_SLOWDOWN_KEY,
 )
 from openpilot.starpilot.longitudinal.planner_selection import read_selection
 from openpilot.starpilot.longitudinal.profile_document import PERSONALITY_PROFILES_PARAM
@@ -35,7 +36,7 @@ SP_ONLY_KEYS = frozenset((
   "GreenLightAlert", "LeadDepartingAlert",
 ))
 SP_PARTIAL_KEYS = frozenset({"FasterLeadTakeoff"})
-STOCK_ONLY_KEYS = frozenset((CURVE_BRAKING_ASSIST_KEY, CURVE_COMFORT_KEY))
+STOCK_ONLY_KEYS = frozenset((CURVE_BRAKING_ASSIST_KEY, CURVE_COMFORT_KEY, STOCK_CURVE_SLOWDOWN_KEY))
 # Wheel button actions that only the StarPilot planner performs (Force coast 2 and Pulse and glide 14 run on the upstream planner
 # too, via upstream/wheel_coast_port.py); their stored
 # numbers and apply mapping stay unchanged, only the displayed label gains a suffix.

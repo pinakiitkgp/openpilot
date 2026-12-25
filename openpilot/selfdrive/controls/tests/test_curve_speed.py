@@ -50,7 +50,7 @@ def test_only_the_stock_planner_uses_it():
   from openpilot.starpilot.longitudinal.upstream import planner as stock
   from openpilot.selfdrive.controls.lib import longitudinal_planner as starpilot
   src = inspect.getsource(stock.LongitudinalPlanner.update)
-  assert "output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset" in src
+  assert "stock_curve_offset = self.curve_speed.update(" in src and "raw_e2e + applied_stock_offset" in src
   assert 'self.curve_speed.reset()' in src
   # StarPilot 7.1.0 runs Curve Speed in its own planner too (taken in the 7.1.0 sync); there it is applied after
   # the model target, never inside a_model

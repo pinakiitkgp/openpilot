@@ -10,6 +10,7 @@ from openpilot.starpilot.longitudinal.curve_braking_assist_preferences import (
   COMFORT_MIN as CURVE_COMFORT_MIN,
   COMFORT_STEP as CURVE_COMFORT_STEP,
   KEY as CURVE_BRAKING_ASSIST_KEY,
+  STOCK_CURVE_SLOWDOWN_KEY,
 )
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY, MAX_SURPLUS_MPH
 from openpilot.starpilot.longitudinal.encouragement import BOOST_KEYS, BOOST_STRENGTH_KEYS, MAX_BOOST_PERCENT, KEY as NUDGE_KEY
@@ -55,7 +56,7 @@ BOOL_DEFAULTS = {
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   # This fork's own switches.
   "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, FOLLOW_MPC_WINS_KEY: False,
-  CURVE_BRAKING_ASSIST_KEY: False,
+  CURVE_BRAKING_ASSIST_KEY: False, STOCK_CURVE_SLOWDOWN_KEY: True,
   ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False, "HondaBoschCoast": True,
   "HondaClearDashFaults": False,
 }

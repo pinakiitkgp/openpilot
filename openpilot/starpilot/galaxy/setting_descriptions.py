@@ -130,6 +130,8 @@ DESCRIPTIONS = {
                      'Turning this on turns off Accel Boost and Add Extra Boost. Turning it off leaves both off.'),
   'StockFollowMpcWins': ("On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow distance for " +
                          "your personality instead of letting the driving model hang back. Off: stock behavior."),
+  'StockCurveSlowdown': ("Stock planner only · Applies openpilot's native gentle curve slowdown (up to -0.5 m/s²) in " +
+                         "Experimental mode. Yields automatically while Curve Braking Assist owns a sharp curve."),
   'CurveBrakingAssist': ('Stock planner only · In Experimental mode, supplements model braking on sharp curves and exit ramps ' +
                          'while leaving gentle and moderate freeway bends untouched.'),
   'CurveComfort': ('Stock planner only · Target lateral acceleration for Curve Braking Assist in m/s². ' +

@@ -24,6 +24,7 @@ from openpilot.starpilot.longitudinal.curve_braking_assist_preferences import (
   COMFORT_MIN,
   CurveBrakingAssistPreferences,
   KEY,
+  STOCK_CURVE_SLOWDOWN_KEY,
   clamp_comfort,
 )
 from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
@@ -111,9 +112,11 @@ def _make_sm(*, v_ego: float = 30.0, v_cruise_kph: float = 120.0, yaw_rate: floa
   return sm
 
 
-def _make_cba(params: Params, enabled: bool = True, comfort: float = COMFORT_DEFAULT) -> CurveBrakingAssist:
+def _make_cba(params: Params, enabled: bool = True, comfort: float = COMFORT_DEFAULT,
+              stock_slowdown: bool = True) -> CurveBrakingAssist:
   _write_pref(params, KEY, b"1" if enabled else b"0")
   _write_pref(params, COMFORT_KEY, f"{comfort:.1f}".encode())
+  _write_pref(params, STOCK_CURVE_SLOWDOWN_KEY, b"1" if stock_slowdown else b"0")
   return CurveBrakingAssist(params=params)
 
 
@@ -127,13 +130,18 @@ class TestCurveBrakingAssistPreferences(unittest.TestCase):
     prefs = CurveBrakingAssistPreferences(self.params)
     self.assertFalse(prefs.enabled())
     self.assertEqual(prefs.comfort(), COMFORT_DEFAULT)
+    self.assertTrue(prefs.stock_curve_slowdown_enabled())
 
     _write_pref(self.params, KEY, b"1")
     _write_pref(self.params, COMFORT_KEY, b"2.8")
+    _write_pref(self.params, STOCK_CURVE_SLOWDOWN_KEY, b"0")
     self.assertTrue(prefs.enabled())
     self.assertAlmostEqual(prefs.comfort(), 2.8)
+    self.assertFalse(prefs.stock_curve_slowdown_enabled())
     # Stored outside the native params directory so clearAll won't sweep them.
     self.assertNotEqual(Path(prefs.get_param_path(KEY)).parent, Path(self.params.get_param_path("SetSpeedAssist")).parent)
+    self.assertNotEqual(Path(prefs.get_param_path(STOCK_CURVE_SLOWDOWN_KEY)).parent,
+                        Path(self.params.get_param_path("SetSpeedAssist")).parent)
 
   def test_clamping_and_invalid_values(self):
     self.assertEqual(clamp_comfort(0.1), COMFORT_MIN)
@@ -297,6 +305,63 @@ class TestCurveBrakingAssistControl(unittest.TestCase):
     self.assertEqual(planner.accel_boost_added, 0.0)
     self.assertLess(planner.output_a_target, -0.5)
 
+  def test_acceleration_recovery_releases_inside_sustained_curve(self):
+    # Enter a tight loop (R=65 m -> k=0.0154 -> v_lat=12.75 m/s at comfort=2.5).
+    cba = _make_cba(self.params, enabled=True, comfort=2.5)
+    t_idxs = list(ModelConstants.T_IDXS)
+    fast = _make_sm(v_ego=25.0, v_cruise_kph=120.0, e2e_accel=-0.2,
+                    pos_x=[25.0 * t for t in t_idxs],
+                    ori_z=[0.0154 * 25.0 for _ in t_idxs])
+    for _ in range(10):
+      _, active = cba.update(fast, a_e2e=-0.2, a_prev=-0.5, v_cruise=33.3, reset_state=False)
+    self.assertTrue(active)
+    self.assertTrue(cba.curve_sustained)
+
+    # Now inside the same sustained loop, speed is already below v_lat (10 m/s < 12.75 m/s)
+    # and the model requests +0.4 m/s^2 acceleration: assist must ramp up and release cleanly!
+    slow = _make_sm(v_ego=10.0, v_cruise_kph=120.0, e2e_accel=0.4,
+                    pos_x=[10.0 * t for t in t_idxs],
+                    ori_z=[0.0154 * 10.0 for _ in t_idxs])
+    for _ in range(40):
+      out, active = cba.update(slow, a_e2e=0.4, a_prev=0.0, v_cruise=33.3, reset_state=False)
+    self.assertTrue(cba.curve_sustained)
+    self.assertFalse(active)
+    self.assertAlmostEqual(out, 0.4)
+
+  def test_stock_curve_slowdown_yields_to_cba_and_toggles_independently(self):
+    t_idxs = list(ModelConstants.T_IDXS)
+    # Tight loop at 10 m/s (k=0.0154) with lat accel > 2.8? Use 14 m/s * 0.21 rad/s = 2.94 m/s^2, k=0.015 -> v_lat=12.9
+    # Wait: below v_lat at comfort=2.5 (12.9 m/s) while stock curve_speed triggers at 2.8 m/s^2:
+    # At 12 m/s, k=0.016 -> v_lat=12.5 m/s, lat = 12*12*0.016 = 2.304; with v_model=14.0, lat_stock = 14*0.224 = 3.14 >= 2.8!
+    sm_loop = _make_sm(v_ego=12.0, v_cruise_kph=120.0, e2e_accel=0.2,
+                       pos_x=[12.0 * t for t in t_idxs],
+                       vel_x=[14.0 for _ in t_idxs],
+                       ori_z=[0.224 for _ in t_idxs])
+    # 1. With CBA On and StockCurveSlowdown On: once CBA owns sustained tight curve and speed < v_lat,
+    # stock -0.5 m/s^2 must NOT drag down the +0.2 model accel, while AccelBoost stays inhibited.
+    cp = _crv_cp()
+    p_cba = LongitudinalPlanner(cp)
+    p_cba.curve_braking_assist = _make_cba(self.params, enabled=True, comfort=2.5, stock_slowdown=True)
+    for _ in range(25):
+      p_cba.update(sm_loop, now_ns=10_000_000_000)
+    self.assertTrue(p_cba.curve_braking_assist.curve_sustained)
+    self.assertFalse(p_cba.curve_braking_assist_active)
+    self.assertEqual(p_cba.accel_boost_added, 0.0)
+    self.assertGreaterEqual(p_cba.output_a_target, 0.19)
+
+    # 2. With CBA Off and StockCurveSlowdown On: native -0.5 m/s^2 slowdown runs.
+    with tempfile.TemporaryDirectory() as d_on, tempfile.TemporaryDirectory() as d_off:
+      p_on = LongitudinalPlanner(cp)
+      p_on.curve_braking_assist = _make_cba(Params(d_on), enabled=False, stock_slowdown=True)
+      p_off = LongitudinalPlanner(cp)
+      p_off.curve_braking_assist = _make_cba(Params(d_off), enabled=False, stock_slowdown=False)
+      for _ in range(25):
+        p_on.update(sm_loop, now_ns=10_000_000_000)
+        p_off.update(sm_loop, now_ns=10_000_000_000)
+      self.assertLess(p_on.output_a_target, p_off.output_a_target - 0.35)
+      self.assertAlmostEqual(p_off.output_a_target, 0.2, delta=0.05)
+      self.assertEqual(p_off.accel_boost_added, 0.0)
+
 
 class TestCurveBrakingAssistSettings(unittest.TestCase):
   def setUp(self):
@@ -315,13 +380,15 @@ class TestCurveBrakingAssistSettings(unittest.TestCase):
       return {r.key: r for r in self.owner.snapshot(
         FeaturePage.PROFILES, parked=True, system_long=True, lateral_context=None, metric=False).rows}
 
-    # Default planner is StarPilot -> stock-only CurveBrakingAssist / CurveComfort are grayed out & refuse writes.
+    # Default planner is StarPilot -> stock-only CurveBrakingAssist / CurveComfort / StockCurveSlowdown are grayed out & refuse writes.
     self.params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
     snap_sp = snap()
     self.assertFalse(snap_sp[KEY].available)
     self.assertFalse(snap_sp[COMFORT_KEY].available)
+    self.assertFalse(snap_sp[STOCK_CURVE_SLOWDOWN_KEY].available)
     self.assertFalse(self.owner.apply(FeatureSettingsRequest(KEY, None, "On")))
     self.assertFalse(self.owner.apply(FeatureSettingsRequest(COMFORT_KEY, None, "2.2")))
+    self.assertFalse(self.owner.apply(FeatureSettingsRequest(STOCK_CURVE_SLOWDOWN_KEY, None, "Off")))
 
     # Switch to stock planner -> available and writable.
     self.params.put_bool("UseStarPilotLongitudinalPlanner", False, block=True)
@@ -330,14 +397,18 @@ class TestCurveBrakingAssistSettings(unittest.TestCase):
     self.assertEqual(s1[KEY].value, "Off")
     self.assertTrue(s1[COMFORT_KEY].available)
     self.assertEqual(s1[COMFORT_KEY].value, "2.5")
+    self.assertTrue(s1[STOCK_CURVE_SLOWDOWN_KEY].available)
+    self.assertEqual(s1[STOCK_CURVE_SLOWDOWN_KEY].value, "On")
 
     self.assertTrue(self.owner.apply(FeatureSettingsRequest(KEY, None, "On")))
     self.assertTrue(self.owner.apply(FeatureSettingsRequest(COMFORT_KEY, None, "2.2")))
+    self.assertTrue(self.owner.apply(FeatureSettingsRequest(STOCK_CURVE_SLOWDOWN_KEY, None, "Off")))
     self.assertFalse(self.owner.apply(FeatureSettingsRequest(COMFORT_KEY, b"2.2", "9.9")))
 
     s2 = snap()
     self.assertEqual(s2[KEY].value, "On")
     self.assertEqual(s2[COMFORT_KEY].value, "2.2")
+    self.assertEqual(s2[STOCK_CURVE_SLOWDOWN_KEY].value, "Off")
 
 
 if __name__ == '__main__':

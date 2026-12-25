@@ -104,21 +104,24 @@ class TestSpPlannerOnlySettings(unittest.TestCase):
     for key in ('ForceStops', 'SetSpeedAssist', 'CoastDownhills', 'DownhillSpeedSurplus',
                 'UseStarPilotLongitudinalPlanner', 'TrafficFollow', 'PulseGlideSpeedDelta',
                 'lane_change:close_gap', 'lane_change:close_gap_seconds',
-                'CurveBrakingAssist', 'CurveComfort'):
+                'CurveBrakingAssist', 'CurveComfort', 'StockCurveSlowdown'):
       self.assertNotIn(key, SP_ONLY_KEYS)
-    self.assertEqual(STOCK_ONLY_KEYS, frozenset({'CurveBrakingAssist', 'CurveComfort'}))
+    self.assertEqual(STOCK_ONLY_KEYS, frozenset({'CurveBrakingAssist', 'CurveComfort', 'StockCurveSlowdown'}))
 
   def test_post_pass_greys_stock_only_rows_on_starpilot_planner(self):
-    rows = [row('CurveBrakingAssist'), row('CurveComfort'), row('CurveSpeedController')]
+    rows = [row('CurveBrakingAssist'), row('CurveComfort'), row('StockCurveSlowdown'), row('CurveSpeedController')]
     on_sp = {r.key: r for r in sp_planner_notes(rows, True)}
     self.assertFalse(on_sp['CurveBrakingAssist'].available)
     self.assertEqual(on_sp['CurveBrakingAssist'].reason, STOCK_ONLY_NOTE)
     self.assertFalse(on_sp['CurveComfort'].available)
     self.assertEqual(on_sp['CurveComfort'].reason, STOCK_ONLY_NOTE)
+    self.assertFalse(on_sp['StockCurveSlowdown'].available)
+    self.assertEqual(on_sp['StockCurveSlowdown'].reason, STOCK_ONLY_NOTE)
     self.assertTrue(on_sp['CurveSpeedController'].available)
     on_stock = {r.key: r for r in sp_planner_notes(rows, False)}
     self.assertTrue(on_stock['CurveBrakingAssist'].available)
     self.assertTrue(on_stock['CurveComfort'].available)
+    self.assertTrue(on_stock['StockCurveSlowdown'].available)
     self.assertFalse(on_stock['CurveSpeedController'].available)
     self.assertEqual(on_stock['CurveSpeedController'].reason, NOTE)
 

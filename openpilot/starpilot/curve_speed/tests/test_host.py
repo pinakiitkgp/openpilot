@@ -50,6 +50,15 @@ class TestCurveHost(unittest.TestCase):
     self.assertEqual(step.call_args.args[0].cruise_mps, 20.)
     self.assertEqual(self.sm['carState'].vCruise, 108.)
 
+  def test_steer_saturation_is_read_from_active_lateral_state(self):
+    from openpilot.starpilot.curve_speed.host import frame_from_submaster
+    self.assertFalse(frame_from_submaster(self.sm, self.cp, NOW).steer_saturated)
+    state = NS(which=lambda: 'torqueState', torqueState=NS(saturated=True))
+    self.sm.messages['controlsState'].lateralControlState = state
+    frame = frame_from_submaster(self.sm, self.cp, NOW)
+    self.assertTrue(frame.steer_saturated)
+    self.assertTrue(frame.inputs_fresh)
+
   def test_stock_owner_and_malformed_field_fail_closed(self):
     self.cp.openpilotLongitudinalControl = False
     self.assertIsNone(self.host.sample(self.sm, self.cp, NOW).ceiling_mps)

@@ -41,6 +41,7 @@ class Frame:
   brake_pressed: bool
   drive_id: int = 0
   following_lead: bool | None = None
+  steer_saturated: bool = False
 
 
 @dataclass(frozen=True)
@@ -371,7 +372,7 @@ class Runtime:
                  frame.ego_mps > CRUISING_SPEED and frame.tracking_lead is False and not frame.blinker and
                  now - self.last_lead_ns >= LEAD_CLEAR_NS and
                  now >= self.quiet_until_ns and finite_number(measured_accel) and
-                 not controlling)
+                 not controlling and not frame.steer_saturated)
     learned = False
     if trainable:
       if not self.last_training_ns:
@@ -392,6 +393,7 @@ class Runtime:
                        'learning_indicator_active' if frame.blinker else
                        'learning_feedback_quiet_wait' if now < self.quiet_until_ns else
                        'learning_controller_active' if controlling else
+                       'learning_steer_saturated' if frame.steer_saturated else
                        'learning_settling' if now - self.last_training_ns < TRAINING_SETTLE_NS else
                        'learning' if learned else 'learning_waiting_for_curve')
     self.was_long_active = frame.long_active

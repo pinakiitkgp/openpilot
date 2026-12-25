@@ -34,6 +34,15 @@ def _fresh(sm, service: str, now_ns: int) -> bool:
           bool(sm.valid.get(service, False)) and bool(sm.alive.get(service, False)))
 
 
+def _steer_saturated(controls) -> bool:
+  """Lateral controller saturation; an unreadable state reports False (the default)."""
+  try:
+    state = controls.lateralControlState
+    return bool(getattr(getattr(state, state.which()), 'saturated', False))
+  except (AttributeError, KeyError, TypeError, ValueError):
+    return False
+
+
 def frame_from_submaster(sm, CP, now_ns: int, *, drive_id: int = 0) -> Frame:
   """Missing transport clears authority without manufacturing a no-lead claim."""
   services = ('modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState')
@@ -52,7 +61,8 @@ def frame_from_submaster(sm, CP, now_ns: int, *, drive_id: int = 0) -> Frame:
                  enabled=bool(selfdrive.enabled), force_decel=bool(controls.forceDecel), cruise_mps=cruise_mps,
                  ego_mps=float(car_state.vEgo), measured_curvature=float(controls.curvature), tracking_lead=None,
                  blinker=bool(car_state.leftBlinker or car_state.rightBlinker), gas_pressed=bool(car_state.gasPressed),
-                 brake_pressed=bool(car_state.brakePressed), drive_id=drive_id)
+                 brake_pressed=bool(car_state.brakePressed), drive_id=drive_id,
+                 steer_saturated=_steer_saturated(controls))
   except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
     return Frame(now_ns, model_ns, False, None, False, False, False, False, 0.0, 0.0,
                  0.0, None, False, False, False, drive_id)

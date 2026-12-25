@@ -273,6 +273,18 @@ class TestCurveRuntime(unittest.TestCase):
     self.assertIsNone(rt2.step(frame(2, following_lead=True)).ceiling_mps)
     self.assertIsNotNone(rt2.step(frame(3, following_lead=False)).ceiling_mps)
 
+  def test_saturated_steering_takes_no_training_sample(self):
+    free = Runtime(enabled=True)
+    for n in range(1, 150):
+      free.step(frame(n, long_active=False))
+    self.assertGreater(free.curve.revision, 0)
+    saturated = Runtime(enabled=True)
+    for n in range(1, 150):
+      result = saturated.step(frame(n, long_active=False, steer_saturated=True))
+      self.assertFalse(result.training)
+    self.assertEqual(saturated.curve.revision, 0)
+    self.assertEqual(result.learning_reason, 'learning_steer_saturated')
+
   def test_learning_holds_after_radar_lead_dropout(self):
     rt = Runtime(enabled=True)
     for n in range(1, 130):

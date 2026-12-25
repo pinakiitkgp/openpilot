@@ -8,15 +8,6 @@ MAX_OFFSET_JERK = 0.5
 LOOKAHEAD_TIME = 6.0
 
 
-def high_lateral_accel(model, roll):
-  """Forecast used to inhibit extra acceleration even when CSC owns the slowdown."""
-  for t, v, yaw_rate in zip(model.position.t, model.velocity.x, model.orientationRate.z, strict=False):
-    lat_accel = v * yaw_rate - ACCELERATION_DUE_TO_GRAVITY * roll
-    if t < LOOKAHEAD_TIME and abs(lat_accel) >= MAX_LAT_ACCEL:
-      return True
-  return False
-
-
 class CurveSpeed:
   def __init__(self, dt):
     self.dt = dt
@@ -26,7 +17,13 @@ class CurveSpeed:
     self.accel_offset = 0.0
 
   def update(self, model, roll):
-    target = -MAX_ACCEL_OFFSET if high_lateral_accel(model, roll) else 0.0
+    target = 0.0
+    for t, v, yaw_rate in zip(model.position.t, model.velocity.x, model.orientationRate.z, strict=False):
+      # lat_accel = v * yaw_rate - ACCELERATION_DUE_TO_GRAVITY * (roll + predicted_roll)
+      lat_accel = v * yaw_rate - ACCELERATION_DUE_TO_GRAVITY * roll
+      if t < LOOKAHEAD_TIME and abs(lat_accel) >= MAX_LAT_ACCEL:
+        target = -MAX_ACCEL_OFFSET
+        break
     max_step = MAX_OFFSET_JERK * self.dt
     self.accel_offset = float(np.clip(target, self.accel_offset - max_step, self.accel_offset + max_step))
     return self.accel_offset

@@ -6,10 +6,9 @@ from openpilot.starpilot.curve_speed.learning import (CURVATURES, GRID, KEYS, MA
 
 
 class TestLearning(unittest.TestCase):
-  def test_prior_matches_starpilot_testing(self):
-    assert PRIOR_X == (0.001, 0.003, 0.01, 0.03, 0.1)
-    assert PRIOR_Y == (1.5, 1.8, 2.2, 2.6, 2.9)
-    self.assertAlmostEqual(interpolate(0.01, PRIOR_X, PRIOR_Y), 2.2)
+  def test_prior_is_frozen_at_2026_12_17_values(self):
+    assert PRIOR_Y == (1.7, 2.0, 2.5, 2.9, 3.2)
+    self.assertAlmostEqual(interpolate(0.01, PRIOR_X, PRIOR_Y), 2.5)
 
   def test_sparse_conflicting_samples_use_weighted_monotone_fit(self):
     for actual, expected in zip(monotone_fit([3.0, 1.0, 4.0], [1, 9, 2]), (1.2, 1.2, 4.0), strict=True):

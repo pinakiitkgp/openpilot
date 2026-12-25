@@ -31,6 +31,14 @@ from openpilot.starpilot.longitudinal.profile_runtime import TRAFFIC_CRUISE_BRAK
 from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_APPROACH_KEY
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as LEAD_TAKEOFF_KEY
 from openpilot.starpilot.longitudinal.boost_preferences import BoostPreferences, KEY as ACCEL_BOOST_KEY
+from openpilot.starpilot.longitudinal.curve_braking_assist_preferences import (
+  COMFORT_DEFAULT as CURVE_COMFORT_DEFAULT,
+  COMFORT_KEY as CURVE_COMFORT_KEY,
+  COMFORT_MAX as CURVE_COMFORT_MAX,
+  COMFORT_MIN as CURVE_COMFORT_MIN,
+  CurveBrakingAssistPreferences,
+  KEY as CURVE_BRAKING_ASSIST_KEY,
+)
 from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT, BOOST_KEYS, BOOST_STRENGTH_KEYS, KEY as NUDGE_KEY, MAX_BOOST_PERCENT
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
@@ -140,7 +148,7 @@ EXCLUSIVE_PREFERENCES = {
   SET_SPEED_ASSIST_KEY: (ACCEL_BOOST_KEY, NUDGE_KEY),
 }
 GLOBAL_BOOL_PREFERENCES = frozenset((ACCEL_BOOST_KEY, LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
-                                     FOLLOW_MPC_WINS_KEY,
+                                     FOLLOW_MPC_WINS_KEY, CURVE_BRAKING_ASSIST_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
@@ -820,6 +828,11 @@ class FeatureSettingsOwner:
       # Older installs could retain a hidden On behind active assist. Never revive it on switch-off.
       if request.value == "On" or (request.key == SET_SPEED_ASSIST_KEY and request.expected == b"1"):
         disable = EXCLUSIVE_PREFERENCES[request.key]
+    elif request.key == CURVE_BRAKING_ASSIST_KEY:
+      if starpilot_planner_selected(self.params):
+        return False
+      prefs = CurveBrakingAssistPreferences(self.params)
+      root = prefs.root
     result = commit_exact(prefs, key=request.key, max_bytes=8,
                           raw=b"1" if request.value == "On" else b"0", expected=request.expected,
                           authorized=authorized, temp_prefix=".global-preference-", disable_bools=disable, lock_root=root)
@@ -893,6 +906,25 @@ class FeatureSettingsOwner:
                           authorized=authorized, temp_prefix=".engage-speed-")
     return result.committed and result.verified
 
+  def _apply_curve_comfort(self, request: FeatureSettingsRequest) -> bool:
+    if (request.key != CURVE_COMFORT_KEY or request.dependencies or request.capability is not None or
+        request.vehicle_fingerprint is not None or starpilot_planner_selected(self.params)):
+      return False
+    try:
+      parsed = float(request.value)
+    except ValueError:
+      return False
+    if not math.isfinite(parsed) or not CURVE_COMFORT_MIN <= parsed <= CURVE_COMFORT_MAX:
+      return False
+    prefs = CurveBrakingAssistPreferences(self.params)
+    def authorized() -> bool:
+      return (self.authority("preferences") and not starpilot_planner_selected(self.params) and
+              self._readable(CURVE_COMFORT_KEY) and self._raw(CURVE_COMFORT_KEY) == request.expected)
+    result = commit_exact(prefs, key=CURVE_COMFORT_KEY, max_bytes=16, raw=f"{round(parsed, 1):.1f}".encode(),
+                          expected=request.expected, authorized=authorized,
+                          temp_prefix=".pbm-curve-comfort-", lock_root=prefs.root)
+    return result.committed and result.verified
+
   def _dependents(self, *keys: str) -> tuple[tuple[str, bytes | None], ...]:
     return tuple((key, self._raw(key)) for key in keys)
 
@@ -919,7 +951,12 @@ class FeatureSettingsOwner:
     reads = self._snapshot_reads.get()
     def read():
       try:
-        source = BoostPreferences(self.params) if key == ACCEL_BOOST_KEY else self.params
+        if key == ACCEL_BOOST_KEY:
+          source = BoostPreferences(self.params)
+        elif key in (CURVE_BRAKING_ASSIST_KEY, CURVE_COMFORT_KEY):
+          source = CurveBrakingAssistPreferences(self.params)
+        else:
+          source = self.params
         return read_saved(source, key, limit)
       except UnknownKeyName:
         return b"", False
@@ -957,6 +994,8 @@ class FeatureSettingsOwner:
       return "0"
     if key == "CurveComfortFloor":
       return "1.2"
+    if key == CURVE_COMFORT_KEY:
+      return f"{CURVE_COMFORT_DEFAULT:.1f}"
     value = self.params.get_default_value(key)
     return str(value) if value is not None else ""
 
@@ -1520,6 +1559,13 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(FOLLOW_MPC_WINS_KEY, "Follow Distance From Planner", self.authority("preferences"),
                                 reason="On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow " +
                                        "distance for your personality instead of letting the driving model hang back. Off: stock behavior."))
+      curve_braking = self._bool_row(CURVE_BRAKING_ASSIST_KEY, "Curve Braking Assist", self.authority("preferences"),
+                                     reason="On the stock planner in Experimental mode, supplements model braking on sharp curves and exit ramps " +
+                                            "while leaving mild freeway bends untouched.")
+      rows.append(curve_braking)
+      if self._galaxy() or curve_braking.value == "On":
+        rows.append(replace(self._number_row(CURVE_COMFORT_KEY, "Curve Comfort", self.authority("preferences")),
+                            reason="Target lateral acceleration for Curve Braking Assist in m/s². Higher = faster through curves. 2.5 is the default."))
       engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
                                            reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
                                                   "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +
@@ -1870,6 +1916,8 @@ class FeatureSettingsOwner:
       return self._apply_global_bool_preference(request)
     if key == ENGAGE_SPEED_KEY:
       return self._apply_engage_speed(request)
+    if key == CURVE_COMFORT_KEY:
+      return self._apply_curve_comfort(request)
     if key == LONGITUDINAL_PERSONALITY_KEY:
       return self._apply_longitudinal_personality(request)
     if key in CRUISE_KEYS:

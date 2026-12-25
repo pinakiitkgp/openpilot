@@ -23,6 +23,8 @@
   "CameraView",
   "CoastDownhills",
   "ConvergeToSetSpeed",
+  "CurveBrakingAssist",
+  "CurveComfort",
   "CurveComfortFloor",
   "CurveSpeedController",
   "CurveSpeedControllerNoLead",

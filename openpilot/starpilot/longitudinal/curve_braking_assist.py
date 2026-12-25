@@ -1,0 +1,204 @@
+"""Stock-planner Curve Braking Assist: supplements model braking on sharp curves and exit ramps."""
+
+from collections import deque
+import math
+import time
+import numpy as np
+
+from opendbc.car.interfaces import ACCEL_MIN
+from openpilot.common.params import Params
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.curve_speed import MAX_LAT_ACCEL
+from openpilot.starpilot.longitudinal.curve_braking_assist_preferences import (
+  COMFORT_DEFAULT,
+  CurveBrakingAssistPreferences,
+)
+
+TIGHT_CURVATURE = 0.003        # 1/m (~333 m radius)
+MIN_CURVE_CURVATURE = 0.0015   # 1/m (~667 m radius)
+ENTRY_LAT_ACCEL = MAX_LAT_ACCEL  # 2.8 m/s^2
+ENTRY_WINDOW_FRAMES = 5
+ENTRY_MIN_HITS = 3
+APPROACH_DECEL = 0.5           # m/s^2
+APPROACH_TAU = 1.5             # s
+DELAY_MARGIN_S = 0.25          # s
+MIN_KINEMATIC_DIST_M = 12.0    # m
+MIN_MODEL_V_DIST_M = 25.0      # m
+MIN_MODEL_V_MPS = 5.0          # m/s
+MIN_EGO_SPEED_MPS = 3.0        # m/s
+ENGAGE_MARGIN_MPS2 = 0.05      # m/s^2
+JERK_DOWN = 1.2                # m/s^3
+JERK_UP = 2.5                  # m/s^3
+POLL_INTERVAL_S = 1.0          # s
+ORIGIN_ROUNDOFF_M = 1e-6       # m
+
+
+def _finite(value: object) -> bool:
+  if isinstance(value, bool) or not isinstance(value, (int, float)):
+    return False
+  try:
+    return math.isfinite(value)
+  except OverflowError:
+    return False
+
+
+def _extract_geometry(model) -> tuple[list[float], list[float], list[float]] | None:
+  """Return (arc_lengths, curvatures, model_speeds) from modelV2, or None if invalid."""
+  try:
+    xs = list(model.position.x)
+    vs = list(model.velocity.x)
+    rs = list(model.orientationRate.z)
+    if len(xs) < 2 or not (len(xs) == len(vs) == len(rs)):
+      return None
+    if (any(not _finite(x) for x in xs) or
+        any(not _finite(v) or v < 0.0 for v in vs) or
+        any(not _finite(r) for r in rs)):
+      return None
+
+    x0 = float(xs[0])
+    if -ORIGIN_ROUNDOFF_M <= x0 < 0.0:
+      x0 = 0.0
+    elif x0 < 0.0:
+      return None
+    xs[0] = x0
+
+    raw_y = getattr(model.position, 'y', None)
+    if raw_y is not None:
+      ys = list(raw_y)
+      if len(ys) != len(xs) or any(not _finite(y) for y in ys):
+        return None
+      # Cumulative 2D path arc length keeps >90-degree cloverleaf/loop paths monotonic
+      # when car-frame x bends back, while still rejecting true path reversals.
+      arc = [x0]
+      prev_dx, prev_dy = 1.0, 0.0
+      for i in range(1, len(xs)):
+        dx = float(xs[i]) - float(xs[i - 1])
+        dy = float(ys[i]) - float(ys[i - 1])
+        step = math.hypot(dx, dy)
+        if step > 0.0:
+          if dx * prev_dx + dy * prev_dy < 0.0:
+            return None
+          prev_dx, prev_dy = dx, dy
+        arc.append(arc[-1] + step)
+    else:
+      arc = [float(x) for x in xs]
+      if any(b < a for a, b in zip(arc, arc[1:], strict=False)):
+        return None
+
+    curvs = [min(abs(float(r)) / float(v), 0.1) if v >= MIN_EGO_SPEED_MPS else 0.0
+             for r, v in zip(rs, vs, strict=True)]
+    return arc, curvs, [float(v) for v in vs]
+  except (AttributeError, TypeError, ValueError, OverflowError):
+    return None
+
+
+class CurveBrakingAssist:
+  """Supplements stock planner E2E braking on sharp curves and exit ramps."""
+
+  def __init__(self, dt: float = DT_MDL, params=None):
+    self.dt = dt
+    if params is None:
+      try:
+        params = Params()
+      except Exception:
+        params = None
+    self._prefs = CurveBrakingAssistPreferences(params) if params is not None else None
+    self.enabled = False
+    self.comfort_lat = COMFORT_DEFAULT
+    self._last_poll = -math.inf
+    self.entry_hits: deque[bool] = deque(maxlen=ENTRY_WINDOW_FRAMES)
+    self.active = False
+    self.a_target = 0.0
+    self.last_delta = 0.0
+
+  def poll(self, now_s: float | None = None) -> tuple[bool, float]:
+    now = time.monotonic() if now_s is None else now_s
+    if now - self._last_poll >= POLL_INTERVAL_S:
+      self._last_poll = now
+      if self._prefs is None:
+        self.enabled = False
+        self.comfort_lat = COMFORT_DEFAULT
+      else:
+        self.enabled = self._prefs.enabled()
+        self.comfort_lat = self._prefs.comfort()
+    return self.enabled, self.comfort_lat
+
+  def reset(self) -> None:
+    self.entry_hits.clear()
+    self.active = False
+    self.a_target = 0.0
+    self.last_delta = 0.0
+
+  def update(self, sm, *, a_e2e: float, a_prev: float, v_cruise: float,
+             reset_state: bool) -> tuple[float, bool]:
+    self.poll()
+    if not self.enabled:
+      self.reset()
+      return a_e2e, False
+
+    cs = sm['carState']
+    sd = sm['selfdriveState']
+    cc = sm['carControl']
+    ctrl = sm['controlsState']
+    v_ego = float(cs.vEgo)
+    if (reset_state or not sd.experimentalMode or not sd.enabled or not cc.longActive or
+        ctrl.forceDecel or cs.gasPressed or cs.brakePressed or cs.standstill or
+        v_ego < MIN_EGO_SPEED_MPS or
+        not all(_finite(x) for x in (a_e2e, a_prev, v_cruise, v_ego))):
+      self.reset()
+      return a_e2e, False
+
+    geom = _extract_geometry(sm['modelV2'])
+    if geom is None:
+      self.reset()
+      return a_e2e, False
+
+    arc, curvs, vs = geom
+    peak_k = max(curvs)
+    ref_v = max(v_ego, v_cruise)
+    qualifies = (peak_k >= TIGHT_CURVATURE) or (peak_k * ref_v * ref_v >= ENTRY_LAT_ACCEL)
+    self.entry_hits.append(qualifies)
+    sustained = sum(self.entry_hits) >= ENTRY_MIN_HITS
+
+    a_req = 0.0
+    if sustained or self.active:
+      for s, k, vm in zip(arc, curvs, vs, strict=True):
+        if k < MIN_CURVE_CURVATURE:
+          continue
+        v_lat = math.sqrt(self.comfort_lat / k)
+        v_goal = min(v_lat, vm) if (s >= MIN_MODEL_V_DIST_M and vm >= MIN_MODEL_V_MPS) else v_lat
+        if v_goal < v_ego:
+          v_env = math.sqrt(v_goal * v_goal + 2.0 * APPROACH_DECEL * s)
+          a_app = (v_env - v_ego) / APPROACH_TAU if v_env < v_ego else 0.0
+          eff_d = s - DELAY_MARGIN_S * v_ego
+          if eff_d >= MIN_KINEMATIC_DIST_M:
+            a_kin = (v_goal * v_goal - v_ego * v_ego) / (2.0 * eff_d)
+          else:
+            a_kin = (v_goal - v_ego) / APPROACH_TAU
+          a_i = min(a_app, a_kin)
+          if a_i < a_req:
+            a_req = a_i
+
+    a_req = max(ACCEL_MIN, min(0.0, a_req))
+
+    if not self.active:
+      if sustained and a_req < a_e2e - ENGAGE_MARGIN_MPS2:
+        self.active = True
+        self.a_target = min(a_e2e, a_prev, 0.0)
+      else:
+        self.a_target = 0.0
+        self.last_delta = 0.0
+        return a_e2e, False
+
+    target_now = a_req if (sustained or a_req < 0.0) else max(a_e2e, 0.0)
+    self.a_target = float(np.clip(target_now, self.a_target - JERK_DOWN * self.dt, self.a_target + JERK_UP * self.dt))
+
+    if not sustained and self.a_target >= a_e2e - 1e-3:
+      self.active = False
+      self.a_target = 0.0
+      self.last_delta = 0.0
+      return a_e2e, False
+
+    out_e2e = min(a_e2e, self.a_target)
+    self.last_delta = out_e2e - a_e2e
+    return out_e2e, (out_e2e < a_e2e - 1e-4)

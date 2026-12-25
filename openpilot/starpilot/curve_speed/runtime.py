@@ -1,10 +1,9 @@
 """Session-local curve-speed decisions; no Params, bus, or actuator access."""
 
-from collections import deque
 from dataclasses import dataclass
 
 from openpilot.starpilot.curve_speed.learning import LearnedCurve, finite_number
-from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, TargetFilter, evaluate, EGO_HEADROOM, FLOOR_DEFAULT, MAX_STEP_SECONDS
+from openpilot.starpilot.curve_speed.target import CurveProfile, TargetFilter, evaluate, FLOOR_DEFAULT, MAX_STEP_SECONDS
 
 MODEL_MAX_AGE_NS = 150_000_000
 INPUT_MAX_AGE_NS = 150_000_000
@@ -21,9 +20,6 @@ ACTIVE_ON_DELTA = 0.5
 ACTIVE_OFF_DELTA = 0.25
 IN_CURVE_ACCEL = 1.3
 NUDGE = 0.15
-# Tighter paths qualify on geometry alone, even at low speeds on a loop.
-TIGHT_CURVATURE = 0.003  # 1/m, about 333 m radius
-ENTRY_WINDOW_NS = 250_000_000
 
 
 @dataclass(frozen=True)
@@ -82,8 +78,6 @@ class Runtime:
     self.no_lead = no_lead
     self.comfort_floor = FLOOR_DEFAULT
     self.filter = TargetFilter()
-    self.entry_lateral_accel: float | None = None
-    self.entry_samples: deque[tuple[int, bool]] = deque(maxlen=5)
     self.last_ns = 0
     self.last_model_ns = 0
     self.last_valid_ns = 0
@@ -124,7 +118,6 @@ class Runtime:
   def reset(self, *, drive_id: int = 0) -> None:
     self.event_floor_ns = max(self.event_floor_ns, self.last_ns, self.last_event_ns)
     self.filter.reset()
-    self._reset_entry()
     self.last_ns = 0
     self.last_model_ns = 0
     self.last_valid_ns = 0
@@ -242,29 +235,6 @@ class Runtime:
       self.curve.nudge(self.watch_curvature, max(self.watch_peak, self.curve.comfort(self.watch_curvature) + NUDGE))
     self.watch_until_ns = 0
 
-  def _reset_entry(self) -> None:
-    self.entry_samples.clear()
-    if self.entry_lateral_accel is not None:
-      self.last_cap = False
-
-  def _entry_confirmed(self, frame: Frame) -> bool:
-    """For the stock planner, require three of five recent, distinct model frames."""
-    if self.entry_lateral_accel is None:
-      return True
-    assert frame.profile is not None
-    peak = max(map(abs, frame.profile.curvatures))
-    # Consider the speed cruise may accelerate back to, even if already slowing.
-    speed = max(frame.ego_mps, frame.cruise_mps)
-    tight = peak >= TIGHT_CURVATURE
-    self.entry_samples.append((frame.model_ns, tight or peak * speed**2 >= self.entry_lateral_accel))
-    return sum(hit for ns, hit in self.entry_samples if frame.model_ns - ns < ENTRY_WINDOW_NS) >= 3
-
-  def _eligible(self, frame: Frame) -> bool:
-    return (self.enabled and self.document_valid and frame.system_longitudinal and frame.enabled and
-            frame.long_active and not frame.force_decel and frame.ego_mps > CRUISING_SPEED and
-            not frame.gas_pressed and not frame.brake_pressed and not self.override and
-            (not self.no_lead or frame.following_lead is False))
-
   def step(self, frame: Frame, *, event: DriverEvent | None = None) -> Result:
     now = frame.now_ns
     previous_target = self.pending_target
@@ -297,17 +267,12 @@ class Runtime:
               0 < frame.model_ns <= now and frame.model_ns == self.last_model_ns and
               now - frame.model_ns <= MODEL_MAX_AGE_NS and frame.profile.observed_ns == frame.model_ns and
               now - self.last_valid_ns <= int(MAX_STEP_SECONDS * 1e9))
-    # A held stock-planner ceiling must still yield immediately to driver input.
-    if repeat and self.entry_lateral_accel is not None and (not self._eligible(frame) or event is not None):
-      self.filter.reset()
-      repeat = False
     if repeat:
       candidate, ceiling, distance, reason = self.held
       self.pending_hold = True
       self.pending_target = self.filter.target
       return self._result(candidate, ceiling, distance, reason, False, now)
     if not valid_profile:
-      self._reset_entry()
       self.held = None
       self.clear_ns = 0
       self.cruise_lag = False
@@ -335,7 +300,6 @@ class Runtime:
         frame.ego_mps > 100.0 or not finite_number(frame.measured_curvature) or
         abs(frame.measured_curvature) > 0.1):
       self.filter.reset()
-      self._reset_entry()
       self.clear_ns = 0
       self.cruise_lag = False
       self.watch_until_ns = 0
@@ -349,7 +313,6 @@ class Runtime:
       envelope = evaluate(frame.profile, self.curve, frame.cruise_mps, comfort_floor=self.comfort_floor)
     except (ValueError, OverflowError):
       self.filter.reset()
-      self._reset_entry()
       self.clear_ns = 0
       self.cruise_lag = False
       self.watch_until_ns = 0
@@ -376,30 +339,16 @@ class Runtime:
       self.override = True
     if self.override and not in_curve and candidate >= frame.cruise_mps - ACTIVE_OFF_DELTA:
       self.override = False
-    # A driver can signal for a ramp before lateral acceleration builds. Keep
-    # evaluating the path and reserve the indicator exclusion for passive learning.
-    allowed = self._eligible(frame)
+    allowed = (self.enabled and self.document_valid and frame.system_longitudinal and frame.enabled and
+               frame.long_active and not frame.force_decel and frame.ego_mps > CRUISING_SPEED and
+               not frame.gas_pressed and not frame.brake_pressed and not self.override and
+               (not self.no_lead or frame.following_lead is False) and not (frame.blinker and not in_curve))
     if not allowed:
-      self._reset_entry()
       self.filter.reset()
       if not self.enabled or not self.document_valid or not frame.system_longitudinal:
         self.watch_until_ns = 0
-    entry_ok = allowed and self._entry_confirmed(frame)
-    # On a signaled stock-planner entry, a warm filter may still be at freeway
-    # cruise while the car has already slowed. Use the usual ego + headroom seed
-    # only for a newly confirmed tight path. Never restart an existing ceiling.
-    if (entry_ok and self.entry_lateral_accel is not None and frame.blinker and not self.last_cap and
-        self.filter.target is not None and candidate <= frame.ego_mps + EGO_HEADROOM < self.filter.target and
-        max(map(abs, frame.profile.curvatures)) >= TIGHT_CURVATURE):
-      self.filter.reset()
-    control_envelope = envelope
-    if allowed and not entry_ok and candidate < frame.cruise_mps:
-      # Keep the filter warm, without winding it down below ego on a broad bend.
-      # Once a confirmed bend ends, use the normal rate-limited release to cruise.
-      speed = frame.cruise_mps if self.last_cap else min(frame.cruise_mps, max(candidate, frame.ego_mps))
-      control_envelope = Envelope(speed, envelope.binding_distance_m)
     try:
-      target = self.filter.step(control_envelope, ego_mps=frame.ego_mps, cruise_mps=frame.cruise_mps, dt=dt) if allowed else None
+      target = self.filter.step(envelope, ego_mps=frame.ego_mps, cruise_mps=frame.cruise_mps, dt=dt) if allowed else None
     except ValueError:
       target = None
     ceiling = target if target is not None and target < frame.cruise_mps - ACTIVE_ON_DELTA else None
@@ -409,7 +358,7 @@ class Runtime:
     self.cruise_lag = (ceiling is not None and clear and ceiling >= frame.ego_mps and
                        (self.cruise_lag or (frame.cruise_mps > self.pending_cruise > 0 and not self.last_cap and
                                             now - self.clear_ns >= CRUISE_LAG_CLEAR_NS)))
-    if self.cruise_lag or (not entry_ok and not self.last_cap):
+    if self.cruise_lag:
       ceiling = None
     self.last_cap = ceiling is not None
     controlling = ceiling is not None

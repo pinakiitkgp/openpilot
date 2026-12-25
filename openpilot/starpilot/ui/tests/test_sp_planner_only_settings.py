@@ -10,7 +10,7 @@ from pathlib import Path
 
 from openpilot.starpilot.longitudinal.sp_planner_only import (
   NOTE, PARTIAL_NOTE, SP_ONLY_BUTTON_ACTIONS, SP_ONLY_KEYS, SP_PARTIAL_KEYS,
-  button_action_label, sp_planner_notes, starpilot_planner_selected,
+  STOCK_ONLY_KEYS, STOCK_ONLY_NOTE, button_action_label, sp_planner_notes, starpilot_planner_selected,
 )
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSettingsState
 
@@ -96,16 +96,31 @@ class TestSpPlannerOnlySettings(unittest.TestCase):
     self.assertIn('FasterLeadTakeoff', SP_PARTIAL_KEYS)
     self.assertNotIn('FasterLeadTakeoff', SP_ONLY_KEYS)
     for key in ('ConvergeToSetSpeed', 'GentleCurveSlowdown', 'CustomPersonalities', 'LongitudinalPersonalityProfiles',
-                'LeadApproachBuffer',
+                'LeadApproachBuffer', 'CurveSpeedController', 'CurveSpeedControllerNoLead', 'CurveComfortFloor',
                 'GreenLightAlert', 'LeadDepartingAlert', 'AggressivePersonalityBoost', 'TrafficPersonalityBoost',
                 'RelaxedPersonalityBoostStrength', 'AggressivePersonalityBoostStrength', 'StandardFollow',
                 'RelaxedJerkSpeedDecrease', 'AggressiveJerkDanger'):
       self.assertIn(key, SP_ONLY_KEYS)
     for key in ('ForceStops', 'SetSpeedAssist', 'CoastDownhills', 'DownhillSpeedSurplus',
-                'CurveSpeedController', 'CurveSpeedControllerNoLead', 'CurveComfortFloor',
                 'UseStarPilotLongitudinalPlanner', 'TrafficFollow', 'PulseGlideSpeedDelta',
-                'lane_change:close_gap', 'lane_change:close_gap_seconds'):
+                'lane_change:close_gap', 'lane_change:close_gap_seconds',
+                'CurveBrakingAssist', 'CurveComfort'):
       self.assertNotIn(key, SP_ONLY_KEYS)
+    self.assertEqual(STOCK_ONLY_KEYS, frozenset({'CurveBrakingAssist', 'CurveComfort'}))
+
+  def test_post_pass_greys_stock_only_rows_on_starpilot_planner(self):
+    rows = [row('CurveBrakingAssist'), row('CurveComfort'), row('CurveSpeedController')]
+    on_sp = {r.key: r for r in sp_planner_notes(rows, True)}
+    self.assertFalse(on_sp['CurveBrakingAssist'].available)
+    self.assertEqual(on_sp['CurveBrakingAssist'].reason, STOCK_ONLY_NOTE)
+    self.assertFalse(on_sp['CurveComfort'].available)
+    self.assertEqual(on_sp['CurveComfort'].reason, STOCK_ONLY_NOTE)
+    self.assertTrue(on_sp['CurveSpeedController'].available)
+    on_stock = {r.key: r for r in sp_planner_notes(rows, False)}
+    self.assertTrue(on_stock['CurveBrakingAssist'].available)
+    self.assertTrue(on_stock['CurveComfort'].available)
+    self.assertFalse(on_stock['CurveSpeedController'].available)
+    self.assertEqual(on_stock['CurveSpeedController'].reason, NOTE)
 
 
 if __name__ == '__main__':

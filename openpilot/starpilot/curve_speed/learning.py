@@ -14,7 +14,10 @@ KEYS = tuple(str(round(k, 6)) for k in GRID)
 CURVATURES = tuple(float(key) for key in KEYS)
 LOG_GRID = tuple(math.log(k) for k in GRID)
 PRIOR_X = (0.001, 0.003, 0.01, 0.03, 0.1)
-PRIOR_Y = (1.5, 1.8, 2.2, 2.6, 2.9)
+# 2026-12-17, limited road evidence (one route): driver-free lateral tracking was good up to ~2.5 m/s^2.
+# The old prior (1.5..2.9) together with the old 1.23 curvature inflation targeted only ~1.7-1.9 m/s^2 at the
+# real curvature; this prior gives an estimated ~1.9-2.3 m/s^2.
+PRIOR_Y = (1.7, 2.0, 2.5, 2.9, 3.2)
 MIN_COMFORT = 1.2
 MAX_COMFORT = 3.2
 HISTORY_WEIGHT = 600

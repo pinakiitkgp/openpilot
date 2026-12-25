@@ -4,6 +4,13 @@ from openpilot.selfdrive.car.cruise import ENGAGE_AT_SET_SPEED_KEY, LOW_SPEED_CR
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY, MASTER_KEY as CURVE_MASTER_KEY, NO_LEAD_KEY as CURVE_NO_LEAD_KEY
 from openpilot.starpilot.lateral.lane_centering import STRENGTH_MAX
 from openpilot.starpilot.longitudinal.boost_preferences import KEY as ACCEL_BOOST_KEY
+from openpilot.starpilot.longitudinal.curve_braking_assist_preferences import (
+  COMFORT_KEY as CURVE_COMFORT_KEY,
+  COMFORT_MAX as CURVE_COMFORT_MAX,
+  COMFORT_MIN as CURVE_COMFORT_MIN,
+  COMFORT_STEP as CURVE_COMFORT_STEP,
+  KEY as CURVE_BRAKING_ASSIST_KEY,
+)
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY, MAX_SURPLUS_MPH
 from openpilot.starpilot.longitudinal.encouragement import BOOST_KEYS, BOOST_STRENGTH_KEYS, MAX_BOOST_PERCENT, KEY as NUDGE_KEY
 from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_APPROACH_KEY
@@ -48,11 +55,13 @@ BOOL_DEFAULTS = {
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   # This fork's own switches.
   "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, FOLLOW_MPC_WINS_KEY: False,
+  CURVE_BRAKING_ASSIST_KEY: False,
   ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False, "HondaBoschCoast": True,
   "HondaClearDashFaults": False,
 }
 FLOAT_SPECS = {
   "CurveComfortFloor": (1.2, 2.5, 0.1, "m/s²"),
+  CURVE_COMFORT_KEY: (CURVE_COMFORT_MIN, CURVE_COMFORT_MAX, CURVE_COMFORT_STEP, "m/s²"),
   **dict.fromkeys((*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]), (0.0, MAX_BOOST_PERCENT, 5.0, "%")),
   SURPLUS_KEY: (0, MAX_SURPLUS_MPH, 1, "mph"),
   "ForceStopDistanceOffset": (-20, 20, 1, "ft"),

@@ -72,6 +72,7 @@ class TestOffroadConfigurationPages(unittest.TestCase):
             if name == 'profiles':
               # Saved configuration uses the native catalog; these rows are always exposed in Galaxy.
               for row_spec in (
+                ('Curve Comfort', False, (), 0.1, 1.5, 3.2),
                 ('Experimental engage speed', True, (), 1.0, 30.0, 66.0),
                 ('Maximum Speed Above Set Speed', True, (), 1.0, 0.0, 25.0),
                 ('Driving Personality', True, ('Aggressive', 'Standard', 'Relaxed'), 0.0, 0.0, 0.0),

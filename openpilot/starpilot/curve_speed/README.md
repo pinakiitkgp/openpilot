@@ -6,7 +6,10 @@ runtime control ownership. Its numerical policy is derived from StarPilot
 The pure modules do not read Params, publish commands, or enable longitudinal control.
 
 `LearnedCurve` keeps 24 logarithmic curvature buckets and a weighted monotone
-comfort fit. Historical sample weight is capped at 600 when adding observations;
+comfort fit. The starting lateral acceleration values match StarPilotHQ
+testing at `e9f9f05` (1.5, 1.8, 2.2, 2.6 and 2.9 m/s²). The fit combines
+these defaults with saved observations. The optional comfort floor affects
+planning only. Historical sample weight is capped at 600 when adding observations;
 the stored count continues to track calibration. Driver feedback uses a separate
 20-sample weight. Ordinary observations and feedback require runtime permission:
 calling these methods alone does not establish driver ownership of speed.
@@ -20,8 +23,8 @@ from a storage read failure. A successful asynchronous write acknowledges only
 the revision it actually saved, preserving any newer dirty samples.
 
 `CurveProfile` validates an immutable, bounded forward profile. `evaluate`
-produces a target and binding distance using the learned comfort, approach
-deceleration and distance-dependent curvature correction. Its weather reduction
+produces a target and binding distance using learned comfort, path curvature
+and approach distance. Curvature is not inflated for distant bends. Its weather reduction
 argument requires an independently qualified source; absent weather supplies
 zero reduction. Runtime must establish freshness and authority before a target
 can become a planner ceiling. Invalid or stale geometry is unavailable, not a

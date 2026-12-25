@@ -10,8 +10,9 @@ class TestTarget(unittest.TestCase):
     curve = LearnedCurve()
     result = evaluate(CurveProfile((0.0, 0.02, 0.01), (0.0, 150.0, 200.0), 100), curve, 30.0)
     assert result.binding_distance_m == 150
-    self.assertAlmostEqual(result.speed_mps, math.sqrt(curve.comfort(0.02) / 0.02 + 0.6 * 150))
-    self.assertAlmostEqual(result.speed_mps, 15.0)
+    # The upstream comfort curve puts this apex below the nominal 25 mph floor.
+    self.assertLess(curve.comfort(0.02) / 0.02, (25 * 0.44704) ** 2)
+    self.assertAlmostEqual(result.speed_mps, math.sqrt((25 * 0.44704) ** 2 + 0.6 * 150))
     assert evaluate(CurveProfile((0.02,), (2000.0,), 100), LearnedCurve(), 30.0) == Envelope(30.0, 0.0)
 
   def test_no_farfield_inflation_and_weather_only_lower_envelope(self):

@@ -93,4 +93,13 @@ class CurveSpeedPort:
 def create(params, cp, environment, *, replay: bool = False) -> CurveSpeedPort | None:
   if not feature_enabled(params, cp, 'curve', environment):
     return None
-  return CurveSpeedPort(params, replay=replay)
+  port = CurveSpeedPort(params, replay=replay)
+  # Opt-in, desktop-only validation against the CR-V recordings.
+  if (replay and environment.get('REPLAY') == '1' and environment.get('CRV_ADAPTIVE_FILTER') == '1' and
+      cp.carFingerprint == 'HONDA_CRV_5G'):
+    from openpilot.common.hardware import PC
+    if PC:
+      from openpilot.starpilot.curve_speed.approach import BendApproach
+      from openpilot.starpilot.longitudinal.upstream.planner import A_CURVE_MIN
+      port.host.runtime.approach = BendApproach(-A_CURVE_MIN)
+  return port

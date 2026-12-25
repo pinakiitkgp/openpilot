@@ -3,6 +3,7 @@
 from collections import deque
 from dataclasses import dataclass
 
+from openpilot.starpilot.curve_speed.approach import Bend, BendApproach
 from openpilot.starpilot.curve_speed.learning import LearnedCurve, finite_number
 from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, TargetFilter, evaluate, EGO_HEADROOM, FLOOR_DEFAULT, MAX_STEP_SECONDS
 
@@ -46,6 +47,7 @@ class Frame:
   drive_id: int = 0
   following_lead: bool | None = None
   steer_saturated: bool = False
+  bend: Bend | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,7 @@ class Runtime:
     self.no_lead = no_lead
     self.comfort_floor = FLOOR_DEFAULT
     self.filter = TargetFilter()
+    self.approach: BendApproach | None = None
     self.entry_lateral_accel: float | None = None
     self.entry_samples: deque[tuple[int, bool]] = deque(maxlen=5)
     self.last_ns = 0
@@ -244,6 +247,8 @@ class Runtime:
 
   def _reset_entry(self) -> None:
     self.entry_samples.clear()
+    if self.approach is not None:
+      self.approach.reset()
     if self.entry_lateral_accel is not None:
       self.last_cap = False
 
@@ -258,6 +263,12 @@ class Runtime:
     tight = peak >= TIGHT_CURVATURE
     self.entry_samples.append((frame.model_ns, tight or peak * speed**2 >= self.entry_lateral_accel))
     return sum(hit for ns, hit in self.entry_samples if frame.model_ns - ns < ENTRY_WINDOW_NS) >= 3
+
+  def _eligible(self, frame: Frame) -> bool:
+    return (self.enabled and self.document_valid and frame.system_longitudinal and frame.enabled and
+            frame.long_active and not frame.force_decel and frame.ego_mps > CRUISING_SPEED and
+            not frame.gas_pressed and not frame.brake_pressed and not self.override and
+            (not self.no_lead or frame.following_lead is False))
 
   def step(self, frame: Frame, *, event: DriverEvent | None = None) -> Result:
     now = frame.now_ns
@@ -291,6 +302,9 @@ class Runtime:
               0 < frame.model_ns <= now and frame.model_ns == self.last_model_ns and
               now - frame.model_ns <= MODEL_MAX_AGE_NS and frame.profile.observed_ns == frame.model_ns and
               now - self.last_valid_ns <= int(MAX_STEP_SECONDS * 1e9))
+    if repeat and self.approach is not None and (not self._eligible(frame) or event is not None):
+      self.filter.reset()
+      repeat = False
     if repeat:
       candidate, ceiling, distance, reason = self.held
       self.pending_hold = True
@@ -368,10 +382,7 @@ class Runtime:
       self.override = False
     # A driver can signal for a ramp before lateral acceleration builds. Keep
     # evaluating the path and reserve the indicator exclusion for passive learning.
-    allowed = (self.enabled and self.document_valid and frame.system_longitudinal and frame.enabled and
-               frame.long_active and not frame.force_decel and frame.ego_mps > CRUISING_SPEED and
-               not frame.gas_pressed and not frame.brake_pressed and not self.override and
-               (not self.no_lead or frame.following_lead is False))
+    allowed = self._eligible(frame)
     if not allowed:
       self._reset_entry()
       self.filter.reset()
@@ -395,6 +406,17 @@ class Runtime:
       target = self.filter.step(control_envelope, ego_mps=frame.ego_mps, cruise_mps=frame.cruise_mps, dt=dt) if allowed else None
     except ValueError:
       target = None
+    if self.approach is not None:
+      if entry_ok and target is not None:
+        bend = frame.bend
+        if bend is not None and not 0 <= now - bend.camera_ns <= MODEL_MAX_AGE_NS:
+          bend = None
+        limit = self.approach.limit(bend, envelope, frame.ego_mps)
+        if limit is not None:
+          self.filter.tighten(limit)
+          target = self.filter.target
+      else:
+        self.approach.reset()
     ceiling = target if target is not None and target < frame.cruise_mps - ACTIVE_ON_DELTA else None
     clear = target is not None and candidate >= frame.cruise_mps and not in_curve
     self.clear_ns = (self.clear_ns or now) if clear else 0

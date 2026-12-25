@@ -6,6 +6,7 @@ import time
 
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.realtime import DT_MDL
+from openpilot.starpilot.curve_speed.approach import detect_bend
 from openpilot.starpilot.curve_speed.runtime import Frame, INPUT_MAX_AGE_NS, MODEL_MAX_AGE_NS, Runtime
 from openpilot.starpilot.curve_speed.target import CurveProfile
 from openpilot.starpilot.lead_tracking import FILTER_THRESHOLD, FILTER_TIME_S, LeadDetector
@@ -164,4 +165,7 @@ class CurveHost:
                                         observed.tracked is not None else None)
       except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
         self._reset_leads()
+    if self.runtime.approach is not None and frame.inputs_fresh and frame.profile is not None:
+      bend = detect_bend(sm['modelV2'], frame.profile, sm['carState'], getattr(CP, 'longitudinalActuatorDelay', None))
+      frame = replace(frame, bend=bend)
     return self.runtime.step(frame, event=event)

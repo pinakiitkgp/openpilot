@@ -1,8 +1,8 @@
 """Curve Speed Controller port on the OP ("upstream") planner."""
 
-from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from openpilot.cereal import log, messaging
 from opendbc.car import structs
@@ -98,6 +98,16 @@ class TestUpstreamCurveSpeedPort(unittest.TestCase):
   def test_disabled_by_default_creates_nothing(self):
     self.assertIsNone(curve_speed_port.create(self.params, self.cp, {}, replay=True))
 
+  def test_adaptive_filter_requires_explicit_desktop_replay(self):
+    self.params.put_bool('CurveSpeedController', True, block=True)
+    env = {'REPLAY': '1', 'CRV_ADAPTIVE_FILTER': '1'}
+    for pc, replay, flags, active in ((True, True, env, True), (False, True, env, False), (True, False, env, False),
+                                      (True, True, {'REPLAY': '1'}, False), (True, True, {'CRV_ADAPTIVE_FILTER': '1'}, False)):
+      with patch('openpilot.common.hardware.PC', pc):
+        port = curve_speed_port.create(self.params, self.cp, flags, replay=replay)
+        self.addCleanup(port.close)
+        self.assertEqual(port.host.runtime.approach is not None, active)
+
   def test_enabled_slows_upstream_planner_for_curve_and_publishes_slc_state(self):
     self.params.put_bool('CurveSpeedController', True, block=True)
     port = curve_speed_port.create(self.params, self.cp, {}, replay=True)
@@ -110,7 +120,7 @@ class TestUpstreamCurveSpeedPort(unittest.TestCase):
     now = 10_000_000_000
     applied_frames = 0
     last_status = None
-    for tick in range(50):
+    for _ in range(50):
       now += 50_000_000
       # Curve ahead: 30 m/s with yaw_rate 0.08 rad/s -> ~2.4 m/s^2 lateral accel (below stock CurveSpeed's 2.8 trigger!)
       sm = _make_sm(now_ns=now, v_ego=30.0, v_cruise_kph=120.0, yaw_rate=0.08, e2e_accel=0.0)

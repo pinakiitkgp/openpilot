@@ -2,7 +2,6 @@
 
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from openpilot.cereal import log, messaging
 from opendbc.car import structs
@@ -98,15 +97,29 @@ class TestUpstreamCurveSpeedPort(unittest.TestCase):
   def test_disabled_by_default_creates_nothing(self):
     self.assertIsNone(curve_speed_port.create(self.params, self.cp, {}, replay=True))
 
-  def test_adaptive_filter_requires_explicit_desktop_replay(self):
+  def test_crv_native_long_enables_both_features_in_live_and_replay(self):
     self.params.put_bool('CurveSpeedController', True, block=True)
-    env = {'REPLAY': '1', 'CRV_ADAPTIVE_FILTER': '1'}
-    for pc, replay, flags, active in ((True, True, env, True), (False, True, env, False), (True, False, env, False),
-                                      (True, True, {'REPLAY': '1'}, False), (True, True, {'CRV_ADAPTIVE_FILTER': '1'}, False)):
-      with patch('openpilot.common.hardware.PC', pc):
-        port = curve_speed_port.create(self.params, self.cp, flags, replay=replay)
-        self.addCleanup(port.close)
-        self.assertEqual(port.host.runtime.approach is not None, active)
+    cp = self.cp.as_builder()
+    cp.pcmCruise = False
+    for replay in (False, True):
+      port = curve_speed_port.create(self.params, cp.as_reader(), {}, replay=replay)
+      self.assertIsNotNone(port.host.runtime.approach)
+      self.assertIsNotNone(port.host.runtime.preview)
+      self.assertEqual(port.host.replay, replay)
+      port.close()
+    for key, value in (('carFingerprint', 'OTHER'), ('pcmCruise', True)):
+      other = cp.as_reader().as_builder()
+      setattr(other, key, value)
+      port = curve_speed_port.create(self.params, other.as_reader(), {})
+      if port is not None:
+        self.assertIsNone(port.host.runtime.approach)
+        self.assertIsNone(port.host.runtime.preview)
+        port.close()
+    self.params.put_bool('SafeMode', True, block=True)
+    port = curve_speed_port.create(self.params, cp.as_reader(), {})
+    self.addCleanup(port.close)
+    self.assertIsNone(port.host.runtime.approach)
+    self.assertIsNone(port.host.runtime.preview)
 
   def test_enabled_slows_upstream_planner_for_curve_and_publishes_slc_state(self):
     self.params.put_bool('CurveSpeedController', True, block=True)

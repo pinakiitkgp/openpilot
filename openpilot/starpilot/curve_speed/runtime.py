@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from openpilot.starpilot.curve_speed.approach import Bend, BendApproach
+from openpilot.starpilot.curve_speed.exit_preview import ExitEvidence, ExitPreview
 from openpilot.starpilot.curve_speed.learning import LearnedCurve, finite_number
 from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, TargetFilter, evaluate, EGO_HEADROOM, FLOOR_DEFAULT, MAX_STEP_SECONDS
 
@@ -48,6 +49,8 @@ class Frame:
   following_lead: bool | None = None
   steer_saturated: bool = False
   bend: Bend | None = None
+  exit_evidence: ExitEvidence | None = None
+  camera_offset_ns: int = 0
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,8 @@ class Runtime:
     self.comfort_floor = FLOOR_DEFAULT
     self.filter = TargetFilter()
     self.approach: BendApproach | None = None
+    self.preview: ExitPreview | None = None
+    self.preview_blocked_until_ns = 0
     self.entry_lateral_accel: float | None = None
     self.entry_samples: deque[tuple[int, bool]] = deque(maxlen=5)
     self.last_ns = 0
@@ -128,6 +133,7 @@ class Runtime:
     self.event_floor_ns = max(self.event_floor_ns, self.last_ns, self.last_event_ns)
     self.filter.reset()
     self._reset_entry()
+    self.preview_blocked_until_ns = 0
     self.last_ns = 0
     self.last_model_ns = 0
     self.last_valid_ns = 0
@@ -247,6 +253,8 @@ class Runtime:
 
   def _reset_entry(self) -> None:
     self.entry_samples.clear()
+    if self.preview is not None:
+      self.preview.reset()
     if self.approach is not None:
       self.approach.reset()
     if self.entry_lateral_accel is not None:
@@ -289,6 +297,9 @@ class Runtime:
     self.pending_target = None
     self.pending_cap = False
     self.pending_hold = False
+    if self.preview is not None and (frame.gas_pressed or frame.brake_pressed or event is not None):
+      # Do not re-arm the exit preview from a still-lit signal after driver input.
+      self.preview_blocked_until_ns = now + OVERRIDE_WATCH_NS
     valid_profile = (frame.inputs_fresh and frame.profile is not None and
                      type(frame.model_ns) is int and 0 < frame.model_ns <= now and
                      now - frame.model_ns <= MODEL_MAX_AGE_NS and
@@ -302,7 +313,8 @@ class Runtime:
               0 < frame.model_ns <= now and frame.model_ns == self.last_model_ns and
               now - frame.model_ns <= MODEL_MAX_AGE_NS and frame.profile.observed_ns == frame.model_ns and
               now - self.last_valid_ns <= int(MAX_STEP_SECONDS * 1e9))
-    if repeat and self.approach is not None and (not self._eligible(frame) or event is not None):
+    if repeat and self.approach is not None and (not self._eligible(frame) or event is not None or
+                                                (self.held is not None and self.held[3] == 'exit_preview')):
       self.filter.reset()
       repeat = False
     if repeat:
@@ -406,13 +418,16 @@ class Runtime:
       target = self.filter.step(control_envelope, ego_mps=frame.ego_mps, cruise_mps=frame.cruise_mps, dt=dt) if allowed else None
     except ValueError:
       target = None
+    camera_now = now + frame.camera_offset_ns
+    tightened = False
     if self.approach is not None:
       if entry_ok and target is not None:
         bend = frame.bend
-        if bend is not None and not 0 <= now - bend.camera_ns <= MODEL_MAX_AGE_NS:
+        if bend is not None and not 0 <= camera_now - bend.camera_ns <= MODEL_MAX_AGE_NS:
           bend = None
         limit = self.approach.limit(bend, envelope, frame.ego_mps)
         if limit is not None:
+          tightened = limit < target
           self.filter.tighten(limit)
           target = self.filter.target
       else:
@@ -426,7 +441,22 @@ class Runtime:
                                             now - self.clear_ns >= CRUISE_LAG_CLEAR_NS)))
     if self.cruise_lag or (not entry_ok and not self.last_cap):
       ceiling = None
+    # Keep the preview outside the normal filter and entry hysteresis. It
+    # may only lower the current ceiling, and cannot extend its own lifetime.
     self.last_cap = ceiling is not None
+    previewed = False
+    if self.preview is not None:
+      obs = frame.exit_evidence
+      if (not allowed or target is None or frame.tracking_lead is not False or frame.following_lead is not False or
+          now < self.preview_blocked_until_ns or frame.steer_saturated or obs is None or
+          not 0 <= camera_now - obs.camera_ns <= MODEL_MAX_AGE_NS):
+        self.preview.reset()
+      else:
+        preview = self.preview.limit(obs, frame.ego_mps)
+        if (preview is not None and preview < frame.cruise_mps - ACTIVE_ON_DELTA and
+            (ceiling is None or preview < ceiling)):
+          target = ceiling = preview
+          previewed = True
     controlling = ceiling is not None
     self.pending_target = target
     self.pending_cap = ceiling is not None
@@ -486,6 +516,10 @@ class Runtime:
     reason = ('available' if controlling else 'not_binding' if allowed else
               'invalid_learning_document' if not self.document_valid else 'not_eligible')
     if ceiling is not None:
+      if previewed:
+        reason = 'exit_preview'
+      elif tightened:
+        reason = 'adaptive_bend'
       self.held = (candidate, ceiling, envelope.binding_distance_m, reason)
     return self._result(candidate, ceiling, envelope.binding_distance_m, reason, learned, now, learning_reason)
 

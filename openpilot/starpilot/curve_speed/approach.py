@@ -1,4 +1,4 @@
-"""Desktop replay experiment for sustained sharp bends on the projected driving path."""
+"""Distance-based filtering for sustained sharp bends on the projected driving path."""
 
 from dataclasses import dataclass
 import math
@@ -6,7 +6,7 @@ import math
 from openpilot.starpilot.curve_speed.learning import finite_number
 from openpilot.starpilot.curve_speed.target import APPROACH_DECEL, TARGET_DOWN_RATE, CurveProfile, Envelope
 
-# Trial thresholds. The predicted path and yaw rate are outputs of the same model.
+# The predicted path and yaw rate are outputs of the same model.
 MIN_CURVATURE = 1. / 250.
 MIN_ARC_M = 24.
 MIN_TURN_RAD = math.radians(7.)

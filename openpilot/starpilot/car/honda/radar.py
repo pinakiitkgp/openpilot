@@ -2029,11 +2029,12 @@ class BoschALeadPolicy(LeadPolicyMixin):
       self.camera_ranges[index].append(float(leads[index].x[0]) if leads[index].prob >= CAMERA_PROB_MIN else math.nan)
     lead_candidates = self._lead_policy_candidates(leads, model_v_ego)
     self._lead_policy_note_v_ego()
+    gated = [self._lead_policy_native_gate(lead_candidates, leads[index], model_v_ego, self.prev_lead_track_ids[index], index) for index in range(2)]
     output = [
       get_lead(
         self.v_ego,
         self.ready,
-        self._lead_policy_native_gate(lead_candidates, leads[index], model_v_ego, self.prev_lead_track_ids[index], index),
+        gated[index],
         leads[index],
         model_v_ego,
         self.starpilot_toggles,
@@ -2052,7 +2053,8 @@ class BoschALeadPolicy(LeadPolicyMixin):
     ) if isinstance(log_times, dict) else 0
     if now_ns <= 0:
       now_ns = time.monotonic_ns()
-    self._apply_lead_hold(sm, radar, output, now_ns)  # before the later stages: a held lead is a list lead to them
+    # before the later stages: a held lead is a list lead to them
+    self._apply_lead_hold(sm, radar, output, now_ns, frozenset(lead_candidates.keys() - gated[0].keys()))
     output[0] = self._filter_post_standstill_lead(output[0])
     lead_probs = [radar.lead_prob_filters[index].x for index in range(2)]
     lead_tracks = [self.tracks.get(int(lead.get('radarTrackId', -1))) if lead.get('present', False) and lead.get('radar', False)

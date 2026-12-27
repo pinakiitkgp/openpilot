@@ -14,6 +14,7 @@ class SeatbeltCheck:
     self.clock = clock
     self.read_ns = clock()
     self.value = self._read()
+    self.background = False
 
   def _read(self) -> bool:
     try:
@@ -21,7 +22,14 @@ class SeatbeltCheck:
     except Exception:
       return False
 
+  def refresh_settings(self) -> None:
+    """card's settings thread: from the first call on, the control loop only uses the last value and never reads the file."""
+    self.background = True
+    self.value = self._read()
+
   def disabled(self) -> bool:
+    if self.background:
+      return self.value
     now = self.clock()
     if now - self.read_ns >= REFRESH_NS:
       self.value = self._read()

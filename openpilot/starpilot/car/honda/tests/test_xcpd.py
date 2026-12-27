@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from opendbc.car.honda.values import HondaFlags
 from opendbc.car.structs import car
+import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.pandad import can_list_to_can_capnp
@@ -334,15 +335,17 @@ def test_drive_verifier_lead_skips_invalid_events_and_uses_log_mono_time():
     def on_lead(self, t_s, lead):
       self.calls.append((t_s, lead))
 
-  def _evt(valid, mono_ns, status=True):
-    lead = SimpleNamespace(status=status, dRel=20.0, vRel=-1.0)
-    return SimpleNamespace(valid=valid, logMonoTime=mono_ns, radarState=SimpleNamespace(leadOne=lead))
+  def _evt(valid, mono_ns, present=True):
+    # a real radarState event, not a stand-in: a field renamed in log.capnp (status -> present) must fail here, not on the car
+    msg = messaging.new_message("radarState", valid=valid, logMonoTime=mono_ns)
+    msg.radarState.leadOne = {"present": present, "dRel": 20.0, "vRel": -1.0}
+    return messaging.log_from_bytes(msg.to_bytes())
 
   v = _V()
   _feed_lead(v, _evt(False, 5_000_000_000))
   assert v.calls == []
   _feed_lead(v, _evt(True, 7_000_000_000))
-  _feed_lead(v, _evt(True, 7_050_000_000, status=False))
+  _feed_lead(v, _evt(True, 7_050_000_000, present=False))
   assert v.calls == [(7.0, (20.0, -1.0)), (7.05, None)]
 
 

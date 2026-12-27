@@ -16,7 +16,7 @@ from opendbc.car.hyundai.ev6_aol import qualified as ev6_aol_qualified
 from opendbc.car.hyundai.non_scc_aol import early_kona_ev_label_profile
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.car.honda.stock_aol import qualified as honda_aol_qualified, temporary_restriction as honda_temporary_restriction
-from opendbc.car.honda.values import HondaFlags
+from opendbc.car.honda.values import CAR as HONDA, HondaFlags
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
 
@@ -111,8 +111,25 @@ def suppress_steer_saturated_alert(CP) -> bool:
   # an angle-mode Honda reaches full authority routinely, so "steer saturated" is noise there. Stock torque mode keeps the alert.
   return CP.brand == "honda" and bool(CP.flags & HondaFlags.MEPS_ANGLE_MODE)
 
+# Honda Bosch radar: silenced (UDS 28 83 03) with the engine off, its XCP target list was all zeros in the first minute of 13 of 13
+# Civic drives, and still zeros after a later engine start in the 6 checked. All 44 drives with the engine already on had targets;
+# the shortest engine-on time before silencing was 11.05 s, so 11 s is what was seen to work, not a known minimum.
+HONDA_ENGINE_ON_RPM = 400.
+HONDA_ENGINE_ON_FRAMES = int(11. / DT_CTRL)
+
+
+def honda_radar_needs_engine(CP) -> bool:
+  # same cars as the radar disable in honda/interface.py init(). A hybrid can be ready to drive with the engine off, the Honda e has none.
+  return CP.brand == "honda" and not CP.passive and CP.openpilotLongitudinalControl and \
+    bool(CP.flags & HondaFlags.BOSCH) and not CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.HYBRID) and \
+    CP.carFingerprint not in (HONDA.HONDA_E, HONDA.HONDA_E_ADVANCE)
+
 
 class SelfdriveD:
+  # Card silences the radar and takes over ACC only once selfdrived is initialized, so holding that back holds both back
+  engine_hold_required = False
+  engine_hold_until_frame = 0
+
   def __init__(self, CP=None):
     self.params = Params()
 
@@ -278,6 +295,9 @@ class SelfdriveD:
       }
 
     self.initialized = False
+    # ControlsReady already set: selfdrived restarted mid-drive, the radar is already silenced
+    self.engine_hold_required = honda_radar_needs_engine(self.CP) and not (REPLAY or SIMULATION) and \
+      not self.params.get_bool("ControlsReady")
     self.enabled = False
     self.active = False
     self.mismatch_counter = 0
@@ -611,7 +631,8 @@ class SelfdriveD:
         safety_mismatch = pandaState.safetyModel not in IGNORED_SAFETY_MODES
 
       # safety mismatch allows some time for pandad to set the safety mode and publish it back from panda
-      if ((safety_mismatch and self.sm.frame*DT_CTRL > 10.) or pandaState.safetyRxChecksInvalid or self.mismatch_counter >= 200 or
+      if ((safety_mismatch and (self.sm.frame - self.engine_hold_until_frame)*DT_CTRL > 10.) or
+          pandaState.safetyRxChecksInvalid or self.mismatch_counter >= 200 or
           (pandaState.faults and blocking_fault_list(pandaState.faults, self.CP))):
         self.events.add(EventName.controlsMismatch)
 
@@ -956,7 +977,11 @@ class SelfdriveD:
         all_valid = all_valid and current_native(self.sm, self.CP, now_ns=now_ns,
                                                 axis_session_id=self.aol_session_id) is not None
       timed_out = self.sm.frame * DT_CTRL > 6.
-      if all_valid or timed_out or (SIMULATION and not REPLAY):
+      if self.engine_hold_required and CS.canValid and CS.deprecated.engineRpm < HONDA_ENGINE_ON_RPM and CS.vEgo < 1.:
+        if self.engine_hold_until_frame == 0:
+          cloudlog.event("selfdrived.waiting_for_engine", error=True)
+        self.engine_hold_until_frame = self.sm.frame + HONDA_ENGINE_ON_FRAMES
+      if (all_valid or timed_out or (SIMULATION and not REPLAY)) and self.sm.frame >= self.engine_hold_until_frame:
         available_streams = VisionIpcClient.available_streams("camerad", block=False)
         for stream, service in ((VisionStreamType.VISION_STREAM_NARROW_ROAD, 'narrowRoadCameraState'),
                                 (VisionStreamType.VISION_STREAM_WIDE_ROAD, 'wideRoadCameraState')):

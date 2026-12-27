@@ -2097,7 +2097,70 @@ def test_native_lead_gate_ego_history_fed_once_per_frame():
 def test_native_lead_gate_wired_into_lead_selection():
   # leads() must pass the gated candidates (per lead index, with that index's preferred id) to get_lead.
   src = Path(radar_mod.__file__).read_text()
-  assert "self._lead_policy_native_gate(lead_candidates, leads[index], model_v_ego, self.prev_lead_track_ids[index], index)," in src
+  assert "gated = [self._lead_policy_native_gate(lead_candidates, leads[index], model_v_ego, self.prev_lead_track_ids[index], index) " in src
+  assert "        gated[index],\n" in src
+  # The hold and the early confirm publish leadOne without get_lead, so they get the same gate result.
+  assert "self._apply_lead_hold(sm, radar, output, now_ns, frozenset(lead_candidates.keys() - gated[0].keys()))" in src
+
+
+def _early_ready_policy(tid: int, *, v_lead: float, v_ego: float, d_rel: float, vision_prob: float, vision_v: float):
+  """A policy whose nearest in-lane track has persisted long enough, with a slot-0 vision lead 13 % beyond it."""
+  rd = _native_gate_policy(v_ego)
+  rd.xcp_assist = True
+  rd._lead_early_id, rd._lead_early_start_ns = tid, 1_000_000_000
+  rd.lead_early_active = rd.lead_hold_active = False
+  track = SimpleNamespace(identifier=tid, dRel=d_rel, yRel=-0.6, vRel=v_lead - v_ego, vLead=v_lead, cnt=9, xcp_active=True, xcp_hold_age=-1.0,
+                          get_RadarState=lambda prob: {"present": True, "radar": True, "radarTrackId": tid, "dRel": d_rel, "vRel": v_lead - v_ego})
+  rd.tracks = {tid: track}
+  vision = SimpleNamespace(x=[1.13 * d_rel + radar_mod.RADAR_TO_CAMERA], prob=vision_prob, v=[vision_v])
+  sm = {"modelV2": SimpleNamespace(leadsV3=[vision, vision], position=SimpleNamespace(x=[0.0, 200.0], y=[0.6, 0.6]))}
+  radar = SimpleNamespace(lead_prob_filters=[SimpleNamespace(x=vision_prob)] * 2)
+  return rd, sm, radar, vision
+
+
+def test_early_confirm_respects_native_gate():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  # Seen on the road: a stopped object 96.6 m ahead at 94 km/h. One vision frame (prob 0.21, 110 m, 26.1 m/s) tagged it by range
+  # alone, the hold kept it for 2 s, and the car braked at 3.5 m/s^2 on an empty lane.
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 18
+  now = 2_000_000_000
+  rd, sm, radar, vision = _early_ready_policy(nid, v_lead=0.2, v_ego=26.0, d_rel=96.6, vision_prob=0.21, vision_v=26.1)
+  gated = rd._lead_policy_native_gate(rd.tracks, vision, 26.0, -1)
+  assert gated == {}
+  output = [{"present": False}, {"present": False}]
+  rd._apply_lead_early(sm, radar, output, now, frozenset(rd.tracks.keys() - gated.keys()))
+  assert output[0] == {"present": False} and not rd.lead_early_active
+
+  # A moving native track passes the gate, so it is still confirmed early.
+  rd, sm, radar, vision = _early_ready_policy(nid, v_lead=22.0, v_ego=26.0, d_rel=60.0, vision_prob=0.21, vision_v=23.0)
+  output = [{"present": False}, {"present": False}]
+  rd._apply_lead_early(sm, radar, output, now, frozenset(rd.tracks.keys() - rd._lead_policy_native_gate(rd.tracks, vision, 26.0, -1).keys()))
+  assert output[0]["present"] and output[0]["radarTrackId"] == nid and rd.lead_early_active
+
+  # A stopped camera-bank track is not affected.
+  rd, sm, radar, vision = _early_ready_policy(18, v_lead=0.2, v_ego=26.0, d_rel=96.6, vision_prob=0.21, vision_v=26.1)
+  output = [{"present": False}, {"present": False}]
+  rd._apply_lead_early(sm, radar, output, now, frozenset(rd.tracks.keys() - rd._lead_policy_native_gate(rd.tracks, vision, 26.0, -1).keys()))
+  assert output[0]["present"] and output[0]["radarTrackId"] == 18
+
+
+def test_lead_hold_respects_native_gate():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  # A held native lead that confident vision contradicts (stopped vs 26 m/s) is released by the gate; the hold must not bring it back.
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 18
+  now = 2_000_000_000
+  for vision_prob, vision_v, kept in ((0.6, 26.1, False), (0.6, 0.5, True)):
+    rd, sm, radar, vision = _early_ready_policy(nid, v_lead=0.2, v_ego=26.0, d_rel=60.0, vision_prob=vision_prob, vision_v=vision_v)
+    rd._lead_hold_started_ns, rd.lead_hold_age_s = 0, 0.0
+    rd._update_lead_early_tracker = lambda *a: None
+    rd._lead_early_id = -1
+    rd._last_published_lead_one = {"present": True, "radar": True, "radarTrackId": nid, "dRel": 60.0, "vRel": -25.8}
+    rd._last_published_lead_one_ns = now
+    output = [{"present": False}, {"present": False}]
+    rd._apply_lead_hold(sm, radar, output, now, frozenset(rd.tracks.keys() - rd._lead_policy_native_gate(rd.tracks, vision, 26.0, nid).keys()))
+    assert output[0]["present"] is kept and rd.lead_hold_active is kept
 
 
 def test_native_lead_gate_releases_held_native_on_other_object_after_debounce():

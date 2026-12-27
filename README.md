@@ -23,7 +23,7 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
 
 - **Vehicle:** Honda or Acura with a Bosch-A millimeter-wave radar (`36802-*` — not Bosch radarless, not CAN-FD).
 - **Device:** Comma 3X or Comma 4 with **Galaxy** connected.
-- **Parked Only:** Unlocking or locking `DID 0xFD07` requires the car to be **stationary in Park (`P`)** with **ignition ON** (Accessory/ON or engine idling in Park) and **Drive Mode set to Offroad**. Never run `--enable`, `--disable`, or `--restore` while moving.
+- **Parked Only:** Unlocking or locking `DID 0xFD07` requires the car to be **stationary in Park (`P`)** with **ignition fully ON** (or engine running in Park) and **Drive Mode set to Offroad**. Never run `--enable`, `--disable`, or `--restore` while moving.
 
 ---
 
@@ -55,14 +55,16 @@ No SSH is required for normal setup.
 
 Start the car once on this branch so the device saves `CarParamsPersistent` and recognizes your Honda Bosch-A radar.
 
-### 3. Run **Set up XCP automatically** in Galaxy
+On non-hybrid Bosch Hondas with a radar and openpilot longitudinal control, starting with the engine off can keep **System Initializing** on screen. If this happens, start the engine and allow about 11 seconds for radar initialization. Driver assistance is unavailable during this wait.
 
-1. Shift into **Park (`P`)** with **ignition ON** (Accessory/ON or engine idling).
+### 3. Run **Set up XCP automatically**
+
+1. Shift into **Park (`P`)** with **ignition fully ON** (or engine running).
 2. In **Galaxy**, set **Drive Mode** to **Offroad**.
-3. Open **Galaxy → Vehicle Settings → Set up XCP automatically** and confirm the prompt.
+3. Select **Set up XCP automatically** on the device’s **Vehicle** page or in **Galaxy → Vehicle Settings** and confirm the prompt. The device hides the setup button after successful setup. Use Galaxy for progress details and **Lock XCP (back to stock)**.
    *(If you searched "radar" in Galaxy and landed on **XCP Radar Assist (Bosch-A)** showing **Locked**, this row under **Vehicle Settings** is what unlocks it.)*
 
-What happens while it runs (takes up to 3 minutes; openpilot pauses its car connection and displays live step progress `1/8`–`8/8`):
+What happens while it runs (takes up to 3 minutes; openpilot pauses its car connection and displays live step progress in Galaxy `1/8`–`8/8`):
 
 1. **Safety checks:** Verifies the car is parked (`< 0.5 km/h` on CAN `0x158`), ignition is ON, Panda is not in bootstub, and radar firmware (`22 F1 81`) starts with `36802-`.
 2. **Immutable backup:** Reads current `DID 0xFD07` in session `10 60` (`27 61/62`) and saves both a timestamped JSON backup and a never-overwritten `/data/xcp_fd07_backups/<FW>_fd07_factory_original.json` (`O_CREAT | O_EXCL` + `fsync`).
@@ -75,7 +77,7 @@ What happens while it runs (takes up to 3 minutes; openpilot pauses its car conn
 
 ## XCP Radar Assist & Lead Policy
 
-Once unlocked, one combined toggle controls the entire feature in **Galaxy** (shown in both **Vehicle Settings** and **Long Planner** — same toggle):
+Once unlocked, the same **XCP Radar Assist** toggle appears on the device’s **Vehicle** page and in Galaxy under **Vehicle Settings** and **Long Planner**.
 
 - **XCP Radar Assist (Bosch-A)** (`AlphaHondaXcpRadarAssist`, applies on the next drive)
   - **On:**
@@ -110,6 +112,7 @@ To return your radar to factory stock from **Galaxy** (no SSH needed):
 | `36802-TBA-A160` | 16 B header | 48 B (`byte[7]`) | `0x400371C4` | `0x400371D4` | `+16` / `+22` | Active on drive |
 | `36802-TGH-A140` | 16 B header | 48 B (`byte[7]`) | `0x4003695C` | `0x4003696C` | `+16` / `+22` | Active on drive |
 | `36802-TLA-A050` | 8 B header | auto-detected | `0x40034478` | `0x40034480` | `+18` / `+24` | Active on drive (CR-V 5G MY17; layout from parked flash survey only; not yet checked on a drive) |
+| `36802-TLA-A060` | 8 B header | auto-detected | `0x40034C68` | `0x40034C70` | `+18` / `+24` | Active on drive (CR-V 5G MY17; layout from parked flash survey only; not yet checked on a drive) |
 | `36802-TLA-A070` | 8 B header | 47 B (`byte[6]`) | `0x40034CA8` | `0x40034CB0` | `+18` / `+24` | Active on drive |
 | `36802-TLA-A080` | 8 B header | 47 B (`byte[6]`) | `0x400333E8` | `0x400333F0` | `+18` / `+24` | Active on drive (layout from parked flash survey; read live on a drive and verified) |
 | `36802-TVA-A160` | 8 B header | auto-detected | `0x40034F94` | `0x40034F9C` | `+18` / `+24` | Active on drive (layout from flash survey; read live on a drive and verified) |
@@ -171,7 +174,7 @@ tmux kill-server && sleep 2
 
 - **`XCP Radar Assist (Bosch-A)` shows `Locked`:** Open **Galaxy → Vehicle Settings → Set up XCP automatically** while parked with ignition ON and **Drive Mode** set to **Offroad**.
 - **`pandad is still running` (SSH only):** Run `tmux kill-server && sleep 2` and retry.
-- **`Ignition appears OFF`:** Turn the car to Accessory/ON mode or idle in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
+- **`Ignition appears OFF`:** Turn the ignition fully ON (accessory mode is not enough) or start the engine, and stay in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
 - **`Vehicle moving (... km/h)`:** Stop completely and shift into Park (`P`) before retrying.
 - **`XCP CONNECT still failed` right after `FD07` write:** Cycle ignition OFF for 5 seconds then back ON so the radar re-reads NVM at startup, then retry or run `--survey-only`.
 - **Survey pages time out (`WARN: survey page 0x... unreadable`) on unmapped firmware:**

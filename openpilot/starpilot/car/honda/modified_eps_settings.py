@@ -50,8 +50,16 @@ class ModifiedEpsPreferences:
     self.follow_car = bool(follow_car)
     self.value = read_settings(params, self.follow_car)
     self.read_ns = clock()
+    self.background = False
+
+  def refresh_settings(self) -> None:
+    """card's settings thread: from the first call on, the control loop only uses the last value and never reads the files."""
+    self.background = True
+    self.value = read_settings(self.params, self.follow_car)
 
   def current(self) -> ModifiedEpsSettings:
+    if self.background:
+      return self.value
     now = self.clock()
     if now - self.read_ns >= REFRESH_NS:
       self.value = read_settings(self.params, self.follow_car)

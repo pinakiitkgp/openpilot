@@ -137,13 +137,15 @@ class _SurveyResponder:
 
 
 def test_fw_layout_resolution_and_fail_closed_gate():
-  assert len(_ARRAY_B_LAYOUT_BY_FW) == 19
+  assert len(_ARRAY_B_LAYOUT_BY_FW) == 20
   thr = _ARRAY_B_LAYOUT_BY_FW["36802-THR-A220"]
   assert (thr.array_b_base, thr.rec0, thr.kin_offset, thr.lat_offset) == (0x4003928C, 0x4003929C, 16, 22)
   tny = _ARRAY_B_LAYOUT_BY_FW["36802-TNY-A030"]
   assert (tny.array_b_base, tny.rec0, tny.kin_offset, tny.lat_offset) == (0x400360FC, 0x4003610C, 16, 22)
   a050 = _ARRAY_B_LAYOUT_BY_FW["36802-TLA-A050"]
   assert (a050.array_b_base, a050.rec0, a050.kin_offset, a050.lat_offset) == (0x40034478, 0x40034480, 18, 24)
+  a060 = _ARRAY_B_LAYOUT_BY_FW["36802-TLA-A060"]
+  assert (a060.array_b_base, a060.rec0, a060.kin_offset, a060.lat_offset) == (0x40034C68, 0x40034C70, 18, 24)
   a080 = _ARRAY_B_LAYOUT_BY_FW["36802-TLA-A080"]
   assert (a080.array_b_base, a080.rec0, a080.kin_offset, a080.lat_offset) == (0x400333E8, 0x400333F0, 18, 24)
   twa080 = _ARRAY_B_LAYOUT_BY_FW["36802-TWA-A080"]

@@ -37,7 +37,7 @@ class HondaFamilyQualificationTests(unittest.TestCase):
     cp.alternativeExperience = 32
     self.assertTrue(qualified(cp, marked_only=True))
     for speed, name in ((20., log.OnroadEvent.EventName.cruiseDisabled),
-                        (0., log.OnroadEvent.EventName.speedTooLow)):
+                        (0., log.OnroadEvent.EventName.cruiseDisabled)):
       with self.subTest(speed=speed):
         state = car_state()
         state.vEgo = speed
@@ -61,6 +61,20 @@ class HondaFamilyQualificationTests(unittest.TestCase):
         self.assertTrue(ordinary.contains(ET.IMMEDIATE_DISABLE))
         self.assertTrue(disarming_fault(ordinary.to_msg(), state))
         cp.alternativeExperience = 32
+
+  def test_stock_cruise_off_edge_at_a_standstill_keeps_its_text(self):
+    from openpilot.selfdrive.car.car_events import CarEvents
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[1][0x1A3] = 8
+    cp = CarInterface.get_params(CAR.HONDA_ACCORD, fingerprint, [], False, False, False)
+    self.assertLess(cp.minEnableSpeed, 0.)
+    now, engaged = car_state(), car_state()
+    now.vEgo, now.cruiseState.available, engaged.cruiseState.available, engaged.cruiseState.enabled = 0., True, True, True
+    for marked, previous, name in ((32, engaged, 'speedTooLow'), (32, now, 'cruiseDisabled'), (0, now, 'speedTooLow')):
+      with self.subTest(marked=marked, name=name):
+        cp.alternativeExperience = marked
+        names = [str(event.name) for event in CarEvents(cp).update(now, previous, car.CarControl()).to_msg()]
+        self.assertEqual([n for n in names if n in ('speedTooLow', 'cruiseDisabled')], [name])
 
   def test_exact_classic_bosch_cp_family_and_rejections(self):
     self.assertEqual(len(CLASSIC_BOSCH_AOL_CARS), 10)

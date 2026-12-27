@@ -223,11 +223,12 @@ class LeadPolicyMixin:
         return -(float(y[i - 1]) * (1.0 - frac) + float(y[i]) * frac)
     return -float(y[-1])
 
-  def _apply_lead_hold(self, sm, radar, output: list[dict[str, Any]], now_ns: int) -> None:
+  def _apply_lead_hold(self, sm, radar, output: list[dict[str, Any]], now_ns: int, gate_rejected: frozenset[int] = frozenset()) -> None:
     """Bosch leadOne rules (assist switch on), evaluated before the later stages (post-standstill filter,
     held-vRel bound, witness, slow bound) so a kept lead is a list lead to them: first the hold (keep a
     dropped list leadOne for up to LEAD_HOLD_MAX_S while the same track is in lane), then the early
-    confirm (publish the nearest persistent in-lane list track when a vision lead tags it)."""
+    confirm (publish the nearest persistent in-lane list track when a vision lead tags it).
+    Both publish without going through get_lead, so neither may use a track the native gate rejected this cycle (gate_rejected)."""
     self.lead_hold_active = False
     self.lead_early_active = False
     if not (self.xcp_assist and R.XCP_LEAD_POLICY):
@@ -255,6 +256,8 @@ class LeadPolicyMixin:
         candidate = self.tracks.get(int(prev.get('radarTrackId', -1)))
         if candidate is not None and R.XCP_ANCHOR_ONLY and not (candidate.xcp_active or 0.0 <= candidate.xcp_hold_age < R.XCP_ANCHOR_HOLD_S):
           candidate = None
+        if candidate is not None and candidate.identifier in gate_rejected:
+          candidate = None
         if candidate is not None:
           dt_s = max(0.0, (now_ns - self._last_published_lead_one_ns) * 1e-9)
           prev_drel = float(prev.get('dRel', 0.0))
@@ -273,7 +276,7 @@ class LeadPolicyMixin:
       self._lead_hold_started_ns = 0
       self.lead_hold_age_s = 0.0
     if R.LEAD_EARLY_ENABLED:
-      self._apply_lead_early(sm, radar, output, now_ns)
+      self._apply_lead_early(sm, radar, output, now_ns, gate_rejected)
 
   def _nearest_early_candidate(self, sm) -> Track | None:
     """Early-confirm condition 1: the nearest list track with dRel >= LEAD_EARLY_MIN_RANGE_M in the
@@ -314,10 +317,11 @@ class LeadPolicyMixin:
     self._lead_early_vrel = float(candidate.vRel)
     self._lead_early_last_ns = now_ns
 
-  def _apply_lead_early(self, sm, radar, output: list[dict[str, Any]], now_ns: int) -> None:
+  def _apply_lead_early(self, sm, radar, output: list[dict[str, Any]], now_ns: int, gate_rejected: frozenset[int] = frozenset()) -> None:
     """Early confirm (leadOne only): with no base lead and no hold active, publish the tracked nearest
     in-lane list track when it has persisted for LEAD_EARLY_MIN_S, a vision lead (slot 0/1) tags it
-    this cycle, and v_ego is above LEAD_EARLY_MIN_V_EGO."""
+    this cycle, and v_ego is above LEAD_EARLY_MIN_V_EGO. The tag checks range only, so a native track must also have passed the
+    native gate: a stopped object ahead at 94 km/h was taken on one 0.21 vision frame that read a 26 m/s lead."""
     if self._lead_early_id < 0:
       return
     if self._lead_early_start_ns <= 0 or (now_ns - self._lead_early_start_ns) < int(R.LEAD_EARLY_MIN_S * 1e9):
@@ -325,7 +329,7 @@ class LeadPolicyMixin:
     if self.v_ego < R.LEAD_EARLY_MIN_V_EGO:
       return
     candidate = self.tracks.get(self._lead_early_id)
-    if candidate is None:
+    if candidate is None or candidate.identifier in gate_rejected:
       return
     range_gate = max(R.LEAD_EARLY_RANGE_M, R.LEAD_EARLY_RANGE_FRAC * candidate.dRel)
     tagged = False

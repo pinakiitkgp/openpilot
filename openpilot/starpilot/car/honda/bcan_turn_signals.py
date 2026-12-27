@@ -18,8 +18,16 @@ class BcanTurnSignalsPreference:
     self.clock = clock
     self.enabled = _flag(params, "HondaBcanTurnSignals", False)
     self.read_ns = clock()
+    self.background = False
+
+  def refresh_settings(self) -> None:
+    """card's settings thread: from the first call on, the control loop only uses the last value and never reads the file."""
+    self.background = True
+    self.enabled = _flag(self.params, "HondaBcanTurnSignals", False)
 
   def current(self) -> bool:
+    if self.background:
+      return self.enabled
     now = self.clock()
     if now - self.read_ns >= REFRESH_NS:
       self.enabled = _flag(self.params, "HondaBcanTurnSignals", False)

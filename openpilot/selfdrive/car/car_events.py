@@ -24,6 +24,11 @@ class CarEvents:
 
     from opendbc.car.gm.values import is_volt_cc_profile
     self.volt_cc_profile = CP.brand == "gm" and is_volt_cc_profile(CP)
+    # Always-on lateral on a stock-ACC Honda with stop and go: ACC off is the standing state at every speed, so it keeps one
+    # name. As speedTooLow below 1 m/s the late-carState graces (all compare with stock_lateral_user_event, cruiseDisabled)
+    # did not recognize it: a car waiting at a light with the brake held got TAKE CONTROL IMMEDIATELY from one carState
+    # 28 ms after the last. Only the frame where ACC goes off keeps the speedTooLow text.
+    self.honda_standing_cruise_off = CP.brand == 'honda' and CP.minEnableSpeed < 0. and EventName.cruiseDisabled in self.event_rules
     self.steering_unpressed = 0
     self.low_speed_alert = False
     self.no_steer_warning = False
@@ -59,7 +64,7 @@ class CarEvents:
         elif not CS.cruiseState.enabled and (CC.actuators.accel >= 0. or not self.CP.openpilotLongitudinalControl):
           # it can happen that car cruise disables while comma system is enabled: need to
           # keep braking if needed or if the speed is very low
-          if CS.vEgo < self.CP.minEnableSpeed + 2.:
+          if CS.vEgo < self.CP.minEnableSpeed + 2. and (CS_prev.cruiseState.enabled or not self.honda_standing_cruise_off):
             # non loud alert if cruise disables below 25mph as expected (+ a little margin)
             events.add(EventName.speedTooLow)
           else:

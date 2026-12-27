@@ -27,6 +27,7 @@ from openpilot.starpilot.ui.feature_settings_state import (
 from openpilot.starpilot.ui.lane_change_feature import KEYS as LANE_CHANGE_KEYS, RESET as LANE_CHANGE_RESET
 from openpilot.starpilot.ui.long_profile_feature import long_confirm_question
 from openpilot.starpilot.ui.conditional_feature import confirmation_question as conditional_question
+from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, SETUP_QUESTION as XCP_AUTO_SETUP_QUESTION
 from openpilot.starpilot.ui.controller_feature import SETUP_ACTION, SETUP_QUESTION
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.starpilot.ui.umbra.menu_rows import ReadingPage
@@ -178,6 +179,7 @@ class FeatureSettingsCompact:
     question = {
       "torque_adopt": "use new torque editor for this vehicle model? old values remain saved but inactive",
       SETUP_ACTION: SETUP_QUESTION,
+      XCP_AUTO_SETUP_KEY: XCP_AUTO_SETUP_QUESTION,
       "torque_reset": "reset invalid torque profiles? old values remain saved but inactive",
       "torque_reset_profile": "reset this vehicle model's custom torque profile?",
       "torque_gain_rebase": "Apply the saved steering response to the selected controller and current vehicle tune? "

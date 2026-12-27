@@ -420,7 +420,10 @@ class TestHondaCurrentCaller(unittest.TestCase):
           }
           self.assertTrue(cs.canValid, (tick, parser_observation))
           self.assertFalse(cs.canTimeout)
-          self.assertAlmostEqual(cs.vEgoRaw, speed(tick), places=5)
+          # PBM scales both CR-V speed sources, so this fixture's equal wheel and transmission inputs
+          # have the same correction across the full blend, including the 0.5 m/s crawl.
+          expected_speed = speed(tick) * (cp.wheelSpeedFactor if candidate == CAR.HONDA_CRV_5G else 1.)
+          self.assertAlmostEqual(cs.vEgoRaw, expected_speed, places=5)
           self.assertFalse(cs.seatbeltUnlatched)
           self.assertEqual(cs.standstill, speed(tick) == 0)
           self.assertFalse(cs.steerFaultPermanent)

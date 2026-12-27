@@ -180,6 +180,13 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   "36802-TLA-A050": _ArrayBLayout(
     0x40034478, 0x40034480, 18, 24,
   ),
+  # CR-V 5G MY17 A060 (banner SYSB_PLUS_HONDA_MY17_R7.0_I16_CRV_P1_RC2_I2.1_CRV_P1_SERIES). From a parked flash
+  # survey (2026-12-24, 1 ctor page 0xa7000, no failed pages): anchor e_li r4,5456 at 0xa783e clears the 0x1550 B bank
+  # via -0x78e0(r13), which 0xa76fc and 0xa7792 set to 0x40034C68 (3 flash refs; next candidate 2). The ctor code
+  # matches the A070 image, with this bank 0x40 lower. Static only; not yet read live on a drive.
+  "36802-TLA-A060": _ArrayBLayout(
+    0x40034C68, 0x40034C70, 18, 24,
+  ),
   "36802-TLA-A070": _CRV_TLA_LAYOUT,
   # CR-V 5G A080 (dealer recall update over A070). Base from a 2026-12-10 parked XCP flash survey:
   # anchor li r4,5456 at 0xa77a2 clears the struct whose pointer 0xa764c/0xa76da build as 0x400333E8.

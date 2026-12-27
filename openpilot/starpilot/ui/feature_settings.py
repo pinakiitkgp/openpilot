@@ -226,6 +226,8 @@ class FeatureSettingsView:
               action = "Review…"
             elif row.key == "torque_prepare_firestar":
               action = "Prepare…"
+            elif row.key == "xcp_auto_setup":
+              action = "Set up…"
             elif row.key.startswith("pip:format:"):
               action = "Use…"
             else:

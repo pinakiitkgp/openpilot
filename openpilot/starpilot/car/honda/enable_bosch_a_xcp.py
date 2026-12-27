@@ -952,7 +952,7 @@ Honda Bosch-A XCP setup tool. What this does:
   --auto --parked   (recommended) saves a backup of the radar's setting DID 0xFD07, flips the single XCP-enable byte,
                     then turns XCP Radar Assist on if your radar firmware is already mapped, or captures a
                     flash survey for the devs if it is not.
-  Needs: car parked, ignition ON (accessory mode or engine running), openpilot/pandad stopped (run `tmux kill-server && sleep 2` first).
+  Needs: car parked, ignition fully ON (or engine running), openpilot/pandad stopped (run `tmux kill-server && sleep 2` first).
   Easier: press "Set up XCP automatically" in Galaxy (Drive Mode = Offroad); it does all of this for you.
   Undo:   python3 enable_bosch_a_xcp.py --disable --parked   (writes only the XCP-enable byte back to 0x00 = stock; exact-bytes
           restore: --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked, which exists only if XCP was locked at the first run)

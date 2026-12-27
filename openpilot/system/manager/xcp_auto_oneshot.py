@@ -77,6 +77,8 @@ class XcpAutoSetup:
     self._mutex = threading.RLock()  # the two reader threads and the worker all write the result
 
   def _result(self, status: str, headline: str, exit_code=None, lines=None, extra=None) -> None:
+    if status in ("refused", "timeout"):  # the result file keeps only the last try, so the log must show each one
+      cloudlog.warning(f"xcp auto setup: {headline}")
     with self._mutex:
       doc = {"status": status, "headline": headline, "exit_code": exit_code, "lines": lines or [],
              "action": "lock" if self.lock else "setup", "log": list(self._log) if self._busy else [], "lock_offered": self._offer}
@@ -123,10 +125,9 @@ class XcpAutoSetup:
       self._result("refused", "refused: XCP is not set up, so there is nothing to lock.")
       return
     if not ignition:
-      self._result("refused", "refused: ignition is off. Turn the ignition (accessory mode) on with the car parked, then try again.")
+      self._result("refused", "refused: ignition is off. Turn the ignition fully ON or start the engine, with the car parked, then try again.")
       return
     if started:
-      cloudlog.warning("xcp auto setup: refused, device is onroad")
       self._result("refused", "refused: onroad. Set Drive Mode to Offroad (ignition on, car parked), then try again.")
       return
     cloudlog.warning("xcp auto setup: starting, holding pandad off")

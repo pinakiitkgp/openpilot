@@ -283,6 +283,9 @@ class CarState(CarStateBase):
     else:
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1e-5
 
+    # selfdrived waits for the engine before the Bosch radar is silenced
+    ret.deprecated.engineRpm = cp.vl["POWERTRAIN_DATA"]["ENGINE_RPM"]
+
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
     if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
       # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg

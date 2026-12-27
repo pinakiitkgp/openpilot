@@ -39,7 +39,7 @@ def _feed_lead(verifier, rs_msg) -> None:
   if not rs_msg.valid:
     return
   lead = rs_msg.radarState.leadOne
-  verifier.on_lead(rs_msg.logMonoTime / 1e9, (float(lead.dRel), float(lead.vRel)) if lead.status else None)
+  verifier.on_lead(rs_msg.logMonoTime / 1e9, (float(lead.dRel), float(lead.vRel)) if lead.present else None)
 
 
 def run_xcpd(

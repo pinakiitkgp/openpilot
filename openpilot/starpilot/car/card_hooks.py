@@ -68,6 +68,20 @@ def refresh(card):
   card.engage_speed_mph = read_engage_speed_mph(card.params)
 
 
+def refresh_control_settings(card):
+  """Once a second on card's settings thread: the settings and the learned gas value of the control loop. A read or write
+  that has to wait for the disk must not hold carState back."""
+  controller = card.CI.CC
+  long = getattr(controller, 'bosch_longitudinal', None)
+  for source in (getattr(card, 'seatbelt_check', None), getattr(controller, 'modified_eps_settings', None),
+                 getattr(controller, 'bcan_blinker_settings', None), getattr(controller, 'dash_fault_settings', None)):
+    if source is not None:
+      source.refresh_settings()
+  store = getattr(long, 'gas_alpha_store', None)
+  if store is not None:
+    store.save_pending()
+
+
 def slc_cp(card):
   """Under ICBM, SLC admission sees the same op-long CP copy plannerd uses (never written back)."""
   if not card.icbm_on:

@@ -23,6 +23,9 @@ STATE_NAME = "xcp_auto_state.json"
 SESSION_NAME = "drive_session"  # ignition-session id the manager writes when the device goes onroad (xcpd's drive id)
 KEY = "xcp_auto_setup"
 LABEL = "Set up XCP automatically"
+SETUP_QUESTION = ("Set up XCP automatically? This writes one setting in your radar after saving a backup of it. It also turns XCP Radar Assist on. "
+                  + "The car must be parked with the ignition fully ON or the engine running, with Drive Mode set to Offroad. "
+                  + "openpilot pauses its car connection for about a minute while it runs. Undo it later with Lock XCP (back to stock).")
 LOCK_KEY = "xcp_auto_lock"
 LOCK_LABEL = "Lock XCP (back to stock)"
 RUN_TIMEOUT_S = 180  # hard timeout of the child script (the manager one-shot uses this)
@@ -50,7 +53,7 @@ NRC_TEXT = {
   0x11: "The radar does not support this request.",
   0x12: "The radar does not support this request.",
 }
-NO_ANSWER_TEXT = "The radar did not answer. Check the car is in accessory mode or engine on, then try again."
+NO_ANSWER_TEXT = "The radar did not answer. Check the ignition is fully ON or the engine is running, then try again."
 _NRC = re.compile(r"(?i)unexpected response:\s*7f ?[0-9a-f]{2} ?([0-9a-f]{2})")
 _NO_ANSWER = re.compile(r"(?i)NO REPLY|time(?:d )?out|unexpected response:\s*$")
 
@@ -325,8 +328,8 @@ def locked_message(directory: Path | None = None) -> str:
 
 LOCKED_VALUE = "Locked"  # same string as feature_settings_state.LOCKED_VALUE (the device UI keys its info dialog on it)
 LOCKED_MESSAGE = (
-  f"XCP is locked. To unlock it, go to Vehicle Settings > {LABEL} while parked with ignition ON "
-  + "(accessory or engine idling) and Drive Mode set to Offroad."
+  f"XCP is locked. To unlock it, go to Vehicle Settings > {LABEL} while parked with ignition fully ON "
+  + "(or engine running) and Drive Mode set to Offroad."
 )
 
 

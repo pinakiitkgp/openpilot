@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import replace
 
 from openpilot.starpilot.car.honda import xcp_auto_setup
 from openpilot.starpilot.car.honda.xcp_radar_assist import (
@@ -20,7 +21,10 @@ class HondaXcpRadarFeature:
     self.directory = xcp_auto_setup.DIR
 
   def capability(self):
-    return capability(self.owner.vehicle_params(), self.owner.params) if self.galaxy() else None
+    # The comma's own screen and Galaxy for the connected car. Never a saved vehicle edited in Galaxy: setup acts on the connected radar.
+    if not (self.galaxy() or getattr(self.owner, "on_device", False)):
+      return None
+    return capability(self.owner.vehicle_params(), self.owner.params)
 
   def rows(self):
     binding = self.capability()
@@ -28,6 +32,10 @@ class HondaXcpRadarFeature:
       return ()
     # Vehicle page: the setup button first, the lock button once unlocked, then the one toggle (locked until unlocked).
     result = xcp_auto_setup.read_result(self.directory)  # read once per refresh, shared by every helper below
+    if not self.galaxy():  # on the comma: the setup button only while XCP still needs it, then just the toggles
+      if self._features_unlocked():
+        return self._toggle_rows(binding)
+      return (self._device_setup_row(binding, result), *self._toggle_rows(binding))
     lock_rows = self._lock_rows(binding, result)
     return (self._setup_row(binding, result, lock_shown=bool(lock_rows)), *lock_rows, *self._toggle_rows(binding))
 
@@ -65,6 +73,13 @@ class HondaXcpRadarFeature:
       reason=reason,
       **xcp_auto_setup.run_view(self.directory, actions, result),
     )
+
+  def _device_setup_row(self, binding, result=None):
+    """The setup button on the comma's screen, which has no progress bar or headline: a failed run's reason goes in the text."""
+    row = self._setup_row(binding, result)
+    if row.available and row.headline is not None and row.headline[0] != "ok":
+      row = replace(row, reason=row.headline[1])
+    return row
 
   def _lock_status(self, result=None):
     capable = assist_capability(self.owner.vehicle_params(), self.owner.params) is not None

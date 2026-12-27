@@ -17,6 +17,7 @@ import os
 import tempfile
 import threading
 import time
+from collections import deque
 
 ALPHA_MIN = -0.2
 ALPHA_MAX = 0.2
@@ -30,7 +31,9 @@ def valid_alpha(v) -> bool:
 
 
 class GasAlphaStore:
-  """Loads at init (never raises, bad data gives 0.0); saves atomically on a background thread."""
+  """Loads at init (never raises, bad data gives 0.0); saves atomically, never on the caller's thread: on a thread started
+  per save, or, once save_pending() was called, by whoever calls that (card's settings thread, so the control loop does
+  not start a thread every second)."""
 
   def __init__(self, path=None, clock=time.monotonic):
     self.path = path or os.environ.get(PATH_ENV) or DEFAULT_PATH
@@ -38,6 +41,17 @@ class GasAlphaStore:
     self.last_saved = self.load()
     self.last_save_t = -math.inf
     self.thread = None
+    self.background = False
+    self.pending: deque[float] = deque(maxlen=1)
+
+  def save_pending(self):
+    """Write the newest value maybe_save() left, if any. From the first call on, maybe_save() starts no threads."""
+    self.background = True
+    try:
+      value = self.pending.pop()
+    except IndexError:
+      return
+    self._write(value)
 
   def load(self) -> float:
     try:
@@ -67,7 +81,7 @@ class GasAlphaStore:
       pass
 
   def maybe_save(self, value: float) -> bool:
-    """Start a background write if >= 1 s since the last one and the value differs from the last saved value."""
+    """Hand the value to a background write if >= 1 s since the last one and the value differs from the last saved value."""
     if not valid_alpha(value):
       return False
     now = self.clock()
@@ -77,6 +91,9 @@ class GasAlphaStore:
       return False
     self.last_save_t = now
     self.last_saved = float(value)
+    if self.background:
+      self.pending.append(self.last_saved)
+      return True
     self.thread = threading.Thread(target=self._write, args=(float(value),), daemon=True)
     self.thread.start()
     return True

@@ -148,8 +148,8 @@ EXCLUSIVE_PREFERENCES = {
   NUDGE_KEY: (SET_SPEED_ASSIST_KEY,),
   SET_SPEED_ASSIST_KEY: (ACCEL_BOOST_KEY, NUDGE_KEY),
 }
-GLOBAL_BOOL_PREFERENCES = frozenset((ACCEL_BOOST_KEY, LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
-                                     FOLLOW_MPC_WINS_KEY, CURVE_BRAKING_ASSIST_KEY, STOCK_CURVE_SLOWDOWN_KEY,
+GLOBAL_BOOL_PREFERENCES = frozenset((ACCEL_BOOST_KEY, LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY,
+                                     ENGAGE_AT_SET_SPEED_KEY, FOLLOW_MPC_WINS_KEY, CURVE_BRAKING_ASSIST_KEY, STOCK_CURVE_SLOWDOWN_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
@@ -189,11 +189,13 @@ class FeatureSettingsOwner:
                configuration_longitudinal: Callable[[], bool] = lambda: False,
                configuration_vehicle: Callable[[], bool] = lambda: False,
                galaxy: Callable[[], bool] = lambda: False,
+               on_device: bool = False,
                maps_available: Callable[[], bool] | None = None,
                learning_messages: Callable[[], object | None] = lambda: None):
     self.params = params
     self.learning_messages = learning_messages
     self._galaxy = galaxy
+    self.on_device = on_device  # the comma's own settings screen (False in Galaxy, also while it edits a saved vehicle)
     self._snapshot_reads: ContextVar[dict[tuple[str, int], tuple[bytes | None, bool]] | None] = ContextVar(
       "feature_snapshot_reads", default=None)
     self.authority = authority

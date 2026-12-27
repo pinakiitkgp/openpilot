@@ -230,7 +230,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
                                           self.bluetooth_source.snapshot if self.bluetooth_source is not None else None,
                                           home_stats=self.home_stats_source.snapshot if self.home_stats_source is not None else None)
     self.galaxy_flow = GalaxyAccessFlow(self.galaxy_access, self.confirmed_offroad)
-    self.feature_owner = FeatureSettingsOwner(ui_state.params, self._feature_authority,
+    self.feature_owner = FeatureSettingsOwner(ui_state.params, self._feature_authority, on_device=True,
                                                learning_messages=lambda: ui_state.sm,
                                                vehicle_fingerprint=lambda: getattr(ui_state.CP, "carFingerprint", None),
                                                vehicle_params=lambda: ui_state.CP,
@@ -824,7 +824,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     def authorized(group: str) -> bool:
       return (group == pending.group and not pending.cancel.is_set() and
               not getattr(self, "_aol_save_closed", False) and self._aol_context() == pending.context)
-    writer = FeatureSettingsOwner(owner.params, authorized, vehicle_fingerprint=owner.vehicle_fingerprint,
+    writer = FeatureSettingsOwner(owner.params, authorized, on_device=True, vehicle_fingerprint=owner.vehicle_fingerprint,
                                   vehicle_params=owner._vehicle_params_source)
     def save() -> None:
       try:
@@ -1219,7 +1219,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     from openpilot.system.ui.widgets import DialogResult
     from openpilot.starpilot.ui.feature_settings_state import CURVE_CONFIRM_ACTIONS, CONDITIONAL_CONFIRM_ACTIONS, TORQUE_CONFIRM_ACTIONS, is_long_confirm_action
     from openpilot.starpilot.ui.controller_feature import SETUP_ACTION
-    action_key = row.key if (row.key in TORQUE_CONFIRM_ACTIONS or row.key in ("slc_reset", LANE_CHANGE_RESET, SETUP_ACTION) or
+    action_key = row.key if (row.key in TORQUE_CONFIRM_ACTIONS or row.key in ("slc_reset", LANE_CHANGE_RESET, SETUP_ACTION, "xcp_auto_setup") or
                              row.key in CURVE_CONFIRM_ACTIONS | CONDITIONAL_CONFIRM_ACTIONS or is_long_confirm_action(row.key)) else "reset_profiles"
     if action_key in CONDITIONAL_CONFIRM_ACTIONS:
       self._confirm_conditional(FeatureSettingsRequest(action_key, row.source, "confirm", confirmation=True,
@@ -1243,6 +1243,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       button = "Review"
     elif action_key == SETUP_ACTION:
       button = "Prepare"
+    elif action_key == "xcp_auto_setup":
+      button = "Set up"
     else:
       button = "Restore" if action_key.startswith("long_repair:") else "Reset"
     gui_app.push_widget(ConfirmDialog(question, button, callback=confirmed))

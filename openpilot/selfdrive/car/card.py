@@ -1981,6 +1981,7 @@ class Car(VehicleKeepalive):
           self.slc_match_on_engage = self.read_slc_match_on_engage()
         self.v_cruise_helper.intervals = read_cruise_intervals(self.params, self.CP)
         tesla_set_speed_card.refresh(self)
+        hooks.refresh_control_settings(self)
         for name in ('bluepilot_inputs', 'hands_free_cluster_input'):
           source = getattr(self.CI.CC, name, None)
           if source is not None:

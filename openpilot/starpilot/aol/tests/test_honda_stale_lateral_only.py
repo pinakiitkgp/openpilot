@@ -39,6 +39,16 @@ class TestHondaStaleLateralOnly(lifecycle.TestHondaCurrentCaller):
   def test_late_car_state_brake_held(self):
     self.crv(held_pedal='brake', stale_grace_tick=70)
 
+  # Below 1 m/s the cruise-off state used to be named speedTooLow, which no grace recognizes.
+  def test_late_car_state_crawling_brake_held(self):
+    self.crv(held_pedal='brake', stale_grace_tick=70, speed_mps=0.5)
+
+  def test_late_selfdrived_crawling_brake_held(self):
+    self.crv(held_pedal='brake', sd_stall_tick=70, speed_mps=0.5)
+
+  def test_long_stale_car_state_crawling_still_alerts(self):
+    self.crv(held_pedal='brake', stale_grace_tick=62, stale_len=12, speed_mps=0.5)
+
   # Past 100 ms the pause is still announced, pedal or not.
   def test_long_stale_car_state_gas_held_still_alerts(self):
     self.crv(held_pedal='gas', stale_grace_tick=62, stale_len=12)

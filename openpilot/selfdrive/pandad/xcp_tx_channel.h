@@ -6,7 +6,7 @@
 // panda as soon as it arrives, so the XCP round trip is not tied to card's 100 Hz loop.
 //
 // Wire format, little-endian, 26 bytes ('<4sQIBB8s'): magic "XTX1", mono_ns (CLOCK_MONOTONIC, the
-// clock Python's time.monotonic_ns() reads), addr u32, bus u8, len u8, data[8] zero-padded.
+// clock Python's time.monotonic_ns() reads), addr u32, bus u8, len u8, data[8] (len must be 8).
 // No cereal/capnp includes: the decoder is unit-tested standalone.
 
 #include <cstddef>
@@ -28,6 +28,32 @@ struct XcpTxFrame {
   uint8_t data[8];
 };
 
+// Match Honda safety's read-only command set and the exact request shapes emitted by xcpd.
+inline bool valid_xcp_request(const uint8_t *data) {
+  constexpr uint8_t zeros[7] = {};
+  switch (data[0]) {
+    case 0xff:
+    case 0xfe:
+    case 0xfd:
+      return std::memcmp(data + 1, zeros, 7) == 0;
+    case 0xf8:
+      return data[1] == 0 && data[2] == 4 && std::memcmp(data + 3, zeros, 5) == 0;
+    case 0xf7:
+      return data[1] == 4 && data[6] == 0 && data[7] == 0;
+    case 0xf4: {
+      const uint8_t size = data[1];
+      if (size < 1 || size > 7 || data[2] != 0 || data[3] != 0) return false;
+      // Only application flash (parked survey) and the Array B RAM window (logger).
+      uint32_t addr = 0;
+      for (int i = 4; i < 8; ++i) addr = (addr << 8) | data[i];
+      return (addr >= 0x00030000U && addr <= 0x00180000U - size) ||
+             (addr >= 0x40030000U && addr <= 0x4003c000U - size);
+    }
+    default:
+      return false;
+  }
+}
+
 inline bool parse_xcp_tx(const uint8_t *buf, size_t n, uint64_t now_mono_ns, XcpTxFrame *out) {
   if (buf == nullptr || out == nullptr || n != XCP_TX_SIZE) return false;
   if (std::memcmp(buf, "XTX1", 4) != 0) return false;
@@ -37,7 +63,7 @@ inline bool parse_xcp_tx(const uint8_t *buf, size_t n, uint64_t now_mono_ns, Xcp
   for (int i = 3; i >= 0; i--) addr = (addr << 8) | buf[12 + i];
   const uint8_t bus = buf[16];
   const uint8_t len = buf[17];
-  if (len > 8) return false;
+  if (len != 8 || !valid_xcp_request(buf + 18)) return false;
   if (addr != XCP_TX_CTO || bus != XCP_TX_BUS) return false;
   if (now_mono_ns > mono_ns && now_mono_ns - mono_ns > XCP_TX_STALE_NS) return false;
   if (mono_ns > now_mono_ns && mono_ns - now_mono_ns > XCP_TX_FUTURE_NS) return false;

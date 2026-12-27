@@ -168,18 +168,24 @@ void xcp_can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
   }
   strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
 
-  unlink(path);
+  struct stat existing = {};
+  if (lstat(path, &existing) == 0 &&
+      (!S_ISSOCK(existing.st_mode) || existing.st_uid != geteuid() || unlink(path) != 0)) {
+    LOGE("xcp tx: refusing to replace %s", path);
+    return;
+  }
   int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
   if (fd < 0) {
     LOGE("xcp tx: socket() failed: %s", strerror(errno));
     return;
   }
-  if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
+  // Linux creates the filesystem socket using the socket inode's mode. Set it before
+  // bind so only the service account can send, even while the listener is starting.
+  if (fchmod(fd, 0600) != 0 || bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
     LOGE("xcp tx: bind(%s) failed: %s", path, strerror(errno));
     close(fd);
     return;
   }
-  chmod(path, 0666);
   timeval tv = {0, 100000};  // 100 ms, so do_exit is checked like the sendcan thread's 100 ms timeout
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
@@ -197,7 +203,7 @@ void xcp_can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
     if (!parse_xcp_tx(buf, static_cast<size_t>(n), now, &frame)) {
       rejected++;
       if (now - last_reject_log_ns > 1000000000ULL) {
-        LOGE("xcp tx: rejected %" PRIu64 " datagrams (bad size/magic/address or stale)", rejected);
+        LOGE("xcp tx: rejected %" PRIu64 " datagrams (invalid request or timestamp)", rejected);
         last_reject_log_ns = now;
       }
       continue;

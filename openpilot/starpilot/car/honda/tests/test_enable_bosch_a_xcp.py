@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from opendbc.car.honda.hondacan import honda_checksum
+from openpilot.starpilot.car.honda import xcp_auto_setup
 import openpilot.starpilot.car.honda.enable_bosch_a_xcp as tool
 
 
@@ -68,6 +69,8 @@ class _FakeRadar:
     self.pending_count = pending_count
     self.tuple_len = tuple_len
     # default: a stopped car streaming valid 0 km/h ENGINE_DATA frames on every run; a given list is delivered once (so [] = silent bus)
+    self.gear_frames = [_gear_frame(i) for i in range(4)]
+    self.active_frames = _speed_frames(0, 4)
     self._passive_stream = passive_frames is None
     self.passive_frames = [_speed_frame(0, counter=i) for i in range(4)] if passive_frames is None else list(passive_frames)
     self._passive_drained = False
@@ -139,7 +142,7 @@ class _FakeRadar:
     self.safety_history.append(self.safety_mode)
 
   def health(self) -> dict:
-    return {"ignition_line": self.ignition_line, "ignition_can": False}
+    return {"ignition_line": self.ignition_line, "ignition_can": False, "controls_allowed": False, "safety_mode": self.safety_mode}
 
   def send_heartbeat(self, engaged: bool = False) -> None:
     self.heartbeats += 1
@@ -149,17 +152,17 @@ class _FakeRadar:
     self.closed = True
 
   def can_recv(self) -> list[tuple]:
-    if self.safety_mode == tool.SAFETY_SILENT and self.passive_frames:
+    if self.safety_mode == tool.SAFETY_SILENT:
       if not self._passive_drained:
         self._passive_drained = True
         return []
       out = list(self.passive_frames)
       if not self._passive_stream:
         self.passive_frames.clear()
-      return out
+      return out + self.gear_frames
     out = list(self._rx_queue)
     self._rx_queue.clear()
-    return out
+    return out + self.active_frames + self.gear_frames
 
   def can_send(self, addr: int, data: bytes, bus: int) -> None:
     pkt = bytes(data)
@@ -337,6 +340,18 @@ def test_tla_47byte_fd07_uses_index_6(tmp_path):
   res = _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path / "bk")])
   assert res["enable_byte_idx"] == 6
   assert radar.fd07[6] == 1 and radar.fd07[7] == 0
+
+
+def _gear_frame(counter, gear=1, addr=0x191, valid=True):
+  data = bytearray(8)
+  data[5 if addr == 0x191 else 4] = gear
+  if addr == 0x191:
+    data[0] = 1
+    if valid:
+      data[5] |= 0x20
+  data[7] = counter << 4
+  data[7] |= honda_checksum(addr, None, data)
+  return (addr, bytes(data), tool.DEFAULT_BUS)
 
 
 def _speed_frame(raw: int, bus: int | None = None, counter: int = 0, *, checksum: bool = True, length: int = 8) -> tuple:
@@ -675,3 +690,124 @@ def test_disable_prints_marker_only_when_xcp_still_answers(tmp_path, monkeypatch
   res = _run(radar2, ["--disable", "--parked", "--backup-dir", str(tmp_path)])
   assert radar2.fd07[7] == 0 and res["xcp_post_connect"] is not None
   assert tool.XCP_STILL_ANSWERS in capsys.readouterr().out
+
+@pytest.mark.parametrize("gear", [[], [_gear_frame(0)] * 4, [_gear_frame(0, 4)], [_gear_frame(0, valid=False)],
+                                  [_gear_frame(0), _gear_frame(1, addr=0x1A3)], [(0x191, bytes(8), tool.DEFAULT_BUS)],
+                                  [(0x191, _gear_frame(i)[1], tool.DEFAULT_BUS + 1) for i in range(4)]])
+def test_no_diagnostics_without_valid_park(tmp_path, gear):
+  radar = _FakeRadar(fw="36802-TNY-A030", fd07=bytes(48))
+  radar.gear_frames = gear
+  with pytest.raises(tool.ParkedCheckError, match="Park"):
+    _run(radar, ["--auto", "--parked", "--backup-dir", str(tmp_path)])
+  assert not radar.sent_frames and tool.SAFETY_ALLOUTPUT not in radar.safety_history
+
+
+@pytest.mark.parametrize("fault", ["speed", "gear", "ignition", "safety_mode"])
+def test_last_check_before_write(tmp_path, monkeypatch, fault):
+  radar = _FakeRadar(fw="36802-TNY-A030", fd07=bytes(48))
+  save = tool._save_fd07_backups
+
+  def inject(*args, **kwargs):
+    paths = save(*args, **kwargs)
+    if fault == "speed":
+      radar.active_frames = [_speed_frame(1)]
+    elif fault == "gear":
+      radar.gear_frames = [_gear_frame(0, 4)]
+    elif fault == "ignition":
+      radar.ignition_line = False
+    else:
+      radar.safety_mode = tool.SAFETY_SILENT
+    return paths
+
+  monkeypatch.setattr(tool, "_save_fd07_backups", inject)
+  with pytest.raises(tool.ParkedCheckError):
+    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert radar.nvm_writes == 0 and radar.safety_mode == tool.SAFETY_SILENT
+
+
+@pytest.mark.parametrize("field", ["last_gear", "last_speed"])
+def test_stale_parked_evidence_latches_refusal(field):
+  radar = _FakeRadar(fw="36802-TNY-A030", fd07=bytes(48))
+  guard = tool.ParkedTransport(radar, tool.DEFAULT_BUS, False)
+  guard.check_passive(0.01)
+  radar.set_safety_mode(tool.SAFETY_ALLOUTPUT)
+  setattr(guard, field, getattr(guard, field) - 1)
+  with pytest.raises(tool.ParkedCheckError):
+    guard.can_recv()
+  with pytest.raises(tool.ParkedCheckError):
+    guard.can_send(tool.XCP_TX, bytes(8), tool.DEFAULT_BUS)
+  assert not radar.sent_frames
+
+
+@pytest.mark.parametrize("field", ["schema_version", "original_sha256", "enable_byte_idx", "fd07_len", "enable_byte_val", "radar_fw"])
+def test_restore_requires_complete_backup(tmp_path, field):
+  path, _ = tool._save_fd07_backups(tmp_path, radar_fw="36802-TNY-A030", fd07=bytes(48), enable_idx=7)
+  record = json.loads(path.read_text())
+  del record[field]
+  path.write_text(json.dumps(record))
+  radar = _FakeRadar(fw="36802-TNY-A030", fd07=bytes(48))
+  with pytest.raises(ValueError):
+    _run(radar, ["--restore", str(path), "--parked", "--backup-dir", str(tmp_path)])
+  assert not radar.sent_frames and not radar.safety_history
+
+
+@pytest.mark.parametrize("fw,idx", [("36802-TNY-A030", 0), ("36802-TBA-A150", 7), ("36802-TNY-A030", 7)])
+def test_restore_rejects_foreign_bytes_firmware_or_invalid_flag(tmp_path, fw, idx):
+  payload = bytearray(48)
+  payload[idx] = 2 if idx == 7 and fw == "36802-TNY-A030" else 1
+  path, _ = tool._save_fd07_backups(tmp_path, radar_fw=fw, fd07=bytes(payload), enable_idx=7)
+  radar = _FakeRadar(fw="36802-TNY-A030", fd07=bytes(48))
+  with pytest.raises((RuntimeError, ValueError), match="outside|does not match|enable byte"):
+    _run(radar, ["--restore", str(path), "--parked", "--backup-dir", str(tmp_path)])
+  assert radar.nvm_writes == 0
+
+
+@pytest.mark.parametrize("flag", ["--allow-unknown-fw", "--allow-ignition-off", "--no-disconnect"])
+def test_bench_overrides_cannot_authorize_writes(tmp_path, flag):
+  radar = _FakeRadar(fw="36802-TNY-A030", fd07=bytes(48))
+  with pytest.raises(RuntimeError, match="only permitted"):
+    _run(radar, ["--enable", "--parked", flag, "--backup-dir", str(tmp_path)])
+  assert not radar.sent_frames
+
+
+def test_failed_lock_drops_stale_runtime_authorization(tmp_path):
+  fw = "36802-TNY-A030"
+  radar = _FakeRadar(fw=fw, fd07=bytes(7) + bytes([1]) + bytes(40), fail_write_midway=True)
+  radar.gear_frames = [_gear_frame(i, addr=0x1A3) for i in range(4)]
+  xcp_auto_setup.write_state(tmp_path, fw=fw, unlocked=True, survey="not_needed")
+  with pytest.raises(RuntimeError, match="7f2e72"):
+    _run(radar, ["--disable", "--parked", "--backup-dir", str(tmp_path)])
+  assert not xcp_auto_setup.unlock_completed(tmp_path)
+
+
+def test_monitor_stays_live_across_derived_scan_pause(monkeypatch):
+  now = [1.0]
+  monkeypatch.setattr(tool.time, "monotonic", lambda: now[0])
+  monkeypatch.setattr(tool.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+  radar = _FakeRadar(fw="36802-TNY-A030", fd07=bytes(48))
+  guard = tool.ParkedTransport(radar, tool.DEFAULT_BUS, False)
+  guard.check_passive(0.35)
+  radar.set_safety_mode(tool.SAFETY_ALLOUTPUT)
+  guard.check_health()
+  guard.wait_parked(0.2)
+  guard.can_recv()
+  radar.active_frames = []
+  with pytest.raises(tool.ParkedCheckError, match="speed"):
+    guard.wait_parked(0.2)
+
+
+def test_corrupt_readback_cannot_publish_success(tmp_path, monkeypatch, capsys):
+  radar = _FakeRadar(fw="36802-TNY-A030", fd07=bytes(48))
+  send = radar._send_uds_payload
+
+  def corrupt(payload):
+    if radar.nvm_writes and payload.startswith(b"\x62\xfd\x07"):
+      payload = b"\x62\xfd\x06" + payload[3:]
+    send(payload)
+
+  monkeypatch.setattr(radar, "_send_uds_payload", corrupt)
+  with pytest.raises(RuntimeError, match="readback mismatch"):
+    _run(radar, ["--auto", "--parked", "--backup-dir", str(tmp_path)])
+  assert "No automatic rollback" in capsys.readouterr().err
+  assert radar.nvm_writes == 1 and not xcp_auto_setup.unlock_completed(tmp_path)
+  assert radar.safety_mode == tool.SAFETY_SILENT and radar.session == 1

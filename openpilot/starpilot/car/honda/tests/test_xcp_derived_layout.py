@@ -165,6 +165,8 @@ def test_auto_finish_stores_candidate_and_runs_parked_check(tmp_path, monkeypatc
   bank = FakeBank(c)
 
   class X:
+    p = SimpleNamespace(wait_parked=c.sleep, can_recv=list)
+
     def read_ram(self, addr, n):
       c.sleep(0.001)
       return bank(addr, n)

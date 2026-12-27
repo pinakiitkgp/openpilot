@@ -31,6 +31,22 @@ def default_xcp_tx_path() -> Path:
   return Path("/tmp/honda_xcp_tx.sock")
 
 
+def _valid_request(data: bytes) -> bool:
+  # Keep in sync with valid_xcp_request() in pandad.
+  if len(data) != 8:
+    return False
+  if data[0] in (0xFF, 0xFE, 0xFD):
+    return data[1:] == bytes(7)
+  if data[0] == 0xF8:
+    return data[1:] == b"\x00\x04" + bytes(5)
+  if data[0] == 0xF7:
+    return data[1] == 4 and data[6:] == bytes(2)
+  if data[0] != 0xF4 or not 1 <= data[1] <= 7 or data[2:4] != bytes(2):
+    return False
+  addr = int.from_bytes(data[4:], "big")
+  return 0x30000 <= addr <= 0x180000 - data[1] or 0x40030000 <= addr <= 0x4003C000 - data[1]
+
+
 class XcpTxSender:
   def __init__(self, path: Path | None = None):
     self._path = str(path if path is not None else default_xcp_tx_path())
@@ -46,9 +62,9 @@ class XcpTxSender:
   def send(self, addr: int, data: bytes, bus: int) -> bool:
     try:
       data = bytes(data)
-      if len(data) > 8:
+      if (addr, bus) != (XCP_CTO, XCP_BUS) or not _valid_request(data):
         return False
-      pkt = struct.pack(_FMT, _MAGIC, time.monotonic_ns(), int(addr), int(bus), len(data), data.ljust(8, b"\0"))
+      pkt = struct.pack(_FMT, _MAGIC, time.monotonic_ns(), int(addr), int(bus), len(data), data)
       self._ensure().sendto(pkt, self._path)
       return True
     except Exception:
@@ -74,6 +90,7 @@ class XcpTxReceiver:
       pass
     self._sock: socket.socket | None = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     try:
+      os.fchmod(self._sock.fileno(), 0o600)
       self._sock.bind(self._path)
       self._sock.setblocking(False)
     except BaseException:
@@ -97,7 +114,8 @@ class XcpTxReceiver:
           self.dropped += 1
           continue
         magic, mono_ns, addr, bus, dlen, data = struct.unpack(_FMT, pkt)
-        if magic != _MAGIC or dlen > 8 or (addr, bus) != (XCP_CTO, XCP_BUS) or now - mono_ns > _STALE_NS or mono_ns - now > _FUTURE_NS:
+        if (magic != _MAGIC or dlen != 8 or not _valid_request(data) or (addr, bus) != (XCP_CTO, XCP_BUS) or
+            now - mono_ns > _STALE_NS or mono_ns - now > _FUTURE_NS):
           self.dropped += 1
           continue
         out.append((addr, data[:dlen], bus))

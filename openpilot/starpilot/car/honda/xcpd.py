@@ -42,12 +42,30 @@ def _feed_lead(verifier, rs_msg) -> None:
   verifier.on_lead(rs_msg.logMonoTime / 1e9, (float(lead.dRel), float(lead.vRel)) if lead.present else None)
 
 
+def _survey_parked(cs_msg, ps_msg, mono_ns: int, boot_ns: int) -> bool:
+  # card stamps carState with Python monotonic time. C++ pandad uses CLOCK_BOOTTIME.
+  if cs_msg is None or not cs_msg.valid or not 0 <= mono_ns - cs_msg.logMonoTime <= 100_000_000:
+    return False
+  if ps_msg is None or not ps_msg.valid or not 0 <= boot_ns - ps_msg.logMonoTime <= 300_000_000:
+    return False
+  cs = cs_msg.carState
+  ps = ps_msg.pandaStates
+  return (cs.canValid and not cs.canTimeout and cs.standstill and abs(cs.vEgo) < 0.1 and
+          cs.gearShifter == car.CarState.GearShifter.park and len(ps) > 0 and
+          any(p.ignitionLine or p.ignitionCan for p in ps) and not any(p.controlsAllowed for p in ps))
+
+
+def _boot_ns() -> int:
+  return time.clock_gettime_ns(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+
+
 def run_xcpd(
   *,
   params=None,
   messaging_mod=None,
   stop_event: threading.Event | None = None,
   clock_ns: Callable[[], int] = time.monotonic_ns,
+  boot_ns: Callable[[], int] = _boot_ns,
   sender_lock_path: Path | object | None = _DEFAULT_SENDER_LOCK_PATH,
   shm_path: Path | None = None,  # /dev/shm JSON writes are off by default; consumers read the xcpRadar message
   assist_shm_path: Path | object | None = None,
@@ -68,16 +86,12 @@ def run_xcpd(
   cp_bytes: bytes | None = None
   car_state_seen = False
   latest_v_ego = 0.0
-  latest_standstill: bool | None = None
 
   while not stop_event.is_set():
     cs_msg = _drain_latest(car_state_sock, messaging_mod.recv_one_or_none)
     if cs_msg is not None:
       car_state_seen = True
       latest_v_ego = float(cs_msg.carState.vEgo)
-      st_val = getattr(cs_msg.carState, "standstill", None)
-      if st_val is not None:
-        latest_standstill = bool(st_val)
     if cp_bytes is None:
       raw = params.get("CarParams")
       if raw:
@@ -118,18 +132,20 @@ def run_xcpd(
           if survey.enabled:
             cloudlog.info(f"xcpd: unmapped Bosch-A radar FW ({survey.radar_fw or 'none'}); running parked XCP survey")
             can_sock = messaging_mod.sub_sock("can", timeout=5)
+            panda_sock = messaging_mod.sub_sock("pandaStates", conflate=True)
+            latest_cs = latest_ps = None
             survey.arm_tx(clock_ns())
             try:
               while not stop_event.is_set() and not survey.done:
                 can_strs = messaging_mod.drain_sock_raw(can_sock, wait_for_one=True)
-                now_ns = clock_ns()
                 cs_msg = _drain_latest(car_state_sock, messaging_mod.recv_one_or_none)
+                ps_msg = _drain_latest(panda_sock, messaging_mod.recv_one_or_none)
                 if cs_msg is not None:
-                  latest_v_ego = float(cs_msg.carState.vEgo)
-                  st_val = getattr(cs_msg.carState, "standstill", None)
-                  if st_val is not None:
-                    latest_standstill = bool(st_val)
-                survey.step_io(can_strs, now_ns, v_ego=latest_v_ego, standstill=latest_standstill)
+                  latest_cs = cs_msg
+                if ps_msg is not None:
+                  latest_ps = ps_msg
+                now_ns = clock_ns()
+                survey.step_io(can_strs, now_ns, parked=_survey_parked(latest_cs, latest_ps, now_ns, boot_ns()))
             finally:
               del can_sock
           else:

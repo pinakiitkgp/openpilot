@@ -12,7 +12,7 @@ Advanced / manual steps:
   python3 enable_bosch_a_xcp.py --enable --parked --survey
 
 Pure Python stdlib + Comma's installed `panda` library. Never writes outside DID 0xFD07's
-single XCP-enable byte (or an exact backup restore) and enforces read-only application
+single XCP-enable byte, including on restore, and enforces read-only application
 flash bounds [0x00030000, 0x00180000) for XCP SHORT_UPLOAD.
 """
 from __future__ import annotations
@@ -22,6 +22,9 @@ import base64
 import hashlib
 import importlib
 import json
+import math
+import re
+import tempfile
 import os
 import subprocess
 import sys
@@ -249,80 +252,145 @@ def check_pandad_stopped() -> None:
     )
 
 
-def _engine_data_counter(data: bytes) -> int | None:
-  """COUNTER of a well-formed ENGINE_DATA frame (DBC length and Honda checksum), else None."""
-  if len(data) != ENGINE_DATA_LEN:
-    return None
-  _ensure_comma_sys_path()
-  honda_checksum = importlib.import_module("opendbc.car.honda.hondacan").honda_checksum
-  if honda_checksum(ENGINE_DATA_ID, None, bytearray(data)) != data[-1] & 0xF:
-    return None
-  return (data[-1] >> 4) & 0x3
+# Gear selector fields from the Honda gearbox DBCs. Both encode Park as 1.
+# address: (frame length, selector byte, mask)
+GEAR_FRAMES = {0x191: (8, 5, 31), 0x1A3: (8, 4, 15)}
+SPEED_MAX_AGE = 0.10  # ENGINE_DATA runs at 100 Hz
+GEAR_MAX_AGE = 0.30  # allow three 10 Hz selector periods
 
 
-def check_ignition_and_passive_standstill(
-  panda,
-  *,
-  bus: int,
-  listen_s: float = 0.35,
-  allow_ignition_off: bool = False,
-) -> dict:
-  """Verify ignition and ensure bus has valid ENGINE_DATA speed frames (at least MIN_STANDSTILL_SPEED_SAMPLES), all ~0, while silent."""
-  if getattr(panda, "bootstub", False):
-    raise RuntimeError("Panda is in bootstub mode; aborting")
+class ParkedCheckError(RuntimeError):
+  """Loss of parked evidence is terminal, including during a multi-page survey."""
 
-  health = panda.health() if hasattr(panda, "health") else {}
-  ignition_line = bool(health.get("ignition_line", True))
-  ignition_can = bool(health.get("ignition_can", False))
-  if not allow_ignition_off and not (ignition_line or ignition_can):
-    raise RuntimeError(f"Ignition appears OFF (health={health}); pass --allow-ignition-off only if parked on bench")
 
-  # Drain stale frames, then passively observe for moving speed before entering allOutput.
-  panda.can_recv()
-  max_speed_kph = 0.0
-  rx_count = 0
-  speed_samples = 0
-  last_counter = None
-  deadline = time.monotonic() + listen_s
-  while time.monotonic() < deadline:
-    for msg in panda.can_recv():
-      addr, data, rx_bus = _unpack_can_frame(msg)
-      if rx_bus != bus:
+class ParkedTransport:
+  """Observe the same CAN batches as both diagnostic clients. A refusal lasts until the tool exits."""
+
+  def __init__(self, panda, bus: int, allow_ignition_off: bool):
+    self.panda = panda
+    self.bus = bus
+    self.allow_ignition_off = allow_ignition_off
+    self.last_health = self.last_speed = self.last_gear = -math.inf
+    self.speed_samples = self.gear_samples = self.rx_count = 0
+    self.max_speed = 0.0
+    self.gear_id: int | None = None
+    self.counters: dict[int, int] = {}
+    self.refused = False
+    _ensure_comma_sys_path()
+    self.silent, self.active = _safety_modes()
+    self.checksum = importlib.import_module("opendbc.car.honda.hondacan").honda_checksum
+
+  def _refuse(self, message: str):
+    self.refused = True
+    raise ParkedCheckError(message)
+
+  def check_health(self, *, passive=False):
+    if self.refused:
+      raise ParkedCheckError("Parked check already failed.")
+    self.refused = True  # a failed health read must not permit a later retry in this session
+    health = self.panda.health()
+    line = bool(health.get("ignition_line", False))
+    can = bool(health.get("ignition_can", False))
+    if not self.allow_ignition_off and not (line or can):
+      self._refuse("Ignition appears OFF. Turn the ignition fully ON while parked.")
+    if health.get("safety_mode") != (self.silent if passive else self.active):
+      self._refuse("Unexpected Panda safety mode. Refusing radar setup.")
+    if passive and health.get("controls_allowed", True):
+      self._refuse("Controls are active. Refusing radar setup.")
+    self.last_health = time.monotonic()
+    self.refused = False
+    return line, can
+
+  def _observe(self, frames):
+    now = time.monotonic()
+    for msg in frames:
+      addr, data, bus = _unpack_can_frame(msg)
+      if bus != self.bus:
         continue
-      rx_count += 1
-      counter = _engine_data_counter(data) if addr == ENGINE_DATA_ID else None
-      if counter is not None:
-        in_sequence = last_counter is None or counter == (last_counter + 1) & 0x3
-        last_counter = counter
-        # 0xFEFF/0xFFFF can be invalid sentinel on some states; treat >300 km/h as invalid only if == 0xFFFF
-        raw = int.from_bytes(data[0:2], "big")
-        if raw != 0xFFFF:
-          speed_kph = raw * 0.01
-          # Any well-formed frame that reports movement refuses, whatever its counter; only standstill evidence needs an
-          # unbroken counter.
-          if speed_kph > 0.5:
-            raise RuntimeError(
-              f"Vehicle moving ({speed_kph:.2f} km/h on CAN 0x158 bus {bus}); refusing all UDS/XCP operations"
-            )
-          if in_sequence:
-            speed_samples += 1
-            max_speed_kph = max(max_speed_kph, speed_kph)
-    time.sleep(0.01)
+      self.rx_count += 1
+      if addr != ENGINE_DATA_ID and addr not in GEAR_FRAMES:
+        continue
+      length = ENGINE_DATA_LEN if addr == ENGINE_DATA_ID else GEAR_FRAMES[addr][0]
+      if len(data) != length or self.checksum(addr, None, bytearray(data)) != data[-1] & 0xF:
+        if addr in self.counters:
+          self._refuse(f"Invalid CAN frame 0x{addr:x} during parked check.")
+        continue
+      counter = (data[-1] >> 4) & 3
+      previous = self.counters.get(addr)
+      self.counters[addr] = counter
+      if previous is not None and counter != (previous + 1) & 3:
+        if addr == ENGINE_DATA_ID:
+          self.speed_samples = 0
+        else:
+          self.gear_samples = 0
+      if addr == ENGINE_DATA_ID:
+        raw = int.from_bytes(data[:2], "big")
+        if raw == 0xFFFF:
+          self.speed_samples = 0
+          continue
+        speed = raw * 0.01
+        if speed > 0.0:
+          self._refuse(f"Vehicle moving ({speed:.2f} km/h on CAN 0x158 bus {bus})")
+        self.last_speed = now
+        self.max_speed = max(self.max_speed, speed)
+        self.speed_samples += 1
+      else:
+        _, index, mask = GEAR_FRAMES[addr]
+        # CVT also reports whether the selector is valid and the P/R/N/D selection bits.
+        invalid_cvt = addr == 0x191 and (not data[5] & 0x20 or data[0] & 0xF != 1)
+        if invalid_cvt or data[index] & mask != 1 or self.gear_id not in (None, addr):
+          self._refuse("Gear selector is not unambiguously in Park.")
+        self.gear_id = addr
+        self.last_gear = now
+        self.gear_samples += 1
 
-  # No valid speed sample proves nothing about standstill (bus silent, wrong bus, ignition off): refuse rather than pass.
-  if speed_samples < MIN_STANDSTILL_SPEED_SAMPLES:
-    raise RuntimeError(
-      f"Could not read vehicle speed (valid CAN 0x158 samples on bus {bus}: {speed_samples}, need {MIN_STANDSTILL_SPEED_SAMPLES}); " +
-      "make sure the ignition is on"
-    )
+  def _require_park(self):
+    if self.refused:
+      raise ParkedCheckError("Parked check already failed.")
+    if time.monotonic() - self.last_health >= 0.1:
+      self.check_health()
+    now = time.monotonic()
+    if self.speed_samples < MIN_STANDSTILL_SPEED_SAMPLES or now - self.last_speed > SPEED_MAX_AGE:
+      self._refuse(f"Could not read vehicle speed (valid CAN 0x158 samples on bus {self.bus}: {self.speed_samples}). Check ignition is on.")
+    if self.gear_samples < 2 or now - self.last_gear > GEAR_MAX_AGE:
+      self._refuse("Missing or stale Park confirmation. Keep the selector in Park.")
 
-  return {
-    "ignition_line": ignition_line,
-    "ignition_can": ignition_can,
-    "passive_rx_frames": rx_count,
-    "speed_samples": speed_samples,
-    "max_observed_speed_kph": round(max_speed_kph, 3),
-  }
+  def check_passive(self, listen_s: float) -> dict:
+    if getattr(self.panda, "bootstub", False):
+      self._refuse("Panda is in bootstub mode; aborting")
+    self.check_health(passive=True)
+    self.panda.can_recv()  # drain old frames
+    deadline = time.monotonic() + listen_s
+    while time.monotonic() < deadline:
+      self._observe(self.panda.can_recv())
+      time.sleep(0.01)
+    line, can = self.check_health(passive=True)
+    self._require_park()
+    return {"ignition_line": line, "ignition_can": can, "passive_rx_frames": self.rx_count,
+            "speed_samples": self.speed_samples, "gear_samples": self.gear_samples, "max_observed_speed_kph": round(self.max_speed, 3)}
+
+  def can_recv(self):
+    self._require_park()  # a queued batch cannot repair an expired observation
+    frames = self.panda.can_recv()
+    self._observe(frames)
+    self._require_park()
+    return frames
+
+  def wait_parked(self, seconds: float) -> None:
+    # During intentional pauses, keep polling instead of relaxing the freshness deadlines.
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+      self.send_heartbeat(False)
+      self.can_recv()
+      time.sleep(0.01)
+
+  def can_send(self, *args):
+    self._require_park()
+    self.panda.can_send(*args)
+
+  def send_heartbeat(self, engaged: bool):
+    if hasattr(self.panda, "send_heartbeat"):
+      self.panda.send_heartbeat(engaged)
 
 
 class IsoTpUds:
@@ -774,6 +842,8 @@ def run_flash_survey(
       raw = xcp.read_flash(
         page_addr, PAGE_SIZE, retries=SURVEY_READ_RETRIES, timeout=SURVEY_READ_TIMEOUT, pace=SURVEY_READ_PACE
       )
+    except ParkedCheckError:
+      raise
     except (RuntimeError, TimeoutError) as exc:
       if survey_error is None:
         survey_error = {"page_addr": hex(page_addr), "detail": str(exc), "pages_captured": len(pages)}
@@ -824,15 +894,22 @@ def run_flash_survey(
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
   path.parent.mkdir(parents=True, exist_ok=True)
-  tmp = path.with_name(f".{path.name}.tmp")
-  raw = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-  fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+  fd, tmp = tempfile.mkstemp(dir=path.parent)
   try:
-    os.write(fd, raw.encode("utf-8"))
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+      json.dump(payload, stream, indent=2, sort_keys=True)
+      stream.write("\n")
+      stream.flush()
+      os.fsync(stream.fileno())
+    os.replace(tmp, path)
+  except BaseException:
+    Path(tmp).unlink(missing_ok=True)
+    raise
+  fd = os.open(path.parent, os.O_DIRECTORY)
+  try:
     os.fsync(fd)
   finally:
     os.close(fd)
-  os.replace(tmp, path)
 
 
 def _default_backup_dir() -> Path:
@@ -852,7 +929,7 @@ def _save_fd07_backups(backup_dir: Path, *, radar_fw: str, fd07: bytes, enable_i
   so it is <FW>_fd07_preexisting_unlocked.json instead; undo that with --disable --parked. Both are O_EXCL, never overwritten."""
   backup_dir.mkdir(parents=True, exist_ok=True)
   fw_tag = _sanitize_fw(radar_fw)
-  stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+  stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
   record = {
     "schema_version": 1,
     "captured_utc": datetime.now(UTC).isoformat(),
@@ -883,13 +960,29 @@ def _save_fd07_backups(backup_dir: Path, *, radar_fw: str, fd07: bytes, enable_i
 
 def _load_backup_file(path: Path) -> tuple[bytes, str]:
   data = json.loads(path.read_text("utf-8"))
-  raw_hex = str(data["original_hex"])
-  raw = bytes.fromhex(raw_hex)
-  expected_sha = data.get("original_sha256")
-  if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
-    raise ValueError(f"Backup SHA-256 mismatch in {path}")
-  fd07_enable_index(raw)
-  return raw, str(data.get("radar_fw") or "")
+  if not isinstance(data, dict) or not isinstance(data.get("original_hex"), str):
+    raise ValueError("Malformed FD07 backup")
+  raw = bytes.fromhex(data["original_hex"])
+  if hashlib.sha256(raw).hexdigest() != data.get("original_sha256"):
+    raise ValueError(f"Backup SHA-256 missing or mismatched in {path}")
+  idx = fd07_enable_index(raw)
+  fields = {"schema_version": 1, "fd07_len": len(raw), "enable_byte_idx": idx, "enable_byte_val": raw[idx]}
+  if raw[idx] not in (0, 1) or any(type(data.get(k)) is not int or data[k] != v for k, v in fields.items()):
+    raise ValueError("Invalid FD07 backup metadata or enable byte")
+  fw = data.get("radar_fw")
+  if not isinstance(fw, str) or not re.fullmatch(RADAR_FW_PATTERN, fw):
+    raise ValueError("Invalid backup firmware identity")
+  return raw, fw
+
+
+RADAR_FW_PATTERN = r"36802-[A-Z0-9]{3}-[A-Z0-9]{4}"
+
+
+def _read_radar_fw(uds: IsoTpUds) -> str:
+  ident = uds.expect(b"\x22\xf1\x81", 0x62)
+  if ident[:3] != b"\x62\xf1\x81":
+    raise RuntimeError("Unexpected radar identification response")
+  return ident[3:].rstrip(b"\x00").decode("ascii").strip()
 
 
 AUTO_TOGGLE_KEYS = ("AlphaHondaXcpRadarAssist",)  # one combined toggle; HondaXcpLeadPolicy is deprecated and no longer written
@@ -938,13 +1031,10 @@ def _auto_enable_toggles(params) -> None:
 
 
 def _write_auto_state(backup_dir: Path, radar_fw: str, survey: str) -> None:
-  """Record that XCP is unlocked on this FW (read by Galaxy to grey out its button). Best effort."""
-  try:
-    from openpilot.starpilot.car.honda import xcp_auto_setup
+  """Runtime authorization and the Galaxy button both depend on a durable state record."""
+  from openpilot.starpilot.car.honda import xcp_auto_setup
 
-    xcp_auto_setup.write_state(backup_dir, fw=radar_fw, unlocked=True, survey=survey)
-  except (ImportError, OSError):
-    print("WARNING: could not write the XCP setup state file (Galaxy may still offer its setup button).", file=sys.stderr)
+  xcp_auto_setup.write_state(backup_dir, fw=radar_fw, unlocked=True, survey=survey)
 
 
 EXPLAINER = """\
@@ -954,7 +1044,7 @@ Honda Bosch-A XCP setup tool. What this does:
                     flash survey for the devs if it is not.
   Needs: car parked, ignition fully ON (or engine running), openpilot/pandad stopped (run `tmux kill-server && sleep 2` first).
   Easier: press "Set up XCP automatically" in Galaxy (Drive Mode = Offroad); it does all of this for you.
-  Undo:   python3 enable_bosch_a_xcp.py --disable --parked   (writes only the XCP-enable byte back to 0x00 = stock; exact-bytes
+  Undo:   python3 enable_bosch_a_xcp.py --disable --parked   (writes only the XCP-enable byte back to 0x00 = stock; matching backup
           restore: --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked, which exists only if XCP was locked at the first run)
   Other modes: --status (read only), --enable/--disable, --survey-only. See README.md.
 """
@@ -982,7 +1072,8 @@ def _auto_derive_layout(survey_res: dict, *, radar_fw: str, xcp, backup_dir: Pat
   if doc["status"] != dl.CANDIDATE:
     print(f"Derived layout for {radar_fw} already has status {doc['status']}; left as is.")
     return
-  check = dl.parked_check(xcp.read_ram, doc["layout"])
+  check = dl.parked_check(xcp.read_ram, doc["layout"], sleep=xcp.p.wait_parked, clock=time.monotonic)
+  xcp.p.can_recv()  # parked_check converts read errors to results. A lost Park must still abort setup.
   auto_info["parked_check"] = check
   try:
     dl.record_parked_result(radar_fw, check, Path(backup_dir))
@@ -1007,8 +1098,9 @@ def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) ->
   """--auto decision after XCP is unlocked: toggles on for a mapped FW, else survey and hand the JSON to the devs."""
   supported = _radar_fw_supported(radar_fw)
   _progress(AUTO_STEPS, 8, "Turning on XCP Radar Assist" if supported else "Capturing radar survey")
-  _write_auto_state(backup_dir, radar_fw, "not_needed" if supported else "needed")
   if supported:
+    xcp.p.can_recv()
+    _write_auto_state(backup_dir, radar_fw, "not_needed")
     params = _make_params()
     capable, why = _car_capable(params)
     auto_info: dict = {"supported": True, "capable": capable}
@@ -1027,6 +1119,8 @@ def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) ->
   restore_hint = f"XCP stays unlocked; to undo run: {Path(sys.argv[0]).name} --disable --parked"
   try:
     survey_res = run_flash_survey(xcp, radar_fw=radar_fw, out_path=survey_out, pages_to_scan=survey_pages_from_args(args))
+  except ParkedCheckError:
+    raise
   except (RuntimeError, TimeoutError, OSError) as exc:
     raise RuntimeError(f"Survey failed ({exc}). {restore_hint}") from exc
   result["survey"] = survey_res
@@ -1034,8 +1128,9 @@ def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) ->
   _print_survey_summary(survey_res, survey_out)
   if not survey_res.get("pages"):
     raise RuntimeError(f"Survey captured no pages. {restore_hint}")
-  _write_auto_state(backup_dir, radar_fw, "done")
   _auto_derive_layout(survey_res, radar_fw=radar_fw, xcp=xcp, backup_dir=backup_dir, auto_info=result["auto"])
+  xcp.p.can_recv()
+  _write_auto_state(backup_dir, radar_fw, "done")
   print(
     f"\nNEXT STEP: send this file to the Biscuit Labs devs so FW {radar_fw} can be added:\n  {survey_out}\n"
     + "After they add it and you update, run --auto --parked again."
@@ -1048,7 +1143,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   mode.add_argument("--status", action="store_true", help="Read radar FW, XCP status, and DID 0xFD07 (default, no writes)")
   mode.add_argument("--enable", action="store_true", help="Backup DID 0xFD07 and set XCP enable byte = 0x01 (requires --parked)")
   mode.add_argument("--disable", action="store_true", help="Backup DID 0xFD07 and set XCP enable byte = 0x00 (requires --parked)")
-  mode.add_argument("--restore", type=Path, help="Restore exact DID 0xFD07 bytes from backup JSON (requires --parked)")
+  mode.add_argument("--restore", type=Path, help="Restore the FD07 enable flag from a matching backup (requires --parked)")
   mode.add_argument("--auto", action="store_true",
                     help="RECOMMENDED (requires --parked): unlock XCP, then turn XCP Radar Assist on if the FW is mapped, else survey")
   mode.add_argument("--survey-only", action="store_true", help="Run read-only XCP flash survey without touching DID 0xFD07")
@@ -1062,9 +1157,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   p.add_argument("--survey-scan", nargs="+", default=None, metavar=("LO", "HI"),
                  help="Override survey pages with a scan of [LO, HI) in STEP bytes (STEP defaults to 4096): LO HI [STEP]")
   p.add_argument("--survey-out", type=Path, default=None, help="Output JSON path for --survey / --survey-only")
-  p.add_argument("--allow-ignition-off", action="store_true", help="Allow running when Panda reports ignition off (bench only)")
-  p.add_argument("--allow-unknown-fw", action="store_true", help="Allow non-36802-* firmware IDs (not recommended)")
-  p.add_argument("--no-disconnect", action="store_true", help="Skip XCP 0xFE disconnect at exit")
+  p.add_argument("--allow-ignition-off", action="store_true", help="Allow running when Panda reports ignition off (bench --status only)")
+  p.add_argument("--allow-unknown-fw", action="store_true", help="Allow non-36802-* firmware IDs (bench --status only)")
+  p.add_argument("--no-disconnect", action="store_true", help="Skip XCP 0xFE disconnect at exit (bench --status only)")
   args = p.parse_args(argv)
   if not (args.status or args.enable or args.disable or args.restore or args.survey_only or args.auto):
     args.status = True
@@ -1097,6 +1192,8 @@ def run(
   is_write = bool(args.enable or args.disable or args.restore is not None)
   if is_write and not args.parked:
     raise RuntimeError("Write operation (--auto/--enable/--disable/--restore) requires --parked")
+  if not args.status and (args.allow_ignition_off or args.allow_unknown_fw or args.no_disconnect):
+    raise RuntimeError("Bench overrides are only permitted for --status")
   if args.survey and not (args.enable or args.survey_only):
     raise RuntimeError("--survey is only valid with --enable (or use --survey-only)")
 
@@ -1115,8 +1212,8 @@ def run(
     panda = _open_panda()
 
   session_changed = False
-  xcp = XcpClient(panda, bus=args.bus)
-  uds = IsoTpUds(panda, bus=args.bus)
+  write_attempted = False
+  active = False
   backup_dir = args.backup_dir or _default_backup_dir()
   result: dict = {
     "mode": (
@@ -1134,14 +1231,13 @@ def run(
   try:
     panda.set_safety_mode(silent_mode)
     _progress(steps, 1, "Checking car is parked")
-    result["standstill_check"] = check_ignition_and_passive_standstill(
-      panda,
-      bus=args.bus,
-      listen_s=passive_listen_s,
-      allow_ignition_off=args.allow_ignition_off,
-    )
-
+    guard = ParkedTransport(panda, args.bus, args.allow_ignition_off)
+    result["standstill_check"] = guard.check_passive(passive_listen_s)
+    xcp = XcpClient(guard, bus=args.bus)
+    uds = IsoTpUds(guard, bus=args.bus)
     panda.set_safety_mode(alloutput_mode)
+    active = True
+    guard.check_health()
 
     # Probe XCP first without altering UDS state
     pre_connect = xcp.connect(timeout=0.25)
@@ -1151,11 +1247,9 @@ def run(
     if args.survey_only:
       if pre_connect is None or pre_connect[0] != 0xFF:
         raise RuntimeError("XCP CONNECT unavailable; run --enable --parked --survey first")
-      try:
-        ident_resp = uds.expect(b"\x22\xf1\x81", 0x62)
-        radar_fw = ident_resp[3:].rstrip(b"\x00").decode("ascii", errors="replace").strip()
-      except (RuntimeError, TimeoutError):
-        radar_fw = "unknown_fw"
+      radar_fw = _read_radar_fw(uds)
+      if not re.fullmatch(RADAR_FW_PATTERN, radar_fw):
+        raise RuntimeError("Unexpected radar firmware for survey")
       result["radar_fw"] = radar_fw
       st = xcp.get_status()
       result["xcp_status"] = st.hex()
@@ -1172,13 +1266,12 @@ def run(
 
     # 1. Confirm radar identity via UDS 22 F1 81
     _progress(steps, 2, "Reading radar firmware")
-    ident = uds.expect(b"\x22\xf1\x81", 0x62)
-    radar_fw = ident[3:].rstrip(b"\x00").decode("ascii", errors="replace").strip()
+    radar_fw = _read_radar_fw(uds)
     result["radar_fw"] = radar_fw
     print(f"Radar FW (22 F1 81): {radar_fw}")
-    if not args.allow_unknown_fw and not radar_fw.startswith("36802-"):
+    if not args.allow_unknown_fw and not re.fullmatch(RADAR_FW_PATTERN, radar_fw):
       raise RuntimeError(f"Unexpected radar FW '{radar_fw}' (expected '36802-*'); refusing UDS 10 60 / FD07")
-    if args.restore is not None and restore_fw and not args.allow_unknown_fw and radar_fw != restore_fw:
+    if args.restore is not None and radar_fw != restore_fw:
       raise RuntimeError(f"Backup FW '{restore_fw}' does not match live radar '{radar_fw}'")
 
     # 2. Enter Engineering Session (10 60) + Unlock (27 61 / 27 62)
@@ -1229,8 +1322,8 @@ def run(
       proposed = restore_bytes
 
     diffs = [i for i in range(len(fd07)) if fd07[i] != proposed[i]]
-    if (args.enable or args.disable) and diffs and diffs != [enable_idx]:
-      raise AssertionError(f"Unexpected multi-byte FD07 diff at indices {diffs}")
+    if diffs and diffs != [enable_idx]:
+      raise RuntimeError("Refusing to change FD07 bytes outside the XCP enable flag")
 
     _progress(steps, 4, "Saving backup")
     ts_backup, factory_backup = _save_fd07_backups(
@@ -1245,32 +1338,36 @@ def run(
     print(f"Saved FD07 backup: {ts_backup} ({'factory' if result['backup_is_factory'] else 'pre-existing unlocked state'}: {factory_backup})")
 
     write_label = "Writing stock setting" if args.disable else "Writing radar setting"
+    # Never leave a previous unlock authorizing the reader across a failed or interrupted change.
+    if auto or proposed != fd07 or proposed[enable_idx] == 0:
+      from openpilot.starpilot.car.honda import xcp_auto_setup
+
+      if xcp_auto_setup.unlock_completed(backup_dir):
+        xcp_auto_setup.write_state(backup_dir, fw=radar_fw, unlocked=False, survey="needed")
     if proposed == fd07:
       _progress(steps, 5, write_label + " (already set)")
       _progress(steps, 6, "Verifying setting")
       print(f"DID 0xFD07[{enable_idx}] already 0x{proposed[enable_idx]:02x}; skipping NVM write.")
       result["fd07_after_hex"] = fd07.hex()
     else:
+      guard.check_health()
+      guard.can_recv()
       _progress(steps, 5, write_label)
+      write_attempted = True
       ack = uds.expect(b"\x2e\xfd\x07" + proposed, 0x6E, timeout=2.0, pending_timeout=5.0)
-      if ack[:3] != b"\x6e\xfd\x07":
+      if ack != b"\x6e\xfd\x07":
         raise RuntimeError(f"Unexpected 2E FD 07 ACK: {ack.hex()}")
       _progress(steps, 6, "Verifying setting")
       readback_resp = uds.expect(b"\x22\xfd\x07", 0x62)
       readback = readback_resp[3:]
-      if readback != proposed:
+      if readback_resp[:3] != b"\x62\xfd\x07" or readback != proposed:
         raise RuntimeError(f"FD07 readback mismatch: got {readback.hex()}, expected {proposed.hex()}")
       result["wrote_fd07"] = True
       result["fd07_after_hex"] = readback.hex()
       print(f"Wrote DID 0xFD07[{enable_idx}] = 0x{proposed[enable_idx]:02x} (ACK + readback verified)")
 
     # Give radar scheduler a brief moment to apply NVM/RAM state
-    t_wait = time.monotonic() + post_write_wait_s
-    while time.monotonic() < t_wait:
-      if hasattr(panda, "send_heartbeat"):
-        panda.send_heartbeat(False)
-      panda.can_recv()
-      time.sleep(0.01)
+    guard.wait_parked(post_write_wait_s)
 
     _progress(steps, 7, "Checking XCP answers")
     if args.disable or (args.restore is not None and proposed[enable_idx] == 0):
@@ -1308,11 +1405,19 @@ def run(
       _auto_finish(result, radar_fw=radar_fw, xcp=xcp, backup_dir=backup_dir, args=args)
 
     return result
+  except (RuntimeError, ValueError, OSError, AssertionError):
+    if write_attempted:
+      print("WARNING: Radar settings may have changed. No automatic rollback was attempted. "
+            + f"Stay parked and verify the radar before driving. Backup: {result['backup_path']}", file=sys.stderr)
+    raise
   finally:
-    if not args.no_disconnect:
+    # Only teardown may use the raw transport after loss of parked evidence.
+    if active and (guard.refused or not args.no_disconnect):
+      xcp.p = panda
       with suppress(RuntimeError, TimeoutError, OSError):
         xcp.disconnect()
     if session_changed:
+      uds.p = panda
       with suppress(RuntimeError, TimeoutError, OSError):
         uds.request(b"\x10\x01", timeout=0.6)
     with suppress(RuntimeError, OSError):

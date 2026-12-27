@@ -34,7 +34,7 @@ from openpilot.starpilot.car.honda.xcp_radar_logger import (
   _resolve_array_b_layout_optional,
   key_for_seed,
 )
-from openpilot.starpilot.car.honda.xcpd import run_xcpd
+from openpilot.starpilot.car.honda.xcpd import _survey_parked, run_xcpd
 
 
 def _make_cp_bytes(
@@ -112,6 +112,8 @@ class _SurveyResponder:
     pkt = bytes(data)
     self.sent.append((addr, pkt, bus))
     cmd = pkt[0]
+    if cmd == 0xFE:
+      return True
     if cmd == 0xFF:
       rep = b"\xff\x05\x01\x08\x00\x08\x01\x01"
     elif cmd == 0xFD:
@@ -255,14 +257,14 @@ def test_survey_moving_suppression_and_rlog_roundtrip(monkeypatch, tmp_path):
     t += 600_000_000
 
     # Moving car must send zero frames
-    sv.step_io([], t, v_ego=2.0, standstill=False)
+    sv.step_io([], t, parked=False)
     assert sender.sent == []
 
     # Parked resumes cleanly and completes banner + 0xA8000 + backtracked 0xA7000
     for _ in range(1500):
       can_in = list(sender.can_queue)
       sender.can_queue.clear()
-      sv.step_io(can_in, t, v_ego=0.0, standstill=True)
+      sv.step_io(can_in, t, parked=True)
       t += 15_000_000
       if sv.done:
         break
@@ -275,7 +277,7 @@ def test_survey_moving_suppression_and_rlog_roundtrip(monkeypatch, tmp_path):
 
     # Zero TX after completion
     sent_count = len(sender.sent)
-    sv.step_io([], t + 100_000_000, v_ego=0.0, standstill=True)
+    sv.step_io([], t + 100_000_000, parked=True)
     assert len(sender.sent) == sent_count
     sv.close()
 
@@ -328,7 +330,7 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
   stop = threading.Event()
   clock = [1_000_000_000]
   cycles = [0]
-  car_state_sent = [False]
+  sent = set()
 
   class _MsgMod:
     def sub_sock(self, topic: str, **_kw):
@@ -338,13 +340,14 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
       return SimpleNamespace(send=lambda *_a, **_k: None)
 
     def recv_one_or_none(self, sock: str):
-      if sock == "carState" and not car_state_sent[0]:
-        car_state_sent[0] = True
-        return SimpleNamespace(carState=SimpleNamespace(vEgo=0.0, standstill=True))
-      return None
+      if sock in sent:
+        return None
+      sent.add(sock)
+      return _park_messages(clock[0])[sock]
 
     def drain_sock_raw(self, sock: str, wait_for_one: bool = False):
       assert sock == "can"
+      sent.clear()
       cycles[0] += 1
       clock[0] += 600_000_000 if cycles[0] == 1 else 15_000_000
       out = list(sender.can_queue)
@@ -369,6 +372,7 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
     messaging_mod=_MsgMod(),
     stop_event=stop,
     clock_ns=lambda: clock[0],
+    boot_ns=lambda: clock[0],
     sender_lock_path=tmp_path / "xcp.lock",
     shm_path=None,
     assist_shm_path=None,
@@ -422,7 +426,7 @@ def test_survey_midpage_failure_abandons_page_and_records_later_page(monkeypatch
     for _ in range(20000):
       can_in = list(sender.can_queue)
       sender.can_queue.clear()
-      sv.step_io(can_in, t, v_ego=0.0, standstill=True)
+      sv.step_io(can_in, t, parked=True)
       t += 15_000_000
       if sv.done:
         break
@@ -455,7 +459,7 @@ def test_survey_all_pages_unreadable_finalizes_partial_not_abort(monkeypatch, tm
     for _ in range(20000):
       can_in = list(sender.can_queue)
       sender.can_queue.clear()
-      sv.step_io(can_in, t, v_ego=0.0, standstill=True)
+      sv.step_io(can_in, t, parked=True)
       t += 15_000_000
       if sv.done:
         break
@@ -464,3 +468,44 @@ def test_survey_all_pages_unreadable_finalizes_partial_not_abort(monkeypatch, tm
     saved = json.loads(out.read_text())
     assert saved["status"] == "complete_partial" and saved["pages"] == [] and saved["banner_sha256"]
     sv.close()
+
+def _park_messages(now):
+  cs = SimpleNamespace(canValid=True, canTimeout=False, vEgo=0.0, standstill=True, gearShifter=car.CarState.GearShifter.park)
+  ps = SimpleNamespace(ignitionLine=True, ignitionCan=False, controlsAllowed=False)
+  return {"carState": SimpleNamespace(valid=True, logMonoTime=now, carState=cs),
+          "pandaStates": SimpleNamespace(valid=True, logMonoTime=now, pandaStates=[ps])}
+
+
+def test_survey_requires_fresh_positive_park_and_ignition():
+  now = 2_000_000_000
+  cs, ps = _park_messages(now).values()
+  assert _survey_parked(cs, ps, now, now)
+  for car_msg, panda_msg in ((None, ps), (cs, None)):
+    assert not _survey_parked(car_msg, panda_msg, now, now)
+  for obj, attr, value in (
+    (cs, "valid", False), (ps, "valid", False), (cs, "logMonoTime", now - 100_000_001),
+    (ps, "logMonoTime", now - 300_000_001), (cs, "logMonoTime", now + 1), (ps, "logMonoTime", now + 1),
+    (cs.carState, "canValid", False), (cs.carState, "canTimeout", True), (cs.carState, "vEgo", float("nan")),
+    (cs.carState, "vEgo", 1.0), (cs.carState, "standstill", False), (cs.carState, "gearShifter", car.CarState.GearShifter.drive),
+    (ps.pandaStates[0], "ignitionLine", False), (ps.pandaStates[0], "controlsAllowed", True), (ps, "pandaStates", []),
+  ):
+    old = getattr(obj, attr)
+    setattr(obj, attr, value)
+    assert not _survey_parked(cs, ps, now, now)
+    setattr(obj, attr, old)
+
+
+def test_survey_lost_park_disconnects_once_and_never_resumes(tmp_path, monkeypatch):
+  monkeypatch.setattr(survey_mod.cloudlog, "event", lambda *_a, **_kw: None)
+  sender = _SurveyResponder(bytes(BANNER_LEN), {})
+  with car.CarParams.from_bytes(_make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A199")) as cp:
+    sv = XcpFwSurvey(cp, sender=sender, sender_lock_path=None, survey_out_path=tmp_path / "survey.json")
+    sv.arm_tx(0)
+    sv.step_io([], 1_000_000_000)
+    assert not sender.sent
+    sv.step_io([], 2_000_000_000, parked=True)
+    sv.step_io(sender.can_queue, 2_010_000_000)
+    assert sv.done and sv.status_reason == "error_parked_check" and sv.reconstructed is None
+    sv.step_io([], 3_000_000_000, parked=True)
+    sv.close()
+    assert [pkt[0] for _, pkt, _ in sender.sent] == [0xFF, 0xFE]

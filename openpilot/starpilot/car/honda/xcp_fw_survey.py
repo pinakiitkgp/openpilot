@@ -80,6 +80,8 @@ def validate_survey_cto(payload: bytes) -> bytes:
   if len(raw) != 8:
     raise ValueError(f"XCP CTO must be 8 bytes, got {len(raw)}")
   cmd = raw[0]
+  if raw == b"\xfe" + bytes(7):  # session teardown only
+    return raw
   if cmd not in ALLOWED_SURVEY_CMDS:
     raise ValueError(f"Disallowed/non-read-only XCP opcode in survey: 0x{cmd:02x}")
   if cmd == 0xF4:
@@ -270,8 +272,7 @@ class XcpFwSurvey:
     self._handshake_retries = 0
     self._chunk_retries = 0
 
-    self._last_v_ego = 0.0
-    self._last_standstill: bool | None = None
+    self._session_started = False
     self._connect_hex = ""
     self._seed_bytes: bytes | None = None
 
@@ -318,9 +319,11 @@ class XcpFwSurvey:
     atexit.register(self.close)
 
   def close(self) -> None:
-    if self._closed:
-      return
-    self._closed = True
+    with self._lock:
+      if self._closed:
+        return
+      self._closed = True
+      self._disconnect_locked()
     lock_fd = self._sender_lock_fd
     self._sender_lock_fd = None
     if lock_fd is not None:
@@ -339,21 +342,13 @@ class XcpFwSurvey:
         self._tx_armed = True
         self._tx_armed_ns = int(now_ns)
 
-  def _is_parked_locked(self) -> bool:
-    return abs(self._last_v_ego) < 0.1 and (self._last_standstill is not False)
-
-  def _send_cto(self, pkt: bytes) -> None:
-    if self._sender is None:
-      return
-    self._sender.send(XCP_CTO, validate_survey_cto(pkt), XCP_BUS)
-
-  def _reset_wait_state_locked(self) -> None:
-    if self.state == "WAIT_PAGE":
-      self.state = "READ_PAGES"
-    elif self.state == "WAIT_BANNER":
-      self.state = "NEED_BANNER"
-    elif self.state in ("WAIT_CONNECT", "WAIT_STATUS", "WAIT_SEED", "WAIT_UNLOCK"):
-      self.state = "NEED_CONNECT"
+  def _disconnect_locked(self) -> None:
+    if self._session_started:
+      self._session_started = False
+      try:
+        self._sender.send(XCP_CTO, b"\xfe" + bytes(7), XCP_BUS)
+      except OSError:
+        cloudlog.warning("xcp_fw_survey: disconnect failed")
 
   def _abort_survey_locked(self, reason: str) -> None:
     self.done = True
@@ -619,8 +614,6 @@ class XcpFwSurvey:
   def _build_next_cto_locked(self, now_ns: int) -> bytes | None:
     if self.done or not self._tx_armed or now_ns - self._tx_armed_ns < STARTUP_DELAY_NS:
       return None
-    if not self._is_parked_locked():
-      return None
     if self._in_flight is not None or now_ns < self._drain_until_ns:
       return None
 
@@ -686,8 +679,7 @@ class XcpFwSurvey:
     can_strs: list[bytes],
     now_ns: int,
     *,
-    v_ego: float | None = None,
-    standstill: bool | None = None,
+    parked: bool = False,
   ) -> bool:
     """Process one messaging cycle of CAN DTO frames and emit at most one read-only CTO while parked."""
     if not self.enabled or self.done:
@@ -697,19 +689,16 @@ class XcpFwSurvey:
     can_list = can_capnp_to_list(can_strs) if can_strs else []
     pkt: bytes | None = None
     with self._lock:
-      if v_ego is not None:
-        self._last_v_ego = float(v_ego)
-      if standstill is not None:
-        self._last_standstill = bool(standstill)
+      if self._closed or self.done:
+        return False
+      if parked is not True:
+        if self._session_started:
+          self._disconnect_locked()
+          self._abort_survey_locked("error_parked_check")
+        return False
       if not self._tx_armed:
         self._tx_armed = True
         self._tx_armed_ns = int(now_ns)
-
-      if not self._is_parked_locked():
-        self._in_flight = None
-        self._reset_wait_state_locked()
-        self._drain_until_ns = now_ns + F4_TIMEOUT_DRAIN_NS
-        return False
 
       for _, packet in can_list:
         for addr, dat, src in packet:
@@ -739,6 +728,7 @@ class XcpFwSurvey:
             self.state = "NEED_CONNECT"
 
       pkt = self._build_next_cto_locked(now_ns)
-    if pkt is not None:
-      self._send_cto(pkt)
+      if pkt is not None and self._sender is not None:
+        self._session_started = True
+        self._sender.send(XCP_CTO, validate_survey_cto(pkt), XCP_BUS)
     return bool(can_strs) or (pkt is not None)

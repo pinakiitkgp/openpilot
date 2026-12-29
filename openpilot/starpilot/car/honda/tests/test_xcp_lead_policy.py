@@ -454,7 +454,7 @@ def test_bob_audit_s1_to_s10_guards(tmp_path):
   assert rad.tracks[10].vRel == -4.0 and rad.tracks[10].xcp_active
   assert rad.tracks[11].vRel == -2.5 and not rad.tracks[11].xcp_active
 
-  # S5 inter-read hold + S10 latch guard + S9 boot_offset_ns alignment.
+  # S5 inter-read hold + S10 latch guard + S9 nonzero boot offset must not shift a monotonic sample.
   def _write_shm(path, payload):
     tmp_p = path.with_suffix(".tmp")
     tmp_p.write_bytes(json.dumps(payload).encode("utf-8"))
@@ -463,7 +463,7 @@ def test_bob_audit_s1_to_s10_guards(tmp_path):
   shm_path = tmp_path / "xcp_assist_boot.json"
   pol_s9 = BoschALeadPolicy(xcp_assist=True, xcp_path=shm_path)
   rad_s9 = _dummy_radar()
-  snap_mono = t0 - 1_000_000_000  # CLOCK_MONOTONIC 1s behind CLOCK_BOOTTIME
+  snap_mono = t0  # Python modelV2 and the disk snapshot share CLOCK_MONOTONIC
   t_s9 = {"slot": 8, "rtid": 51, "op_track_id": 22, "stage": "measured", "kin_age_ms": 15.0,
           "kin_updated_ns": snap_mono, "lat_valid": True, "ghost": False, "flags": 0xE0C0, "age": 40,
           "dRel_m": 35.0, "yRel_m": 0.1, "vRel_mps": -3.0, "ax_mps2": 0.0}

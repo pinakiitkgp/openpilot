@@ -452,7 +452,7 @@ def test_bob_audit_s1_to_s10_guards(tmp_path):
   assert rad.tracks[10].vRel == -4.0 and rad.tracks[10].xcp_active
   assert rad.tracks[11].vRel == -2.5 and not rad.tracks[11].xcp_active
 
-  # S5 inter-read hold + S10 latch guard + S9 boot_offset_ns alignment.
+  # S5 inter-read hold + S10 latch guard + S9 nonzero boot offset must not shift a monotonic sample.
   import os
   def _write_shm(path, payload):
     tmp_p = path.with_suffix(".tmp")
@@ -462,7 +462,7 @@ def test_bob_audit_s1_to_s10_guards(tmp_path):
   shm_path = tmp_path / "xcp_assist_boot.json"
   pol_s9 = BoschALeadPolicy(xcp_assist=True, xcp_path=shm_path)
   rad_s9 = _dummy_radar()
-  snap_mono = t0 - 1_000_000_000  # CLOCK_MONOTONIC 1s behind CLOCK_BOOTTIME
+  snap_mono = t0  # Python modelV2 and the disk snapshot share CLOCK_MONOTONIC
   t_s9 = {"slot": 8, "rtid": 51, "op_track_id": 22, "stage": "measured", "kin_age_ms": 15.0,
           "kin_updated_ns": snap_mono, "lat_valid": True, "ghost": False, "flags": 0xE0C0, "age": 40,
           "dRel_m": 35.0, "yRel_m": 0.1, "vRel_mps": -3.0, "ax_mps2": 0.0}
@@ -827,11 +827,11 @@ def test_xcp_handoff_onto_flat_slot_does_not_heartbeat_next_cycle():
 def test_policy_reads_xcp_radar_capnp_from_sm_with_boot_clock_and_gates(tmp_path):
   boot_offset = 3_600_000_000_000  # 1 hour suspend offset between CLOCK_MONOTONIC and CLOCK_BOOTTIME
   mono0 = 20_000_000_000
-  boot0 = mono0 + boot_offset
   unused_shm = tmp_path / "should_not_be_read.json"
 
-  def _make_sm_xcp(now_boot: int, frame: int, xcp_event):
-    sm = _make_sm(now_boot, frame=frame)
+  def _make_sm_xcp(now_mono: int, frame: int, xcp_event):
+    sm = _make_sm(now_mono, frame=frame)
+    sm.valid = {"xcpRadar": xcp_event is not None and xcp_event.valid}
     if xcp_event is None:
       sm.recv_frame["xcpRadar"] = 0
       sm.logMonoTime["xcpRadar"] = 0
@@ -859,7 +859,7 @@ def test_policy_reads_xcp_radar_capnp_from_sm_with_boot_clock_and_gates(tmp_path
   pol = BoschALeadPolicy(xcp_assist=True, xcp_path=unused_shm)
   rad = _dummy_radar()
   rr = SimpleNamespace(points=[_make_point(22, 28.0, 0.2, -3.5, measured=True)])
-  pol.update_tracks(_make_sm_xcp(boot0, 1, None), rr, rad)
+  pol.update_tracks(_make_sm_xcp(mono0, 1, None), rr, rad)
   assert rad.tracks[22].vRel == -3.5 and not rad.tracks[22].xcp_active
 
   # Valid capnp message with +1 h boot offset, filtering out ghost & uninitialized-lat slots, matching opTrackId=-1 by proximity.
@@ -878,10 +878,21 @@ def test_policy_reads_xcp_radar_capnp_from_sm_with_boot_clock_and_gates(tmp_path
     },
     boot_offset_ns=boot_offset,
   )
-  pol.update_tracks(_make_sm_xcp(boot0 + 20_000_000, 2, msg), rr, rad)
+  pol.update_tracks(_make_sm_xcp(mono0 + 20_000_000, 2, msg), rr, rad)
   assert rad.tracks[22].xcp_active and rad.tracks[22].vRel == -6.25
 
+  # Dropping validity on an already cached frame must evict it. Only a new
+  # publication can restore the contribution.
+  sm = _make_sm_xcp(mono0 + 40_000_000, 2, msg)
+  sm.valid["xcpRadar"] = False
+  assert pol._read_xcp_snapshot(mono0 + 40_000_000, sm=sm) is None
+  sm.valid["xcpRadar"] = True
+  assert pol._read_xcp_snapshot(mono0 + 40_000_000, sm=sm) is None
+  sm.recv_frame["xcpRadar"] = 3
+  assert pol._read_xcp_snapshot(mono0 + 200_000_000, sm=sm) is not None
+  assert pol._read_xcp_snapshot(mono0 + 200_000_001, sm=sm) is None
+
   # Stale capnp snapshot (> 200 ms old) must be rejected cleanly.
-  pol.update_tracks(_make_sm_xcp(boot0 + 250_000_000, 3, msg), rr, rad)
+  pol.update_tracks(_make_sm_xcp(mono0 + 250_000_000, 3, msg), rr, rad)
   assert not rad.tracks[22].xcp_active and rad.tracks[22].vRel == -3.5
   assert not unused_shm.exists()

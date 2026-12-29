@@ -176,16 +176,6 @@ XCP_ASSIST_MAX_STEP_DECEL_MPS2 = 7.0
 XCP_ASSIST_MAX_STEP_DV_CAP_MPS = 0.85
 XCP_ASSIST_LATCH_GUARD_ACCEL = -1.95
 XCP_TRAILER_OFFSET_M = 434.0 / 128.0
-_CLOCK_BOOTTIME = getattr(time, "CLOCK_BOOTTIME", None)
-
-
-def _boot_minus_mono_ns() -> int:
-  if _CLOCK_BOOTTIME is not None:
-    try:
-      return max(0, time.clock_gettime_ns(_CLOCK_BOOTTIME) - time.monotonic_ns())
-    except OSError:
-      pass
-  return 0
 
 
 def _snapshot_from_xcp_radar_msg(x: Any, snap_ts_ns: int) -> dict[str, Any]:
@@ -1575,33 +1565,32 @@ class BoschALeadPolicy(LeadPolicyMixin):
           by_id[str(op_tid)] = t
     self._replay_xcp_snapshot = {"mono_ns": int(snap_mono), "tracks_by_op_id": by_id, "targets": targets}
 
-  def _read_xcp_snapshot(self, now_ns: int, *, sm=None, used_boot_clock: bool = False) -> dict[str, Any] | None:
+  def _read_xcp_snapshot(self, now_ns: int, *, sm=None) -> dict[str, Any] | None:
     if not self.xcp_assist:
       return None
-    from_disk = False
     snap = self._replay_xcp_snapshot
     if snap is None:
       recv_frame_map = getattr(sm, "recv_frame", None) if sm is not None else None
       if sm is not None and isinstance(recv_frame_map, dict) and "xcpRadar" in recv_frame_map:
         recv_frame = int(recv_frame_map["xcpRadar"])
-        if recv_frame <= 0:
+        # Optional means loss must not invalidate ordinary radar. An invalid
+        # contribution must still be discarded, including a cached prior frame.
+        if recv_frame <= 0 or not sm.valid.get("xcpRadar", False):
+          self._xcp_sm_frame = recv_frame
+          self._xcp_sm_snapshot = None
           return None
         if recv_frame != self._xcp_sm_frame:
+          self._xcp_sm_frame = recv_frame
+          self._xcp_sm_snapshot = None
           try:
             x = sm["xcpRadar"]
-            ev_ts = int((getattr(sm, "logMonoTime", None) or {}).get("xcpRadar", 0) or 0)
-            mono_ts = int(getattr(x, "monoNs", 0) or 0)
-            if used_boot_clock:
-              snap_ts = ev_ts if ev_ts > 0 else (mono_ts + _boot_minus_mono_ns() if mono_ts > 0 else 0)
-            else:
-              snap_ts = mono_ts if mono_ts > 0 else ev_ts
-            self._xcp_sm_snapshot = _snapshot_from_xcp_radar_msg(x, snap_ts)
-            self._xcp_sm_frame = recv_frame
+            # The envelope uses BOOTTIME. The payload and both Python
+            # publishers (modelV2, radarTracks) share CLOCK_MONOTONIC.
+            self._xcp_sm_snapshot = _snapshot_from_xcp_radar_msg(x, int(x.monoNs))
           except Exception:
             return None
         snap = self._xcp_sm_snapshot
       else:
-        from_disk = True
         if self._xcp_path is None:
           return None
         try:
@@ -1625,11 +1614,9 @@ class BoschALeadPolicy(LeadPolicyMixin):
       return None
     try:
       snap_mono = int(snap.get("mono_ns", 0))
-      if from_disk and used_boot_clock:
-        snap_mono += int(snap.get("boot_offset_ns", 0) or 0)
     except (TypeError, ValueError):
       return None
-    if not (-XCP_ASSIST_MAX_FUTURE_SKEW_NS <= (now_ns - snap_mono) <= XCP_ASSIST_MAX_SNAPSHOT_AGE_NS):
+    if snap_mono <= 0 or not (-XCP_ASSIST_MAX_FUTURE_SKEW_NS <= (now_ns - snap_mono) <= XCP_ASSIST_MAX_SNAPSHOT_AGE_NS):
       return None
     return snap
 
@@ -1769,10 +1756,9 @@ class BoschALeadPolicy(LeadPolicyMixin):
       int(log_times.get('modelV2', 0) or 0),
       int(log_times.get('radarTracks', 0) or 0),
     ) if isinstance(log_times, dict) else 0
-    used_boot_clock = now_ns > 0
     if now_ns <= 0:
       now_ns = time.monotonic_ns()
-    xcp_snapshot = self._read_xcp_snapshot(now_ns, sm=sm, used_boot_clock=used_boot_clock) if self.xcp_assist else None
+    xcp_snapshot = self._read_xcp_snapshot(now_ns, sm=sm) if self.xcp_assist else None
     self._xcp_snapshot_now = xcp_snapshot
     locked_slot_keys = (
       {

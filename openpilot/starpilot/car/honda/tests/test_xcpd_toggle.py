@@ -152,6 +152,7 @@ def test_assist_on_starts_xcpd_and_daemon_param_is_ignored(tmp_path):
     assert enabled(params) is False
     params.put_bool(KEY, True, block=True)
     assert enabled(params) is True
+    params.put("CarParams", cp.to_bytes(), block=True)
     assert process_config.xcpd_enabled(True, params, cp) is True
     # Assist Off with the deprecated daemon param still "1": xcpd must not start.
     process_config.xcpd_enabled(False, params, cp)

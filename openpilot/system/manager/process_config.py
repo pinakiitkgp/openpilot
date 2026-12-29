@@ -172,7 +172,7 @@ def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 
 _xcpd_latch: bool | None = None
-_xcpd_fw_latch: bool | None = None
+_xcpd_fw_latch: str | None = None
 
 
 def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -191,13 +191,26 @@ def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
     _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist") and unlock_completed()
   if not (_xcpd_latch and _xcpd_car_ok(CP)):
     return False
-  # The state file's radar FW must be the radar connected this drive (device moved to another car -> off). Decided once the
-  # CarParams carry a radar FW, then latched for the drive like the toggle.
+  # The SubMaster can still hold the last drive's CP. Manager clears the serialized
+  # CarParams on transition, so wait for Card's publication before binding this drive.
+  from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, runtime_unlocked
+  fw = cp_radar_fw(CP)
+  if not fw:
+    return False
   if _xcpd_fw_latch is None:
-    from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, runtime_unlocked
-    if cp_radar_fw(CP) is not None:
-      _xcpd_fw_latch = runtime_unlocked(CP, verified=False)
-  return bool(_xcpd_fw_latch)
+    import capnp
+    try:
+      raw = params.get("CarParams")
+      if not raw:
+        return False
+      with car.CarParams.from_bytes(raw) as current:
+        if not _xcpd_car_ok(current) or current.carFingerprint != CP.carFingerprint or cp_radar_fw(current) != fw:
+          return False
+        # Empty string records a definitive refusal, distinct from waiting for CP.
+        _xcpd_fw_latch = fw if runtime_unlocked(current, verified=False) else ""
+    except (capnp.KjException, ValueError, TypeError, OSError):
+      return False
+  return _xcpd_fw_latch == fw
 
 
 def _xcpd_car_ok(CP: car.CarParams) -> bool:

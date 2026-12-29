@@ -26,13 +26,13 @@ def _get_writer_fields(schema):
   return _cached_writer_fields
 
 
-def can_list_to_can_capnp(can_msgs, msgtype='can', valid=True, *, source_observer=None):
+def can_list_to_can_capnp(can_msgs, msgtype='can', valid=True, *, source_observer=None, boot_time=False):
   """Convert list of CAN messages to Cap'n Proto serialized bytes.
 
   Args:
     can_msgs: List of tuples [(address, data_bytes, src), ...]
     msgtype: 'can' or 'sendcan'
-    include_tx_receipts: retain Panda TX receipts (sources 128 and above)
+    boot_time: stamp the outbound transport for pandad's CLOCK_BOOTTIME age check
     valid: Whether the event is valid
 
   Returns:
@@ -40,12 +40,15 @@ def can_list_to_can_capnp(can_msgs, msgtype='can', valid=True, *, source_observe
   """
   global _cached_writer_fields
 
-  dat = log.Event.new_message(valid=valid, logMonoTime=int(time.monotonic() * 1e9))
+  # Sample before serialization. Never refresh a queued command or shift the learner's clock.
+  mono_ns = int(time.monotonic() * 1e9)
+  stamp = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if boot_time and hasattr(time, 'CLOCK_BOOTTIME') else mono_ns
+  dat = log.Event.new_message(valid=valid, logMonoTime=stamp)
   if source_observer is not None:
     try:
       # Observe the SAME original MONO sample. Native callers may subsequently
       # replace their transport stamp with BOOT; this metadata never converts it.
-      source_observer(int(dat.logMonoTime))
+      source_observer(mono_ns)
     except Exception:
       pass  # Optional observation cannot change packet bytes or publication.
   can_data = dat.init(msgtype, len(can_msgs))

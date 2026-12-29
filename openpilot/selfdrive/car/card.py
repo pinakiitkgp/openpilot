@@ -1464,7 +1464,10 @@ class Car(VehicleKeepalive):
                           steering_authority is not None and steering_authority.enabled)
     observer=getattr(self,'learning_stamp_observer',None)
     self.learning_send_mono_ns=self.learning_send_committed_mono_ns=0
-    if observer is None:
+    if getattr(getattr(self, 'CP', None), 'brand', None) == 'honda':
+      packet = can_list_to_can_capnp(frames, msgtype='sendcan', valid=valid, boot_time=True,
+                                     source_observer=self._observe_learning_send_stamp if observer is not None else None)
+    elif observer is None:
       packet = can_list_to_can_capnp(frames, msgtype='sendcan', valid=valid)
     else:
       packet = can_list_to_can_capnp(frames, msgtype='sendcan', valid=valid,source_observer=self._observe_learning_send_stamp)

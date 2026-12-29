@@ -31,6 +31,6 @@ def can_comm_callbacks(logcan: messaging.SubSocket, sendcan: messaging.PubSocket
     return ret
 
   def can_send(msgs: list[CanData]) -> None:
-    sendcan.send(can_list_to_can_capnp(msgs, msgtype='sendcan'))
+    sendcan.send(can_list_to_can_capnp(msgs, msgtype='sendcan', boot_time=True))
 
   return can_recv, can_send

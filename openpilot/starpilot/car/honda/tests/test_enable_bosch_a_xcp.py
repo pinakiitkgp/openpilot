@@ -597,8 +597,8 @@ def test_survey_override_reaches_flash_survey(tmp_path, monkeypatch):
   assert seen == [(0x30000, 0x31000)]
 
 
-def _survey_only_after_enable(tmp_path, monkeypatch, radar):
-  monkeypatch.setattr(tool, "SURVEY_READ_TIMEOUT", 0.01)
+def _survey_only_after_enable(tmp_path, monkeypatch, radar, *, read_timeout=0.01):
+  monkeypatch.setattr(tool, "SURVEY_READ_TIMEOUT", read_timeout)
   monkeypatch.setattr(tool, "SURVEY_READ_RETRIES", 2)
   monkeypatch.setattr(tool, "SURVEY_READ_PACE", 0.0)
   monkeypatch.setattr(tool, "HEARTBEAT_INTERVAL_S", 0.0)  # heartbeat every frame under the fake
@@ -624,11 +624,19 @@ def test_survey_keeps_panda_alive_with_heartbeats(tmp_path, monkeypatch):
 
 
 def test_survey_without_xcp_heartbeat_reproduces_field_failure(tmp_path, monkeypatch):
-  # Positive control for the fake: with XCP heartbeats disabled, the same survey dies the
-  # way the car did, and stops after SURVEY_MAX_CONSECUTIVE_FAILED_PAGES instead of trying all.
+  # Give the 100 ms health poll time to detect the simulated Panda mode loss
+  # before the shorter per-page retry limit can end the survey.
   monkeypatch.setattr(tool.XcpClient, "_heartbeat", lambda self: None)
-  monkeypatch.setattr(tool, "SURVEY_CTOR_PAGES", tuple(0xA0000 + i * tool.PAGE_SIZE for i in range(10)))
   radar = _FakeRadar(fw="36802-TLA-A070", fd07=bytes(47), heartbeat_timeout_frames=50)
+  with pytest.raises(tool.ParkedCheckError, match="Unexpected Panda safety mode"):
+    _survey_only_after_enable(tmp_path, monkeypatch, radar, read_timeout=0.2)
+  assert radar.safety_mode == tool.SAFETY_SILENT
+
+
+def test_survey_stops_on_consecutive_read_failures_with_healthy_panda(tmp_path, monkeypatch):
+  # Distinguish unreadable pages from a failed safety gate.
+  monkeypatch.setattr(tool, "SURVEY_CTOR_PAGES", tuple(0xA0000 + i * tool.PAGE_SIZE for i in range(10)))
+  radar = _FakeRadar(fw="36802-TLA-A070", fd07=bytes(47), drop_upload_from=0xA0000)
   saved = _survey_only_after_enable(tmp_path, monkeypatch, radar)
   assert saved["incomplete"] is True
   assert len(saved["failed_pages"]) == tool.SURVEY_MAX_CONSECUTIVE_FAILED_PAGES

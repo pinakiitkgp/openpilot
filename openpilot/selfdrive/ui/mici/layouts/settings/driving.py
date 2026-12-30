@@ -1,4 +1,5 @@
 from openpilot.cereal import log
+from openpilot.selfdrive.ui.mici.layouts.settings import honda_long
 
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl, BigMultiParamToggle
@@ -74,6 +75,11 @@ class DrivingLayoutMici(NavScroller):
                                                    "Disable to use your car's stock driver assistance.")
 
 
+    longitudinal = BigButton("Honda longitudinal", scroll=True, description=honda_long.DESCRIPTION)
+    longitudinal.set_visible(lambda: honda_long.supported(ui_state.CP))
+    longitudinal.set_enabled(honda_long.editable)
+    longitudinal.set_click_callback(lambda: gui_app.push_widget(honda_long.HondaLongLayout()))
+
     angle = BigButton("Honda angle", description=MODE_DESCRIPTION)
     angle.set_visible(lambda: available(ui_state.CP))
     angle.set_enabled(can_edit_angle)
@@ -82,6 +88,7 @@ class DrivingLayoutMici(NavScroller):
     self._scroller.add_widgets([
       self._personality_toggle,
       angle,
+      longitudinal,
       self._initial_cruise_speed,
       always_on_dm_toggle,
       ldw_toggle,

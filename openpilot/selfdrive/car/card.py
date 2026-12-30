@@ -72,6 +72,7 @@ class Car:
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'] + ['carControlSP', 'longitudinalPlanSP'])
+    self.radar_stamp = 0
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
@@ -195,6 +196,8 @@ class Car:
     CS_SP = convert_to_capnp(CS_SP)
 
     # Update radar tracks from CAN
+    if getattr(self.RI, "bosch_a", None) is not None:
+      self.RI.v_ego = CS.vEgo
     RD: structs.RadarDataT | None = self.RI.update(can_list)
 
     self.sm.update(0)
@@ -261,6 +264,11 @@ class Car:
     cs_sp_send = messaging.new_message('carStateSP')
     cs_sp_send.valid = CS.canValid
     cs_sp_send.carStateSP = CS_SP
+    if getattr(self.RI, "bosch_a", None) is not None:
+      if RD is not None:
+        self.radar_stamp = tracks_msg.logMonoTime
+      from openpilot.nrdr.features.radar import radar_point_status
+      radar_point_status.write(cs_sp_send.carStateSP, self.radar_stamp, self.RI.bosch_a.point_statuses)
     self.pm.send('carStateSP', cs_sp_send)
 
   def controls_update(self, CS: car.CarState, CC: car.CarControl, CC_SP: custom.CarControlSP):

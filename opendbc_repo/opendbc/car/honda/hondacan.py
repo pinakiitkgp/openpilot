@@ -1,3 +1,5 @@
+import math
+
 from opendbc.car import CanBusBase
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.values import (HondaFlags, HONDA_BOSCH_ALT_RADAR, CarControllerParams)
@@ -76,7 +78,7 @@ def create_brake_command(packer, CAN, apply_brake, pump_on, pcm_override, pcm_ca
   return packer.make_can_msg("BRAKE_COMMAND", CAN.pt, values)
 
 
-def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_counter, CP):
+def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_counter, CP, force=None, brake_request=None):
   commands = []
   min_gas_accel = CarControllerParams.BOSCH_GAS_LOOKUP_BP[0]
 
@@ -84,6 +86,15 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
   gas_command = gas if active and accel > min_gas_accel else -30000
   accel_command = accel if active else 0
   braking = 1 if active and accel < min_gas_accel else 0
+  if force is not None:
+    braking = int(active and bool(brake_request))
+    threshold = 0.0 if CP.flags & HondaFlags.MVL_LONGITUDINAL else min_gas_accel
+    gas_command = gas if active and not braking and math.isfinite(force) and force > threshold else -30000
+  # A grade or learned road load can make pedal force positive during a stop.
+  if active and stopping_counter > 0 and CP.flags & HondaFlags.PBM_LONG:
+    gas_command = -30000
+    accel_command = min(accel_command, 0.)
+    braking = 1
   standstill = 1 if active and stopping_counter > 0 else 0
   standstill_release = 1 if active and stopping_counter == 0 else 0
 

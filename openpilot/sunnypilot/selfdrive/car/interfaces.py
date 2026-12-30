@@ -98,7 +98,30 @@ def honda_setting(params, key: str, default: int, maximum: int) -> int:
   return min(value, maximum) if type(value) is int and value >= 0 else default
 
 
+def setup_pbm_learning(ctrl, params):
+  # Separate records prevent one controller's calibration leaking into the other.
+  mvl = hasattr(ctrl, "gasalpha")
+  key = "PbmMvlFactors" if mvl else "PbmBoschFactors"
+  try:
+    state = params.get(key)
+  except (ValueError, RuntimeError, TypeError):
+    state = None
+  limits = [(0.01 if mvl else 0.1, 3.), (0.1, 3.)] + ([(0., 0.4)] if mvl else [])
+  if isinstance(state, list) and len(state) == len(limits) and all(
+      type(x) in (int, float) and lo <= x <= hi for x, (lo, hi) in zip(state, limits, strict=True)):
+    ctrl.set_factors(*state)
+
+  def save():
+    values = [ctrl.gasfactor, ctrl.windfactor, ctrl.gasalpha] if mvl else [ctrl.bosch_gas_factor, ctrl.bosch_wind_factor]
+    params.put(key, [float(v) for v in values])
+
+  return save
+
+
 def setup_interfaces(CI: CarInterfaceBase, params: Params | None = None) -> None:
+  if getattr(CI.CC, "pbm_controller", None) is not None:
+    params = params if params is not None else Params()
+    CI.CC.save_pbm_factors = setup_pbm_learning(CI.CC.pbm_controller, params)
   if angle_mode(CI.CP) and CI.CC is not None:
     params = params if params is not None else Params()
     CI.CC.angle_settings = ModifiedEpsSettings(
@@ -119,7 +142,7 @@ def setup_interfaces(CI: CarInterfaceBase, params: Params | None = None) -> None
 
 
 def initialize_params(params) -> list[dict[str, Any]]:
-  keys: list = ["HondaMepsAngleMode"]
+  keys: list = ["HondaMepsAngleMode", "PbmLongMode", "PbmRadar", "PbmEcon", "PbmCurve", "PbmAccOnly"]
 
   # hyundai
   keys.extend([

@@ -6,7 +6,7 @@ This is an experimental source branch for bench validation. The primary target i
 
 - [sunnypilot staging build b5ba280](https://github.com/sunnypilot/sunnypilot/commit/b5ba280f89e675ab2fbeec3e260ad2ec6b1cf546) identifies [041deeb](https://github.com/sunnypilot/sunnypilot/commit/041deebcaac5747be87fad70ce600a896f50c1e1) as its source. This branch starts at that source revision so the software and Panda firmware can be built together.
 - The first fork commit imports the unchanged [opendbc tree](https://github.com/sunnypilot/opendbc/tree/4009e8248ad44629c3fc2343e57a317c58772910) from the staging source. The next commit contains the port. Other submodules remain pinned.
-- Honda AnglePTM protocol, controller, EPS feedback, timing and safety rules are adapted from [Honda-ATM-Testing-pbm at f182881](https://github.com/pinakiitkgp/openpilot/tree/f182881d11bee5de79203d392b9b11d344258319). The port keeps sunnypilot MADS, braking, cruise and longitudinal control. It excludes StarPilot AOL, radar modifications and settings for unrelated EPS types.
+- Honda AnglePTM protocol, controller, EPS feedback, timing and safety rules are adapted from [Honda-ATM-Testing-pbm at f182881](https://github.com/pinakiitkgp/openpilot/tree/f182881d11bee5de79203d392b9b11d344258319). The angle port keeps sunnypilot MADS and the original longitudinal defaults. The separate [Honda longitudinal options](HONDA_LONGITUDINAL.md) include experimental CR-V radar support.
 
 ## Controls
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+from openpilot.nrdr.features.radar.radar import NrdrRadar, is_honda_bosch_a_radar
 import numpy as np
 from collections import deque
 from typing import Any
@@ -198,6 +199,7 @@ class RadarD:
 
     self.current_time = 0.0
     self.tracks: dict[int, Track] = {}
+    self.bosch_a_policy = None
     self.kalman_params = KalmanParams(DT_MDL)
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
 
@@ -209,6 +211,12 @@ class RadarD:
     self.radar_state_valid = False
 
     self.ready = False
+    if is_honda_bosch_a_radar(CP):
+      from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ
+      from openpilot.nrdr.features.radar.bosch_a_lead_policy import BoschALeadPolicy
+      self.nrdr = NrdrRadar(CP)
+      self.bosch_a_policy = BoschALeadPolicy()
+      self.kalman_params = KalmanParams(1.0 / BOSCH_A_FREQ_HZ)
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
@@ -218,24 +226,27 @@ class RadarD:
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
 
-    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
+    if self.bosch_a_policy is not None:
+      self.bosch_a_policy.update_tracks(sm, rr, self)
+    else:
+      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
 
-    # *** remove missing points from meta data ***
-    for ids in list(self.tracks.keys()):
-      if ids not in ar_pts:
-        self.tracks.pop(ids, None)
+      # *** remove missing points from meta data ***
+      for ids in list(self.tracks.keys()):
+        if ids not in ar_pts:
+          self.tracks.pop(ids, None)
 
-    # *** compute the tracks ***
-    for ids in ar_pts:
-      rpt = ar_pts[ids]
+      # *** compute the tracks ***
+      for ids in ar_pts:
+        rpt = ar_pts[ids]
 
-      # align v_ego by a fixed time to align it with the radar measurement
-      v_lead = rpt[2] + self.v_ego_hist[0]
+        # align v_ego by a fixed time to align it with the radar measurement
+        v_lead = rpt[2] + self.v_ego_hist[0]
 
-      # create the track if it doesn't exist or it's a new track
-      if ids not in self.tracks:
-        self.tracks[ids] = Track(ids, v_lead, self.kalman_params)
-      self.tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead)
+        # create the track if it doesn't exist or it's a new track
+        if ids not in self.tracks:
+          self.tracks[ids] = Track(ids, v_lead, self.kalman_params)
+        self.tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead)
 
     # *** publish radarState ***
     self.radar_state_valid = sm.all_checks()
@@ -256,6 +267,25 @@ class RadarD:
           self.lead_prob_filters[i].x = lead_prob
         else:
           self.lead_prob_filters[i].update(lead_prob)
+
+      if self.bosch_a_policy is not None:
+        lead_one, lead_two = self.bosch_a_policy.leads(sm, self, model_v_ego)
+        self.radar_state.leadOne = lead_one
+        self.radar_state.leadTwo = lead_two
+        for i, lead_dict in enumerate((lead_one, lead_two)):
+          self.nrdr.record_strict_match(
+            i, self.tracks, leads_v3[i], self.v_ego, self.ready, self.lead_prob_filters[i].x, lead_dict,
+          )
+        self.nrdr.set_fcw_authority(
+          self.radar_state, (lead_one, lead_two),
+          (self.lead_prob_filters[0].x, self.lead_prob_filters[1].x),
+        )
+        # leadTwo on leadOne's radar track bypasses the leadOne-only bounds (bound_implausible_drop); publish it as no-lead
+        # (Biscuit-Labs a2 s50 t3025.7 track 24). Last, so the strict-match record and FCW authority above see both slots.
+        if (lead_one.get('present') and lead_one.get('radar') and lead_two.get('present') and lead_two.get('radar') and
+            lead_one.get('radarTrackId') == lead_two.get('radarTrackId')):
+          self.radar_state.leadTwo = {'present': False}
+        return
 
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
                                           self.CP, self.CP_SP, low_speed_override=True)
@@ -285,7 +315,10 @@ def main() -> None:
   cloudlog.info("radard got CarParamsSP")
 
   # *** setup messaging
-  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
+  # carStateSP is an optional status companion. All radarTracks checks remain active.
+  status_carrier = ['carStateSP'] if is_honda_bosch_a_radar(CP) else []
+  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + status_carrier, poll='modelV2',
+                           ignore_alive=status_carrier, ignore_avg_freq=status_carrier, ignore_valid=status_carrier)
   pm = messaging.PubMaster(['radarState'])
 
   RD = RadarD(CP, CP_SP, CP.radarDelay)

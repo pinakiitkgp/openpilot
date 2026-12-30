@@ -2,7 +2,7 @@ import numpy as np
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, structs
-from opendbc.car.honda import hondacan
+from opendbc.car.honda import hondacan, pbm_long
 from opendbc.car.honda.meps.angle_mode import AngleModeSender, ENGAGE_FADE_S, RAW_PER_DEG, angle_mode
 from opendbc.car.honda.meps.angle_profiles import angle_profile
 from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS, below_min_steer_speed
@@ -106,6 +106,8 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
     EpsModCarController.__init__(self, CP, CP_SP)
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.params = CarControllerParams(CP)
+    self.pbm_controller = pbm_long.controller(CP, self.params)
+    self.save_pbm_factors = None
     self.angle_sender = AngleModeSender(angle_profile(CP)) if angle_mode(CP) else None
     self.angle_settings = DEFAULT_SETTINGS
     self.CAN = hondacan.CanBus(CP)
@@ -230,11 +232,18 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
         if self.CP.flags & HondaFlags.BOSCH:
           self.accel = float(np.clip(accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
           self.gas = float(np.interp(accel, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
+          force = braking = None
+          if self.pbm_controller is not None:
+            ctrl = self.pbm_controller
+            ctrl.observe_orientation(CC.orientationNED)
+            self.accel, self.gas, force, braking = ctrl.update(CC, CS, self.accel)
+            if self.save_pbm_factors and self.frame and self.frame % 6000 == 0:
+              self.save_pbm_factors()
 
           stopping = actuators.longControlState == LongCtrlState.stopping
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
           can_sends.extend(hondacan.create_acc_commands(self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas,
-                                                        self.stopping_counter, self.CP))
+                                                        self.stopping_counter, self.CP, force, braking))
         else:
           apply_brake = np.clip(self.brake_last - wind_brake, 0.0, 1.0)
           apply_brake = int(np.clip(apply_brake * self.params.NIDEC_BRAKE_MAX, 0, self.params.NIDEC_BRAKE_MAX - 1))

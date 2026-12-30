@@ -247,6 +247,16 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
 
     // sunnypilot car specific params
     {"HyundaiLongitudinalTuning", {PERSISTENT | BACKUP, INT, "0"}},
+    {"PbmLongMode", {PERSISTENT, INT, "0"}},
+    {"PbmRadar", {PERSISTENT, BOOL, "0"}},
+    {"PbmEcon", {PERSISTENT, BOOL, "0"}},
+    {"PbmAccOnly", {PERSISTENT, BOOL, "0"}},
+    {"ExperimentalModeSetSpeed", {PERSISTENT, BOOL, "0"}},
+    {"PbmCurve", {PERSISTENT, BOOL, "0"}},
+    {"PbmStandstillGapCm", {PERSISTENT, INT, "0"}},
+    {"PbmCruiseScale", {PERSISTENT, INT, "100"}},
+    {"PbmMvlFactors", {PERSISTENT, JSON}},
+    {"PbmBoschFactors", {PERSISTENT, JSON}},
     {"HondaMepsAngleMode", {PERSISTENT, BOOL, "0"}},
     {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "170"}},
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},

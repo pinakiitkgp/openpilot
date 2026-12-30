@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from openpilot.cereal import custom
 from opendbc.car.structs import car
+from opendbc.car.honda import pbm_long
+from opendbc.car.honda.values import HondaFlags
 from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, config_realtime_process
@@ -8,6 +10,17 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 import openpilot.cereal.messaging as messaging
+
+
+def make_longitudinal_planner(CP, CP_SP):
+  if pbm_long.enabled(CP):
+    from openpilot.nrdr.features.longitudinal.policy import mvl_longitudinal_enabled
+    if mvl_longitudinal_enabled(CP):
+      from openpilot.nrdr.features.longitudinal.mvl_planner import MvlLongitudinalPlanner
+      return MvlLongitudinalPlanner(CP, CP_SP)
+    from openpilot.nrdr.features.longitudinal.planner import LongitudinalPlanner as NrdrPlanner
+    return NrdrPlanner(CP, CP_SP)
+  return LongitudinalPlanner(CP, CP_SP)
 
 
 def main():
@@ -23,13 +36,15 @@ def main():
   cloudlog.info("plannerd got CarParamsSP")
 
   gps_location_service = get_gps_location_service(params)
-  ignore_services = ["liveMapDataSP", "carStateSP", "selfdriveStateSP", gps_location_service]
+  # Only Bosch-A turn-off coasting consumes raw tracks. radarState still carries health checks.
+  radar = ['radarTracks'] if pbm_long.enabled(CP) and not CP.radarUnavailable and not CP.flags & HondaFlags.MVL_LONGITUDINAL else []
+  ignore_services = radar + ["liveMapDataSP", "carStateSP", "selfdriveStateSP", gps_location_service]
 
   ldw = LaneDepartureWarning()
-  longitudinal_planner = LongitudinalPlanner(CP, CP_SP)
+  longitudinal_planner = make_longitudinal_planner(CP, CP_SP)
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'longitudinalPlanSP'])
   sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState', 'vehicleParameters',
-                            'liveMapDataSP', 'carStateSP', 'selfdriveStateSP', gps_location_service],
+                            'liveMapDataSP', 'carStateSP', 'selfdriveStateSP', gps_location_service] + radar,
                            poll='modelV2', ignore_alive=ignore_services, ignore_avg_freq=ignore_services, ignore_valid=ignore_services)
 
   while True:

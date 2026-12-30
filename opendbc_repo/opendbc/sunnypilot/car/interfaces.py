@@ -115,6 +115,8 @@ def setup_interfaces(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
   params_dict = {k: v for param in params_list for k, v in param.items()}
 
   if CP.brand == "honda":
+    from opendbc.car.honda.pbm_long import configure
+    configure(CP, params_dict)
     apply_angle_mode(CP, params_dict.get(ANGLE_MODE_PARAM) in (True, "1", b"1"))
 
   _initialize_custom_longitudinal_tuning(CI, CP, CP_SP, params_dict)

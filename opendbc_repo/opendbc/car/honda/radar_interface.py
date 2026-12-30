@@ -2,7 +2,7 @@
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.interfaces import RadarInterfaceBase
-from opendbc.car.honda.values import DBC
+from opendbc.car.honda.values import DBC, HONDA_BOSCH_A
 
 
 def _create_nidec_can_parser(car_fingerprint):
@@ -17,9 +17,23 @@ class RadarInterface(RadarInterfaceBase):
     self.radar_fault = False
     self.radar_wrong_config = False
 
-    # Nidec only. With Bosch radar we're only steering for now, so radard gets no points
+    # Bosch-A uses the camera-side object feed. Nidec keeps its original parser.
+    self.bosch_a = None
+    self.v_ego = None
+    if not CP.radarUnavailable and CP.carFingerprint in HONDA_BOSCH_A:
+      from opendbc.car.honda.bosch_a_radar import BoschARadar
+      self.bosch_a = BoschARadar(CP, CP_SP)
+      self.rcp = self.bosch_a.rcp
+      self.trigger_msg = self.bosch_a.trigger_msg
+      return
     self.rcp = None if CP.radarUnavailable else _create_nidec_can_parser(CP.carFingerprint)
     self.trigger_msg = 0x445
+
+  def update(self, can_strings):
+    if self.bosch_a is not None:
+      self.bosch_a.v_ego = self.v_ego
+      return self.bosch_a.update(can_strings)
+    return super().update(can_strings)
 
   def _update(self, rcp, updated_messages):
     ret = structs.RadarData()

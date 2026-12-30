@@ -93,6 +93,11 @@ class HondaFlags(IntFlag):
   BOSCH_TJA_CONTROL = 4096
   EPS_MODIFIED = 8192  # verified angle-image identity
   MEPS_ANGLE_MODE = 262144
+  PBM_LONG = 1 << 19
+  MVL_LONGITUDINAL = 1 << 20
+  PBM_ECON = 1 << 21
+  PBM_CURVE = 1 << 22
+  PBM_ACC_ONLY = 1 << 23
 
 
 # Car button codes
@@ -233,7 +238,8 @@ class CAR(Platforms):
     [HondaCarDocs("Honda CR-V 2017-22", min_steer_speed=15. * CV.MPH_TO_MS)],
     # steerRatio: 12.3 is spec end-to-end
     CarSpecs(wheelbase=2.66, steerRatio=16.0, centerToFrontRatio=0.41, tireStiffnessFactor=0.677),
-    {Bus.pt: 'honda_civic_hatchback_ex_2017_can_generated', Bus.body: 'honda_crv_ex_2017_body_generated'},
+    {Bus.pt: 'honda_civic_hatchback_ex_2017_can_generated', Bus.body: 'honda_crv_ex_2017_body_generated',
+     Bus.radar: 'honda_bosch_a_radar'},
     flags=HondaFlags.BOSCH_ALT_BRAKE,
   )
   HONDA_CRV_6G = HondaBoschCANFDPlatformConfig(
@@ -515,3 +521,6 @@ FW_QUERY_CONFIG = FwQueryConfig(
     # (Ecu.unknown, 0x18DAB3F1, None),
   ],
 )
+
+# Only the CR-V is admitted by the PBM selector.
+HONDA_BOSCH_A = frozenset((CAR.HONDA_CRV_5G,))

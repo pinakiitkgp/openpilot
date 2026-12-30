@@ -329,6 +329,16 @@ typedef struct {
 
   RxStatus rx_status[MAX_RX_CHECKS];  // dynamic state of current_safety_config.rx_checks
 
+  // Honda AnglePTM state must be independent for each redundant safety copy.
+  uint32_t honda_angle_meas_ts;
+  uint32_t honda_angle_status_ts;
+  uint32_t honda_angle_speed_ts;
+  uint32_t honda_angle_eps_ts;
+  bool honda_angle_aligned;
+  bool honda_angle_status_ready;
+  bool honda_angle_eps_ready;
+  bool honda_angle_speed_seen;
+  bool honda_angle_tracking;
   uint32_t honda_brake;
   bool honda_brake_switch_prev;
   bool honda_fwd_brake;

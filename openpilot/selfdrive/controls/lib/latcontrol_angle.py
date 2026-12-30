@@ -1,5 +1,6 @@
 import math
 
+from opendbc.car.honda.meps.angle_mode import angle_mode
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 
@@ -11,7 +12,7 @@ class LatControlAngle(LatControl):
   def __init__(self, CP, CP_SP, CI, dt):
     super().__init__(CP, CP_SP, CI, dt)
     self.sat_check_min_speed = 5.
-    self.use_steer_limited_by_safety = CP.brand in ("tesla", "hyundai")
+    self.use_steer_limited_by_safety = CP.brand in ("tesla", "hyundai") or angle_mode(CP)
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, calibrated_pose, curvature_limited, lat_delay):
     angle_log = log.ControlsState.LateralAngleState.new_message()

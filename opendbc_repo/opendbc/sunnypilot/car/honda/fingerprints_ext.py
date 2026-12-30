@@ -42,6 +42,7 @@ FW_VERSIONS_EXT = {
     ],
     (Ecu.eps, 0x18da30f1, None): [
       b'39990-TRW-A020\x00\x00',
+      b'39990+TRW+A020\x00\x00',
       b'39990-TRW,A020\x00\x00',  # modified firmware
       b'39990,TRW,A020\x00\x00',  # extra modified firmware
     ],

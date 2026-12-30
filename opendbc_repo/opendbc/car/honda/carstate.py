@@ -5,6 +5,11 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.hondacan import CanBus
+from opendbc.car.honda.meps.angle_mode import angle_mode
+from opendbc.car.honda.meps.cal_status import EpsCalStatus
+from opendbc.car.honda.meps.linear_angle import LinearAngle
+from opendbc.car.honda.meps.modified_eps import (ANGLE_OVERRIDE_START_TORQUE, ANGLE_OVERRIDE_END_TORQUE, SteeringPressedHysteresis,
+                                                  angle_mode_threshold, steering_pressed_threshold)
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
                                                  GearShifter, CarControllerParams
 from opendbc.car.interfaces import CarStateBase
@@ -23,6 +28,9 @@ class CarState(CarStateBase, CarStateExt):
   def __init__(self, CP, CP_SP):
     CarStateBase.__init__(self, CP, CP_SP)
     CarStateExt.__init__(self, CP, CP_SP)
+    self.eps_cal_status = EpsCalStatus(CP)
+    self.linear_angle = LinearAngle(angle_mode(CP))
+    self.angle_press = SteeringPressedHysteresis()
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
 
     if CP.transmissionType != TransmissionType.manual:
@@ -163,7 +171,18 @@ class CarState(CarStateBase, CarStateExt):
     ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1e-5
 
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
-    ret.steeringPressed = abs(ret.steeringTorque) > STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
+    if angle_mode(self.CP):
+      start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), ret.steeringAngleDeg)
+      end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), ret.steeringAngleDeg)
+      ret.steeringPressed = self.angle_press.update(ret.steeringTorque, start, end)
+      status_fault = self.eps_cal_status.update(cp)
+      angle_fault = self.linear_angle.update(cp, self.eps_cal_status.build_id)
+      if status_fault or angle_fault or steer_status == "NO_TORQUE_ALERT_2":
+        ret.steerFaultTemporary = True
+      if self.linear_angle.latched:
+        ret.steeringAngleDeg = self.linear_angle.angle_deg
+    else:
+      ret.steeringPressed = abs(ret.steeringTorque) > STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
 
     if self.CP.flags & HondaFlags.BOSCH:
       # The PCM always manages its own cruise control state, but doesn't publish it
@@ -238,8 +257,9 @@ class CarState(CarStateBase, CarStateExt):
     return ret, ret_sp
 
   def get_can_parsers(self, CP, CP_SP):
+    messages = [("EPS_CAL_STATUS", 50), ("EPS_LINEAR_ANGLE", 100)] if angle_mode(CP) else []
     parsers = {
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).pt),
+      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], messages, CanBus(CP).pt),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).camera),
     }
     if CP.flags & HondaFlags.HAS_BSM:

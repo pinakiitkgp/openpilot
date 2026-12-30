@@ -3,6 +3,10 @@ import numpy as np
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, structs
 from opendbc.car.honda import hondacan
+from opendbc.car.honda.meps.angle_mode import AngleModeSender, ENGAGE_FADE_S, RAW_PER_DEG, angle_mode
+from opendbc.car.honda.meps.angle_profiles import angle_profile
+from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS, below_min_steer_speed
+from opendbc.car.honda.meps.protocol import V3_DRIVE, V3_STANDBY
 from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams
 from opendbc.car.interfaces import CarControllerBase
 
@@ -102,6 +106,8 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
     EpsModCarController.__init__(self, CP, CP_SP)
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.params = CarControllerParams(CP)
+    self.angle_sender = AngleModeSender(angle_profile(CP)) if angle_mode(CP) else None
+    self.angle_settings = DEFAULT_SETTINGS
     self.CAN = hondacan.CanBus(CP)
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
 
@@ -135,6 +141,8 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
     # *** rate limit steer ***
     limited_torque = rate_limit(actuators.torque, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                 self.params.STEER_DELTA_UP * DT_CTRL)
+    if self.angle_sender is not None:
+      limited_torque = 0.0
     self.last_torque = limited_torque
 
     # *** apply brake hysteresis ***
@@ -162,7 +170,19 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
         can_sends.append(make_tester_present_msg(0x18DAB0F1, 1, suppress_response=True))
 
     # Send steering command.
-    can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control))
+    if self.angle_sender is None:
+      can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control))
+    else:
+      settings = self.angle_settings
+      state = CS.out
+      active = CC.latActive and not below_min_steer_speed(state.vEgo, settings.min_steer_speed_mph)
+      ready = (CS.eps_cal_status.angle_ready and CS.linear_angle.steer_ok and state.canValid
+               and not state.steerFaultTemporary and not state.steerFaultPermanent)
+      raw, sent = self.angle_sender.update(active, actuators.steeringAngleDeg, state.steeringAngleDeg, state.vEgo, ready,
+                                           state.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
+                                           driver_pressed=state.steeringPressed, override_follow=settings.override_follow)
+      CS.eps_cal_status.note_angle_request(sent, raw / RAW_PER_DEG)
+      can_sends.append(hondacan.create_steering_control_v3(self.packer, self.CAN, raw, V3_DRIVE if sent else V3_STANDBY))
 
     # wind brake from air resistance decel at high speed
     wind_brake = np.interp(CS.out.vEgo, [0.0, 2.3, 35.0], [0.001, 0.002, 0.15])
@@ -262,6 +282,8 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
     new_actuators.brake = self.brake
     new_actuators.torque = self.last_torque
     new_actuators.torqueOutputCan = apply_torque
+    if self.angle_sender is not None:
+      new_actuators.steeringAngleDeg = self.angle_sender.out_angle
 
     self.frame += 1
     return new_actuators, can_sends

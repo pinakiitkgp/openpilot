@@ -7,6 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 from typing import Any
 
 from opendbc.car import structs
+from opendbc.car.honda.meps.angle_mode import angle_mode
+from opendbc.car.honda.meps.modified_eps import ModifiedEpsSettings
 from opendbc.car.interfaces import CarInterfaceBase
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -88,7 +90,21 @@ def _cleanup_unsupported_params(CP: structs.CarParams, CP_SP: structs.CarParamsS
   set_speed_limit_assist_availability(CP, CP_SP, params)
 
 
+def honda_setting(params, key: str, default: int, maximum: int) -> int:
+  try:
+    value = params.get(key, return_default=True)
+  except (ValueError, RuntimeError, TypeError, OverflowError):
+    return default
+  return min(value, maximum) if type(value) is int and value >= 0 else default
+
+
 def setup_interfaces(CI: CarInterfaceBase, params: Params | None = None) -> None:
+  if angle_mode(CI.CP) and CI.CC is not None:
+    params = params if params is not None else Params()
+    CI.CC.angle_settings = ModifiedEpsSettings(
+      min_steer_speed_mph=honda_setting(params, "HondaMinSteerSpeed", 1, 45),
+      angle_rate_limit_deg_s=honda_setting(params, "HondaEpsAngleRateLimit", 170, 170),
+    )
   enforce_torque = _enforce_torque_lateral_control(CI.CP, params)
   nnlc_enabled = _initialize_neural_network_lateral_control(CI.CP, CI.CP_SP, params)
   _initialize_intelligent_cruise_button_management(CI.CP, CI.CP_SP, params)
@@ -103,7 +119,7 @@ def setup_interfaces(CI: CarInterfaceBase, params: Params | None = None) -> None
 
 
 def initialize_params(params) -> list[dict[str, Any]]:
-  keys: list = []
+  keys: list = ["HondaMepsAngleMode"]
 
   # hyundai
   keys.extend([

@@ -72,7 +72,13 @@ static int HONDA_GET_INTERCEPTOR(const CANPacket_t *msg) {
   return (int)avg;
 }
 
+#include "opendbc/safety/modes/honda_angle.h"
+
 static void honda_rx_hook(const CANPacket_t *msg) {
+  if (GET_FLAG(safety_setup.current_safety_param, HONDA_PARAM_ANGLE) && (msg->bus == honda_get_pt_bus())) {
+    honda_angle_rx(msg);
+  }
+
   const bool pcm_cruise = ((safety_setup.honda_hw == HONDA_BOSCH) && !safety_setup.honda_bosch_long) || ((safety_setup.honda_hw == HONDA_NIDEC) && !safety_setup.enable_gas_interceptor);
   unsigned int pt_bus = honda_get_pt_bus();
 
@@ -273,7 +279,15 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
   }
 
   // STEER: safety check
-  if ((msg->addr == 0xE4U) || (msg->addr == 0x194U)) {
+  if (GET_FLAG(safety_setup.current_safety_param, HONDA_PARAM_ANGLE) && ((msg->addr == 0xE4U) || (msg->addr == 0x194U))) {
+    if ((msg->addr != 0xE4U) || honda_angle_tx_violation(msg)) {
+      tx = false;
+    }
+  } else if ((msg->addr == 0xE4U) || (msg->addr == 0x194U)) {
+    // Never allow angle protocol markers in the stock torque configuration.
+    if ((msg->addr == 0xE4U) && ((msg->data[2] & 0x0CU) == 0x0CU)) {
+      tx = false;
+    }
     if (!(safety.controls_allowed || safety.controls_allowed_lateral)) {
       bool steer_applied = (msg->data[0] | msg->data[1]) != 0U;
       if (steer_applied) {
@@ -386,6 +400,33 @@ static safety_config honda_nidec_init(uint16_t param) {
     SET_TX_MSGS(HONDA_N_INTERCEPTOR_TX_MSGS, ret);
   }
 
+  if (GET_FLAG(param, HONDA_PARAM_ANGLE)) {
+    // Keep the stock brake, interceptor and SCM checks in every configuration.
+    #define HONDA_ANGLE_NIDEC_CONFIG(name, common, extra) \
+      static const RxCheck name[] = { \
+        common(0) \
+        {.msg = {{0x1FA, 2, 8, 50U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}}, \
+        extra \
+        HONDA_ANGLE_RX_CHECKS(0) \
+      }
+
+    HONDA_ANGLE_NIDEC_CONFIG(normal, HONDA_COMMON_RX_CHECKS, );
+    HONDA_ANGLE_NIDEC_CONFIG(alt, HONDA_COMMON_NO_SCM_FEEDBACK_RX_CHECKS, );
+    HONDA_ANGLE_NIDEC_CONFIG(interceptor, HONDA_COMMON_RX_CHECKS, HONDA_GAS_INTERCEPTOR_ADDR_CHECK);
+    HONDA_ANGLE_NIDEC_CONFIG(alt_interceptor, HONDA_COMMON_NO_SCM_FEEDBACK_RX_CHECKS, HONDA_GAS_INTERCEPTOR_ADDR_CHECK);
+    #undef HONDA_ANGLE_NIDEC_CONFIG
+    if (safety_setup.enable_gas_interceptor) {
+      if (enable_nidec_alt) {
+        SET_RX_CHECKS(alt_interceptor, ret);
+      } else {
+        SET_RX_CHECKS(interceptor, ret);
+      }
+    } else if (enable_nidec_alt) {
+      SET_RX_CHECKS(alt, ret);
+    } else {
+      SET_RX_CHECKS(normal, ret);
+    }
+  }
   return ret;
 }
 
@@ -501,6 +542,22 @@ static safety_config honda_bosch_init(uint16_t param) {
       SET_TX_MSGS(HONDA_BOSCH_LONG_TX_MSGS, ret);
     } else {
       SET_TX_MSGS(HONDA_BOSCH_TX_MSGS, ret);
+    }
+  }
+  if (GET_FLAG(param, HONDA_PARAM_ANGLE) && (honda_get_pt_bus() == 1U)) {
+    static const RxCheck angle_rx[] = {
+      HONDA_COMMON_RX_CHECKS(1)
+      HONDA_ANGLE_RX_CHECKS(1)
+    };
+    static const RxCheck angle_alt_brake_rx[] = {
+      HONDA_COMMON_RX_CHECKS(1)
+      HONDA_ALT_BRAKE_ADDR_CHECK(1)
+      HONDA_ANGLE_RX_CHECKS(1)
+    };
+    if (safety_setup.honda_alt_brake_msg) {
+      SET_RX_CHECKS(angle_alt_brake_rx, ret);
+    } else {
+      SET_RX_CHECKS(angle_rx, ret);
     }
   }
   return ret;

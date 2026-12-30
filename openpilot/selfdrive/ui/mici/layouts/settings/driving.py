@@ -1,13 +1,57 @@
 from openpilot.cereal import log
 
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl, BigMultiParamToggle
+from openpilot.selfdrive.ui.sunnypilot.honda_angle import MODE_DESCRIPTION, MODE_KEY, OPTIONS, available
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import InitialCruiseSpeedButton
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
+
+
+def can_edit_angle() -> bool:
+  return available(ui_state.CP) and ui_state.is_offroad() and not ui_state.engaged
+
+
+class AngleValuePicker(NavScroller):
+  def __init__(self, option, refresh):
+    super().__init__()
+    current = ui_state.params.get(option.key, return_default=True)
+
+    def select(value):
+      if can_edit_angle():
+        ui_state.params.put(option.key, value, block=True)
+      self.dismiss(refresh)
+
+    buttons = []
+    for value in range(0, option.maximum + 1, option.step):
+      btn = BigButton(option.label(value), "selected" if value == current else "")
+      btn.set_enabled(can_edit_angle)
+      btn.set_click_callback(lambda v=value: select(v))
+      buttons.append(btn)
+    self._scroller.add_widgets(buttons)
+
+
+class HondaAngleLayout(NavScroller):
+  def __init__(self):
+    super().__init__()
+    self.mode = BigParamControl("angle mode", MODE_KEY, description=MODE_DESCRIPTION)
+    self.mode.set_enabled(can_edit_angle)
+    self.buttons = []
+    for option in OPTIONS:
+      btn = BigButton(option.title.lower(), scroll=True, description=option.description + " Applies on the next car start.")
+      btn.set_click_callback(lambda o=option: gui_app.push_widget(AngleValuePicker(o, self.refresh)))
+      btn.set_enabled(can_edit_angle)
+      self.buttons.append(btn)
+    self._scroller.add_widgets([self.mode, *self.buttons])
+    self.refresh()
+
+  def refresh(self):
+    self.mode.refresh()
+    for btn, option in zip(self.buttons, OPTIONS, strict=True):
+      btn.set_value(option.label(ui_state.params.get(option.key, return_default=True)))
 
 
 class DrivingLayoutMici(NavScroller):
@@ -30,8 +74,14 @@ class DrivingLayoutMici(NavScroller):
                                                    "Disable to use your car's stock driver assistance.")
 
 
+    angle = BigButton("Honda angle", description=MODE_DESCRIPTION)
+    angle.set_visible(lambda: available(ui_state.CP))
+    angle.set_enabled(can_edit_angle)
+    angle.set_click_callback(lambda: gui_app.push_widget(HondaAngleLayout()))
+
     self._scroller.add_widgets([
       self._personality_toggle,
+      angle,
       self._initial_cruise_speed,
       always_on_dm_toggle,
       ldw_toggle,

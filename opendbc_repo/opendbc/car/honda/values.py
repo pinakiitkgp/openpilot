@@ -67,6 +67,7 @@ class HondaSafetyFlags(IntFlag):
   NIDEC_ALT = 4
   RADARLESS = 8
   BOSCH_CANFD = 16
+  ANGLE = 4096
 
 
 class HondaFlags(IntFlag):
@@ -90,6 +91,8 @@ class HondaFlags(IntFlag):
   HAS_BSM = 1024  # blind spot monitoring
   HYBRID = 2048
   BOSCH_TJA_CONTROL = 4096
+  EPS_MODIFIED = 8192  # verified angle-image identity
+  MEPS_ANGLE_MODE = 262144
 
 
 # Car button codes

@@ -6,6 +6,7 @@ import capnp
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.honda.meps.angle_mode import angle_mode
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.selfdrive.locationd.models.car_kf import CarKalman, ObservationKind, States
@@ -213,6 +214,8 @@ def retrieve_initial_vehicle_params(params: Params, CP: car.CarParams, replay: b
         # Check if car model matches
         if last_CP.carFingerprint != CP.carFingerprint:
           raise Exception("Car model mismatch")
+        if angle_mode(last_CP) != angle_mode(CP):
+          raise ValueError("Honda steering angle coordinate changed")
 
         # Check if starting values are sane
         min_sr, max_sr = 0.5 * CP.steerRatio, 2.0 * CP.steerRatio

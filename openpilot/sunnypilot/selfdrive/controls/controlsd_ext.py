@@ -38,7 +38,7 @@ class ControlsExt(ModelStateBase):
     self.pm_services_ext = ['carControlSP']
 
   def initialize_lateral_control(self, lac, CI, dt):
-    if self.CP.lateralTuning.which() == 'torque' and self.params.get("TorqueControlTune") == 0.0:
+    if self.CP.steerControlType == 'torque' and self.CP.lateralTuning.which() == 'torque' and self.params.get("TorqueControlTune") == 0.0:
       return LatControlTorqueV0(self.CP, self.CP_SP, CI, dt)
     return lac
 

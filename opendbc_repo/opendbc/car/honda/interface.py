@@ -4,6 +4,7 @@ from opendbc.car import get_safety_config, structs, uds
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.honda.hondacan import CanBus
+from opendbc.car.honda.fingerprints import FW_VERSIONS
 from opendbc.car.honda.values import CarControllerParams, HondaFlags, CAR, HondaSafetyFlags, HONDA_BOSCH, HONDA_BOSCH_CANFD, HONDA_BOSCH_RADARLESS
 from opendbc.car.honda.carcontroller import CarController
 from opendbc.car.honda.carstate import CarState
@@ -92,6 +93,16 @@ class CarInterface(CarInterfaceBase):
       # default longitudinal tuning for all hondas
       ret.longitudinalTuning.kiBP = [0., 5., 35.]
       ret.longitudinalTuning.kiV = [1.2, 0.8, 0.5]
+
+    # Do not infer a build from a part number. The live status interlock also has to pass.
+    eps = [fw for fw in car_fw if fw.ecu == "eps" and not fw.logging]
+    if any(b"+" in fw.fwVersion for fw in eps):
+      versions = FW_VERSIONS.get(candidate, {}).get((structs.CarParams.Ecu.eps, 0x18da30f1, None), ())
+      if len({fw.fwVersion for fw in eps}) == 1 and eps[0].fwVersion.startswith(b"39990+") and all(
+          fw.address == 0x18da30f1 and fw.subAddress == 0 and fw.fwVersion in versions for fw in eps):
+        ret.flags |= HondaFlags.EPS_MODIFIED.value
+      else:
+        ret.dashcamOnly = True
 
     # Disable control if EPS mod detected
     for fw in car_fw:
@@ -223,7 +234,7 @@ class CarInterface(CarInterfaceBase):
     CAN = CanBus(stock_cp, fingerprint)
 
     for fw in car_fw:
-      if fw.ecu == "eps" and b"," in fw.fwVersion:
+      if fw.ecu == "eps" and b"," in fw.fwVersion and not any(b"+" in f.fwVersion for f in car_fw if f.ecu == "eps"):
         ret.flags |= HondaFlagsSP.EPS_MODIFIED.value
         stock_cp.dashcamOnly = False
 

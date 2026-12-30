@@ -16,6 +16,7 @@ from opendbc.car.chrysler.values import ChryslerFlags
 from opendbc.car.ford.values import FordFlags
 from opendbc.car.gm.values import GMFlags
 from opendbc.car.honda.values import HondaFlags
+from opendbc.car.honda.meps.angle_mode import apply_angle_mode, ANGLE_MODE_PARAM
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.car.subaru.values import SubaruFlags
 from opendbc.car.toyota.values import ToyotaFlags, ToyotaSafetyFlags
@@ -112,6 +113,9 @@ def setup_interfaces(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
     params_list = []
 
   params_dict = {k: v for param in params_list for k, v in param.items()}
+
+  if CP.brand == "honda":
+    apply_angle_mode(CP, params_dict.get(ANGLE_MODE_PARAM) in (True, "1", b"1"))
 
   _initialize_custom_longitudinal_tuning(CI, CP, CP_SP, params_dict)
   _initialize_coop_steering(CP, CP_SP, params_dict)

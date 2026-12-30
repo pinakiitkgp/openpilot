@@ -10,6 +10,7 @@ from opendbc.car import structs
 from opendbc.car.honda import pbm_long
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.tests.test_angleptm import interface
+from opendbc.car.honda.standard_longitudinal import StandardLongitudinal
 from opendbc.car.honda.values import CAR, HondaFlags
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
@@ -59,11 +60,12 @@ def test_commands_and_disengagement(mode, tmp_path):
   ci = CarInterface(ci.CP, ci.CP_SP)
   ci.update([])
   ctrl = ci.CC.pbm_controller
-  assert (ctrl is None) == (mode == 1)
+  assert ctrl is not None
+  assert isinstance(ctrl, StandardLongitudinal) == (mode == 1)
   assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE
-  if ctrl is not None:
-    params = Params(str(tmp_path))
-    save = setup_pbm_learning(ctrl, params)
+  params = Params(str(tmp_path))
+  save = setup_pbm_learning(ctrl, params)
+  assert (save is None) == (mode == 1)
   for i in range(120):
     active = i < 100
     cc = structs.CarControl(longActive=active, enabled=active)
@@ -82,7 +84,7 @@ def test_commands_and_disengagement(mode, tmp_path):
         assert gas == -30000
       if not active:
         assert output.accel == 0.
-  if ctrl is not None:
+  if save is not None:
     save()
     saved = params.get("PbmMvlFactors" if mode == 2 else "PbmBoschFactors", block=True)
     assert len(saved) == (3 if mode == 2 else 2) and all(map(math.isfinite, saved))
@@ -158,6 +160,18 @@ def test_fused_lead_to_solver(mode, radar, acc_only, econ):
   pm = Mock()
   planner.publish(sm, pm)
   assert {c.args[0] for c in pm.send.call_args_list} == {'longitudinalPlan', 'longitudinalPlanSP'}
+  plan = pm.send.call_args_list[0].args[1].longitudinalPlan
+  if mode == 1:
+    assert plan.pbmLeadDistance == pytest.approx(planner.mpc.lead_xv_0[0, 0])
+    assert plan.allowThrottle == planner.allow_throttle
+    sm['radarState'].leadOne.present = False
+    sm['radarState'].leadTwo.present = True
+    pm.reset_mock()
+    planner.publish(sm, pm)
+    second_only = pm.send.call_args_list[0].args[1].longitudinalPlan
+    assert second_only.hasLead and second_only.pbmLeadDistance == -1.
+  else:
+    assert plan.pbmLeadDistance == -1.
   sm['radarTracks'].init('points', 0)
   rd.update(sm, sm['radarTracks'])
   assert not rd.tracks and not rd.radar_state.leadOne.radar
@@ -209,3 +223,91 @@ def test_no_gas_in_stop_state_on_grade(mode):
   _, messages = ci.apply(cc.as_reader(), structs.CarControlSP(), 0)
   acc, = [m[1] for m in messages if m[0] == 0x1df]
   assert int.from_bytes(acc[:2], "big", signed=True) == -30000
+
+
+def test_standard_learning_persistence(tmp_path):
+  params = Params(str(tmp_path))
+  ci = interface(long=True)
+  pbm_long.configure(ci.CP, {"PbmLongMode": 1})
+  ctrl = CarInterface(ci.CP, ci.CP_SP).CC.pbm_controller
+  assert setup_pbm_learning(ctrl, params) is None
+  assert not ctrl.learning
+  params.put_bool("PbmStandardLearn", True, block=True)
+  save = setup_pbm_learning(ctrl, params)
+  assert ctrl.learning
+  ci.update([])
+  ci.CS.out.vEgo = 22.4
+  cc = structs.CarControl(enabled=True, longActive=True)
+  cc.actuators.longControlState = 'pid'
+  for _ in range(40):
+    ctrl.update(cc, ci.CS, 0.05)
+  assert ctrl.learner.raw_gasfactor > ctrl.learner.gasfactor > 1.
+  assert ctrl.learner.raw_windfactor > ctrl.learner.windfactor > 1.
+  assert ctrl.learner.gasalpha == 0.  # At 22.4 m/s, drag puts the command outside the low-force window.
+  ci.CS.out.vEgo = 10.
+  ctrl.update(cc, ci.CS, 0.05)
+  assert ctrl.learner.gasalpha > 0.
+  save()
+  record = params.get("PbmStandardFactors", block=True)
+  assert record == ctrl.calibration()
+  assert params.get("PbmMvlFactors") is None and params.get("PbmBoschFactors") is None
+  params.put_bool("PbmStandardLearn", False, block=True)
+  restored = CarInterface(ci.CP, ci.CP_SP).CC.pbm_controller
+  assert setup_pbm_learning(restored, params) is None
+  assert restored.learner.gasfactor == ctrl.learner.raw_gasfactor
+  assert restored.learner.windfactor == ctrl.learner.raw_windfactor
+  for _ in range(100):
+    restored.update(cc, ci.CS, 0.05)
+  assert restored.calibration() == record
+
+
+@pytest.mark.parametrize("personality,maximum", [(0, .4), (1, .25), (2, .1), (3, None)])
+def test_standard_boost_personalities_and_stop(personality, maximum):
+  from openpilot.nrdr.features.longitudinal.standard_accel_boost import AccelBoostSP
+
+  boost = AccelBoostSP()
+  sm = simulated_messages()
+  md = sm['modelV2']
+  md.meta.disengagePredictions.brakePressProbs = [0., 0.]
+  md.meta.disengagePredictions.gasPressProbs = [1., 1.]
+  for _ in range(60):
+    boosted = boost.update(sm, 0., personality)
+  if maximum is not None:
+    assert boosted == pytest.approx(maximum)
+  else:
+    assert 0. < boosted < .1
+  md.action.shouldStop = True
+  assert boost.update(sm, -.15, personality) == -.15
+  assert boost.total_boost == 0.
+  md.action.shouldStop = False
+  md.action.desiredCurvature = 0.1
+  assert boost.update(sm, 0., personality) == 0.
+  md.action.desiredCurvature = 0.
+  md.meta.disengagePredictions.gasPressProbs = [0., math.nan]
+  assert boost.update(sm, 0., personality) == 0.
+
+
+def test_standard_boost_yields_to_set_speed_assist(monkeypatch):
+  from openpilot.nrdr.features.longitudinal import planner as nrdr_planner
+
+  params = Mock()
+  params.get_bool.return_value = True
+  monkeypatch.setattr(nrdr_planner, "Params", lambda: params)
+  ci = interface(long=True)
+  pbm_long.configure(ci.CP, {"PbmLongMode": 1})
+  planner = make_longitudinal_planner(ci.CP, convert_to_capnp(ci.CP_SP))
+  params.get_bool.assert_called_once_with("PbmStandardBoost")
+  sm = simulated_messages()
+  sm['modelV2'].meta.disengagePredictions.brakePressProbs = [0., 0.]
+  sm['modelV2'].meta.disengagePredictions.gasPressProbs = [1., 1.]
+  sm['controlsState'].longControlState = 'off'
+  planner.update(sm)
+  sm['controlsState'].longControlState = 'pid'
+  planner.update(sm)
+  assert planner.standard_boost.total_boost > 0.
+  planner.e2e_set_speed.enabled = True
+  planner.update(sm)
+  assert planner.standard_boost.total_boost == 0.
+  pbm_long.configure(ci.CP, {"PbmLongMode": 3})
+  bosch = make_longitudinal_planner(ci.CP, convert_to_capnp(ci.CP_SP))
+  assert bosch.standard_boost is None

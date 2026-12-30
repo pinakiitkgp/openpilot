@@ -99,6 +99,19 @@ def honda_setting(params, key: str, default: int, maximum: int) -> int:
 
 
 def setup_pbm_learning(ctrl, params):
+  from opendbc.car.honda.standard_longitudinal import StandardLongitudinal
+
+  if isinstance(ctrl, StandardLongitudinal):
+    # Keep the complete versioned record in one atomic parameter. Standard reuses
+    # the last calibration and only updates it if learning was explicitly enabled.
+    key = "PbmStandardFactors"
+    try:
+      ctrl.load_calibration(params.get(key))
+    except (ValueError, RuntimeError, TypeError, OverflowError):
+      pass
+    ctrl.learning = params.get_bool("PbmStandardLearn")
+    return (lambda: params.put(key, ctrl.calibration())) if ctrl.learning else None
+
   # Separate records prevent one controller's calibration leaking into the other.
   mvl = hasattr(ctrl, "gasalpha")
   key = "PbmMvlFactors" if mvl else "PbmBoschFactors"

@@ -52,6 +52,7 @@ class LongControl:
     self.pid = PIDController(0.0, (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
                              rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
+    self.pbm_standard = pbm_long.standard_enabled(CP)
     self.pbm_stop = pbm_long.enabled(CP) and not (CP.flags & HondaFlags.MVL_LONGITUDINAL)
     self.drel_window = deque(maxlen=10)
     self.drel_filtered = math.inf

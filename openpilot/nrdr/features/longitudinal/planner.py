@@ -1,12 +1,14 @@
-from opendbc.car.honda.values import HondaFlags
 import math
 import time
 import numpy as np
 
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner as StagingPlanner
+from opendbc.car.honda.pbm_long import standard_enabled
+from opendbc.car.honda.values import HondaFlags
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -17,6 +19,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.nrdr.features.longitudinal.standard_accel_boost import AccelBoostSP
 from openpilot.nrdr.features.longitudinal.curve_speed import CurveSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController
@@ -141,6 +144,8 @@ class LongitudinalPlanner(StagingPlanner):
     self.dt = dt
     self.allow_throttle = True
     self.e2e_set_speed = E2ESetSpeedController(dt=dt)
+    self.pbm_standard = standard_enabled(CP)
+    self.standard_boost = AccelBoostSP() if self.pbm_standard and Params().get_bool("PbmStandardBoost") else None
     self.curve_speed = CurveSpeed(dt) if CP.flags & HondaFlags.PBM_CURVE else None
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -152,6 +157,13 @@ class LongitudinalPlanner(StagingPlanner):
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
+
+  def _fill_control_fields(self, plan, sm):
+    super()._fill_control_fields(plan, sm)
+    if self.pbm_standard:
+      plan.allowThrottle = bool(self.allow_throttle)
+      if sm['radarState'].leadOne.present:
+        plan.pbmLeadDistance = float(self.mpc.lead_xv_0[0, 0])
 
   def _update_curve_speed(self):
     # Keep the NRDR controller selected at startup. SCC vision has priority below.
@@ -295,6 +307,15 @@ class LongitudinalPlanner(StagingPlanner):
                                      a_min=A_FORCE_DECEL_MIN if force_slow_decel else a_cruise_min)
     cruise_should_stop = (bool(v_ego < self.nrdr.v_ego_stopping and self.a_cruise < 0.1)
                           if self.nrdr is not None else should_stop(v_ego, self.a_cruise))
+
+    if self.standard_boost is not None:
+      # Never stack model acceleration adjustments, even during assist fade-out.
+      if (self.e2e_set_speed.enabled or self.e2e_set_speed.lift > 0. or not is_e2e or reset_state or
+          output_should_stop_mpc or cruise_should_stop or force_slow_decel or not sm['carControl'].longActive or
+          sm['carControl'].cruiseControl.override or sm['carState'].brakePressed or sm['carState'].gasPressed):
+        self.standard_boost.reset()
+      else:
+        output_a_target_e2e = self.standard_boost.update(sm, output_a_target_e2e, personality)
 
     if self.curve_speed is not None:
       if (is_e2e and not self.scc.vision.enabled and not reset_state and sm['carControl'].longActive and not sm['carControl'].cruiseControl.override and

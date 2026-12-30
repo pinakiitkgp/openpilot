@@ -11,7 +11,7 @@ With factory ACC, Honda retains acceleration and braking in every mode. **Receiv
 | Mode | Object feed | Planner and actuator behavior |
 |---|---|---|
 | Staging (default) | Optional | Original sunnypilot planner, cruise control and actuator path |
-| NRDR standard | Vision only | NRDR following, acceleration and stopping logic with staging Honda actuation |
+| NRDR standard | Vision only | NRDR planning and dedicated Honda gas, coast and brake commands with speed and grade compensation |
 | MVL | Optional | MVL lead planning, gas and road-load learning, grade compensation, low-speed brake correction and acceleration ramp |
 | Bosch-A | Required | NRDR planning with fused tracks, turn-off coasting, stop-and-go gap handling, learned road load, brake onset and release shaping |
 
@@ -25,6 +25,13 @@ The radar toggle defaults off. With Alpha Long, Bosch-A requests tracks automati
 - **Set speed assist** and **NRDR curve speed** default off and apply to Standard and Bosch-A with model braking enabled. The former can reduce model slowdown as it nudges acceleration toward cruise. PBM inhibits the adjustment during a stop request. The latter uses predicted turn rate and vehicle roll. Smart Cruise Control vision takes priority.
 - Standard and Bosch-A use Human Following when fresh, aligned camera and lead data qualify. Otherwise the planner extrapolates the measured lead. The donor [replay notes](../openpilot/nrdr/features/longitudinal/bosch_a/human_following.py) report two responses 1.05 s and 0.35 s later than stock ACC. Those results concern donor logs. Timing on this CR-V is unknown.
 - MVL and Bosch-A persist separate learned factors every minute. Both freeze learning on pedal override. The Bosch-A brake compensation includes Civic-derived coefficients that require independent CR-V validation. All three modes inhibit positive gas while stopping and preserve staging's forward-collision warning probability criterion.
+
+## NRDR Standard compensation
+
+Standard applies compensation automatically. At 50 Hz the controller adds speed-dependent road load, road grade and a small calibrated offset to the requested acceleration. The wind factor scales an estimate of drag based on vehicle speed. It does not measure local wind. Positive force requests gas scaled by the gas factor, zero coasts and negative force requests braking. Gas can rise by at most 60 command units per update. PBM retains its stop guard, which suppresses gas and requests braking during a stop. Disengagement clears the gas ramp and acceleration history.
+
+- **Learn Standard factors** defaults off, matching NRDR's Standard selection. Standard uses the last valid calibration even when learning is off. New installations start with gas and wind factors of 1.0 and a low-force offset of 0 m/s². Enabling learning lets the controller compare delayed commands with measured acceleration under steady conditions. It saves the three values together every minute in `PbmStandardFactors`. Invalid, incompatible or out-of-range records fall back to the defaults. MVL and Bosch-A keep separate calibrations.
+- **Standard accel boost** defaults off. It can increase the model's acceleration request based on personality, speed, predicted pedal use and curvature. ACC only, stop requests, pedal override and Set speed assist (including fade-out) inhibit boost. The planner still applies cruise and curve limits.
 
 ## Radar and validation
 
@@ -47,12 +54,14 @@ PYTHONPATH="$PWD/opendbc_repo:$PWD:$PWD/msgq_repo" python -m pytest -c /dev/null
   openpilot/nrdr/tests
 ```
 
+For the Standard port, a synthetic comparison against NRDR opendbc fe5e316 used twelve CR-V scenarios with default factors, saved factors and live learning. All 3,600 ACC_CONTROL payloads and corresponding gas, wind and offset values matched in those runs. The [Standard regression tests](../opendbc_repo/opendbc/car/honda/tests/test_standard_longitudinal.py) also check the PBM stop and disengagement behavior separately.
+
 An independent bench review still needs to verify the physical bus and calibration, signal freshness while Alpha Long is active, CAN timing, braking and release on grades, pedal and cancel takeover, close cut-ins, stationary targets, lead departures, loss of radar, and concurrent 0x16 steering. The synthetic tests cannot establish these properties. Keep this experimental build off public roads.
 
 ## Sources
 
 - [NRDR development ac552be](https://github.com/nrdr/openpilot/tree/ac552be59339382db66cc7b0b5d6e90096bf809b) supplied planning, fusion, controller logic and tests, including the zoompilot Set Speed Assist port by Zeph Leggett.
-- [NRDR opendbc fe5e316](https://github.com/nrdr/opendbc/tree/fe5e31637acc2fc1047b5e8b896ff81dfae4368c) supplied Honda decoding, MVL and Bosch-A actuator logic and tests.
+- [NRDR opendbc fe5e316](https://github.com/nrdr/opendbc/tree/fe5e31637acc2fc1047b5e8b896ff81dfae4368c) supplied Honda decoding, Standard, MVL and Bosch-A actuator logic, learners and tests.
 - [Honda-ATM-Testing-pbm f182881](https://github.com/pinakiitkgp/openpilot/tree/f182881d11bee5de79203d392b9b11d344258319) supplied CR-V radar cross-checks and stale-track fixes.
 
 This software is licensed under a custom license requiring permission for use.

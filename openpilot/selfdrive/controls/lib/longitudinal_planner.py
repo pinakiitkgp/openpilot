@@ -132,6 +132,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 
+  def _fill_control_fields(self, plan, sm):
+    plan.allowBrake = True
+
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
 
@@ -152,7 +155,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     longitudinalPlan.aTarget = float(self.output_a_target)
     longitudinalPlan.shouldStop = bool(self.output_should_stop)
-    longitudinalPlan.allowBrake = True
+    self._fill_control_fields(longitudinalPlan, sm)
 
     pm.send('longitudinalPlan', plan_send)
 

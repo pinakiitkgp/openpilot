@@ -48,6 +48,10 @@ def enabled(cp):
           and not (cp.passive or cp.dashcamOnly or cp.notCar))
 
 
+def standard_enabled(cp):
+  return enabled(cp) and cp.radarUnavailable and not cp.flags & HondaFlags.MVL_LONGITUDINAL
+
+
 def controller(cp, params):
   if not enabled(cp):
     return None
@@ -57,4 +61,5 @@ def controller(cp, params):
   if not cp.radarUnavailable:
     from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, star7_params
     return BoschLongitudinal(cp, star7_params(cp, params))
-  return None
+  from opendbc.car.honda.standard_longitudinal import StandardLongitudinal
+  return StandardLongitudinal(cp, params)

@@ -142,7 +142,11 @@ class Controls(ControlsExt):
       if self.calibrated_pose is not None and self.sm.all_checks(['deviceMotion']):
         pitch = self.calibrated_pose.orientation.xyz[1]
       lead = self.sm['radarState'].leadOne
-      if self.sm.all_checks(['radarState']) and lead.present:
+      if self.LoC.pbm_standard:
+        # The plan contains the aligned first-lead distance used by the solver.
+        if self.sm.all_checks(['longitudinalPlan']) and long_plan.hasLead and long_plan.pbmLeadDistance >= 0.:
+          drel = long_plan.pbmLeadDistance
+      elif self.sm.all_checks(['radarState']) and lead.present:
         drel = lead.dRel
     actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits, pitch, drel))
 

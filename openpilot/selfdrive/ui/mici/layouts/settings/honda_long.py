@@ -52,6 +52,14 @@ class HondaLongLayout(NavScroller):
     radar = BigParamControl("receive radar", "PbmRadar", description=(
       "Read camera-side Bosch-A tracks with factory ACC, staging or MVL. With Alpha Long, NRDR standard always uses vision " +
       "and Bosch-A always requires radar. Missing frames may prevent engagement."))
+    learn = BigParamControl("learn Standard factors", "PbmStandardLearn", description=(
+      "Update Standard gas, wind and low-force compensation while driving. Off uses the last saved values. " +
+      "The default calibration applies speed and grade compensation. Independent of MVL and Bosch-A."))
+    learn.set_visible(lambda: ui_state.params.get("PbmLongMode", return_default=True) == Mode.STANDARD)
+    boost = BigParamControl("Standard accel boost", "PbmStandardBoost", description=(
+      "Allow a small personality-based increase in model acceleration. Off by default. Set speed assist takes priority."))
+    boost.set_visible(lambda: ui_state.params.get("PbmLongMode", return_default=True) == Mode.STANDARD and
+                      not ui_state.params.get_bool("PbmAccOnly"))
     econ = BigParamControl("Econ override", "PbmEcon", description=(
       "Use the fourth NRDR following and acceleration profile in place of the driving personality, including steering wheel selections."))
     acc = BigParamControl("ACC only", "PbmAccOnly", description=(
@@ -64,7 +72,7 @@ class HondaLongLayout(NavScroller):
     gap = picker("extra stopped gap", "PbmStandstillGapCm", GAPS, "Extra distance behind a stopped lead. The actual gap can vary.")
     scale = picker("cruise calibration", "PbmCruiseScale", SCALES,
                    "Adjust the requested cruise speed. Above 100% can exceed the displayed set speed. Default is 100%.")
-    for button in (mode, radar, econ, acc, assist, curve, gap, scale):
+    for button in (mode, radar, learn, econ, acc, assist, boost, curve, gap, scale):
       button.set_enabled(editable)
     for button in (econ, acc):
       button.set_visible(lambda: ui_state.params.get("PbmLongMode", return_default=True) != Mode.STAGING)
@@ -72,7 +80,7 @@ class HondaLongLayout(NavScroller):
       button.set_visible(self.standard_or_bosch)
     for button in (curve, assist):
       button.set_visible(lambda: self.standard_or_bosch() and not ui_state.params.get_bool("PbmAccOnly"))
-    self._scroller.add_widgets([mode, radar, econ, acc, assist, curve, gap, scale])
+    self._scroller.add_widgets([mode, radar, learn, econ, acc, assist, boost, curve, gap, scale])
     self.refresh()
 
   @staticmethod

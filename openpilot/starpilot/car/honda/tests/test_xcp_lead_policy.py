@@ -962,15 +962,16 @@ def test_r3_holds_last_radar_speed_then_ramps_to_fallback(monkeypatch):
   pol.update_tracks(_make_sm(now, frame=2), rr, rad)
   assert rad.tracks[22].vRel == -5.0
   pol.set_xcp_snapshot(None)
-  # for the 0.5 s hold the last radar ground speed is kept
-  for step in range(3, 14):
+  # Step 1 was the last pairing. Count the missed step 2 toward the 0.5 s hold.
+  for step in range(3, 12):
     ts = t0 + step * 50_000_000
     pol.update_tracks(_make_sm(ts, frame=step + 1), rr, rad)
     assert rad.tracks[22].vRel == -5.0
   # after the hold it ramps toward the camera fallback and reaches it by 1.0 s
-  for step in range(14, 24):
+  for step in range(12, 22):
     ts = t0 + step * 50_000_000
     pol.update_tracks(_make_sm(ts, frame=step + 1), rr, rad)
+    assert abs(rad.tracks[22].vRel - (-5.0 + (step - 11) / 10)) < 1e-6
   assert rad.tracks[22].vRel == -4.0
 
 
@@ -1929,6 +1930,13 @@ def test_anchor_only_handoff_and_kinematic_hold(monkeypatch):
   applied = rd._lead_policy_apply_shadow(lead_out, [tr, None])
   assert applied[0]["vRel"] == -1.0
 
+  # A delayed model cycle must advance range by the whole elapsed interval.
+  for delay in (400_000_000, 400_000_000):  # repeated timestamps cannot extend range
+    tr = rd._lead_policy_update_track(7, pt_drop, radar, t0 + delay, {}, tr, 15.0, True, -5.0, 15.0)
+    assert tr.xcp_hold_age == 0.4 and abs(tr.dRel - 30.6) < 1e-6
+  tr = rd._lead_policy_update_track(7, pt_drop, radar, t0 + 1_000_000_001, {}, tr, 15.0, True, -5.0, 15.0)
+  assert tr.xcp_hold_age < 0.0 and tr.xcp_publishing_fallback
+
 
 def test_anchor_only_stale_bit14_and_coasting_grace(monkeypatch):
   pt = _make_point(14, 45.0, 0.1, -2.0, measured=True)
@@ -1995,8 +2003,8 @@ def test_anchor_only_native_xcp_track_lifecycle(monkeypatch):
   prev_slots = rd._lead_policy_capture_prev_slots()
   rd._lead_policy_sync_native_xcp_tracks({"targets": []}, {}, radar, t2, prev_slots)
   assert native_id in rd.tracks and rd.tracks[native_id].xcp_active is False and rd.tracks[native_id].xcp_hold_age > 0.0
-  for step in range(25):
-    rd._lead_policy_sync_native_xcp_tracks({"targets": []}, {}, radar, t2 + (step + 1) * 50_000_000, {})
+  # A processing gap also consumes the native track's hold budget.
+  rd._lead_policy_sync_native_xcp_tracks({"targets": []}, {}, radar, t2 + 1_200_000_000, {})
   assert native_id not in rd.tracks
 
   # When camera bank re-acquires slot 18, native track is immediately removed (no duplicates).

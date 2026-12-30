@@ -729,6 +729,7 @@ class Track:
     self.xcp_v_lead: float = float(v_lead)
     self.xcp_hold_vlead: float = float(v_lead)   # R3: the radar ground speed held after pairing loss
     self.xcp_hold_d: float = 0.0                 # Anchor-only: kinematic dRel held after pairing loss
+    self.xcp_last_pair_ns: int = 0
     self.xcp_hold_age: float = -1.0              # R3: s since pairing loss; -1 = not in a hold
     self.xcp_speed_applied: bool = False         # this cycle the radar dictated the published speed
     self.xcp_publishing_fallback: bool = False   # this cycle the published speed is the camera fallback

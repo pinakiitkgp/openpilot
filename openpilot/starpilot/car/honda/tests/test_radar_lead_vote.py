@@ -169,6 +169,7 @@ def _cycle_sm_xcp(pol: BoschALeadPolicy, rad, t: int, *, point_vrel: float, row:
                         trustAccel=True)
   sm["xcpRadar"] = SimpleNamespace(monoNs=t, targets=[tgt])
   sm.recv_frame["xcpRadar"] = t // STEP
+  sm.valid = {"xcpRadar": True}
   sm.logMonoTime["xcpRadar"] = t
   rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, point_vrel, measured=True)])
   rad.lead_prob_filters[0].x = 0.95

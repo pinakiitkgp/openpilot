@@ -182,6 +182,18 @@ def _xcp_velocity_fresh(xcp_match: dict[str, Any], now_ns: int) -> bool:
   return age_s < R.XCP_R1_FRESH_MAX_S
 
 
+def _advance_hold(track: Track, now_ns: int, limit: float) -> float | None:
+  """Return elapsed seconds for range prediction, bounded by the last successful pairing."""
+  if track.xcp_hold_age < 0.0 or track.xcp_last_pair_ns <= 0:
+    return None
+  age = (now_ns - track.xcp_last_pair_ns) / 1e9
+  if age < track.xcp_hold_age or age > limit:
+    return None
+  dt = age - track.xcp_hold_age
+  track.xcp_hold_age = age
+  return dt
+
+
 class LeadPolicyMixin:
   def _raw_cam_lead(self, track: Track, lead_prob: float) -> dict[str, Any]:
     """R4: the assist-off lead dict for this track: the raw camera vRel and the camera-KF
@@ -593,6 +605,7 @@ class LeadPolicyMixin:
         track.update(d_pub, point.yRel, v_rel_hold, v_lead_hold, measured_base, False, count=measured_base, hist_d_rel=point.dRel)
       track.xcp_speed_applied = True
       track.xcp_hold_age = -1.0
+      track.xcp_last_pair_ns = now_ns
       if str(xcp_match.get("stage", "")) == "coasting":
         if track.xcp_coast_since_ns == 0:
           track.xcp_coast_since_ns = now_ns
@@ -619,12 +632,12 @@ class LeadPolicyMixin:
         track.xcp_kin_sig = None
         track.xcp_last_kin_ts_ns = 0
       hold_limit = R.XCP_ANCHOR_HOLD_S if R.XCP_ANCHOR_ONLY else (R.XCP_R3_HOLD_S + R.XCP_R3_RAMP_S)
-      in_hold = hold_enabled and 0.0 <= track.xcp_hold_age < hold_limit
-      if in_hold:
+      hold_dt = _advance_hold(track, now_ns, hold_limit) if hold_enabled else None
+      if hold_dt is not None:
         v_ego_now = float(radar.v_ego_hist[0])
         if R.XCP_ANCHOR_ONLY:
           v_lead_eff = track.xcp_hold_vlead
-          track.xcp_hold_d = max(0.0, track.xcp_hold_d + (v_lead_eff - v_ego_now) * R.DT_MDL)
+          track.xcp_hold_d = max(0.0, track.xcp_hold_d + (v_lead_eff - v_ego_now) * hold_dt)
           track.kf.set_x([[float(v_lead_eff)], [0.0]])
           track.update(track.xcp_hold_d, point.yRel, v_lead_eff - v_ego_now, v_lead_eff,
                        measured_base, False, count=measured_base, hist_d_rel=point.dRel)
@@ -638,7 +651,6 @@ class LeadPolicyMixin:
           track.kf.set_x([[float(v_lead_eff)], [a_base]])
           track.update(point.dRel, point.yRel, v_lead_eff - v_ego_now, v_lead_eff,
                        measured_base, False, count=measured_base)
-        track.xcp_hold_age += R.DT_MDL
       else:
         track.xcp_hold_age = -1.0
         track.xcp_active = False
@@ -814,6 +826,7 @@ class LeadPolicyMixin:
           track.update(d_pub, y_pub, v_rel_hold, v_lead_hold, True, False, count=True, hist_d_rel=d_pub)
         track.xcp_speed_applied = True
         track.xcp_hold_age = -1.0
+        track.xcp_last_pair_ns = now_ns
         if str(t.get("stage", "")) == "coasting":
           track.xcp_coast_since_ns = coast_since if coast_since > 0 else now_ns
         else:
@@ -835,12 +848,12 @@ class LeadPolicyMixin:
         tr.xcp_slot_key = None
         tr.xcp_kin_sig = None
         tr.xcp_last_kin_ts_ns = 0
-      if 0.0 <= tr.xcp_hold_age < R.XCP_ANCHOR_HOLD_S:
+      hold_dt = _advance_hold(tr, now_ns, R.XCP_ANCHOR_HOLD_S)
+      if hold_dt is not None:
         v_lead_eff = tr.xcp_hold_vlead
-        tr.xcp_hold_d = max(0.0, tr.xcp_hold_d + (v_lead_eff - v_ego_now) * R.DT_MDL)
+        tr.xcp_hold_d = max(0.0, tr.xcp_hold_d + (v_lead_eff - v_ego_now) * hold_dt)
         tr.kf.set_x([[float(v_lead_eff)], [0.0]])
         tr.update(tr.xcp_hold_d, tr.yRel, v_lead_eff - v_ego_now, v_lead_eff, False, False, count=False, hist_d_rel=tr.xcp_hold_d)
-        tr.xcp_hold_age += R.DT_MDL
       else:
         del self.tracks[ident]
 

@@ -143,12 +143,27 @@ class TestHondaCurrentCaller(unittest.TestCase):
   def test_classic_civic_temporary_eps_blip_during_braking_override(self):
     self.run_current_caller(candidate=CAR.HONDA_CIVIC_BOSCH, word=0, override=True, refault='blip', brake_override='moving')
 
+  def test_crv_alpha_set_after_rejected_resume_retains_lateral_on_cancel(self):
+    self.run_current_caller(candidate=CAR.HONDA_CRV_5G, word=2083, alpha=True, alternate_brake=True,
+                            host_scenario='cancel', rejected_resume_extra_ticks=100,
+                            radar_fw_prefix=b'36802-TNY-A030')
+
+  def test_crv_alpha_set_after_rejected_resume_retains_lateral_on_brake(self):
+    self.run_current_caller(candidate=CAR.HONDA_CRV_5G, word=2083, alpha=True, alternate_brake=True,
+                            rejected_resume_extra_ticks=100, radar_fw_prefix=b'36802-TNY-A030')
+
+  def test_crv_alpha_set_after_rejected_resume_recovers_after_eps2_brake(self):
+    self.run_current_caller(candidate=CAR.HONDA_CRV_5G, word=2083, alpha=True, alternate_brake=True,
+                            eps_pedal='brake', eps_end=95, rejected_resume_extra_ticks=100,
+                            radar_fw_prefix=b'36802-TNY-A030')
+
   def run_current_caller(self, *, candidate, word, fault=None, alternate_brake=False, alpha=False, speed_mps=12.5,
                          pedal=False, host_scenario=None, serialized=False, override=False, refault=False, brake_override=None,
                          brake_race=False, cancel=False, eps_pedal=None, hybrid=False, stale_grace_tick=None,
                          held_pedal=None, sd_stall_tick=None, stale_len=4, arm_only=None,
                          eps_end=95, eps_repeat=None, eps_brake_end=None, native_brake_first=False, diagnostic_from_start=False,
-                         override_window=None, mismatch_tick=None, pedal_tick=None, relay_tick=110):
+                         override_window=None, mismatch_tick=None, pedal_tick=None, relay_tick=110,
+                         rejected_resume_extra_ticks=0, radar_fw_prefix=None):
     # brake_race='health_first': pandad's health read precedes the brake and its native read follows it.
     # arm_only: the master setting is off and LKAS arms the latch; 'unarmed' never presses it, 'armed' does at tick 30.
     # override_window: (start, end) steering override ticks, defaulting to 78-97.
@@ -190,7 +205,17 @@ class TestHondaCurrentCaller(unittest.TestCase):
       if alternate_brake:
         fp[pt_bus][0x1BE] = 3
       fw = [
-        structs.CarParams.CarFw(ecu=ecu, address=address, subAddress=0 if sub is None else sub, fwVersion=versions[0], brand='honda')
+        structs.CarParams.CarFw(
+          ecu=ecu,
+          address=address,
+          subAddress=0 if sub is None else sub,
+          fwVersion=(
+            next(v for v in versions if v.startswith(radar_fw_prefix))
+            if radar_fw_prefix is not None and ecu == structs.CarParams.Ecu.fwdRadar
+            else versions[0]
+          ),
+          brand='honda',
+        )
         for (ecu, address, sub), versions in FW_VERSIONS[candidate].items()
       ]
       vin = '0' * 17  # VIN wildcard matching; complete real recorded firmware owns identity.
@@ -279,8 +304,13 @@ class TestHondaCurrentCaller(unittest.TestCase):
         return ((80 <= tick < eps_end or eps_repeat is not None and eps_repeat[0] <= tick < eps_repeat[1]) and
                 not (refault and 85 <= tick < 90))
       try:
-        for tick in range(145):
-          now = base + tick * 10_000_000
+        for frame in range(145 + rejected_resume_extra_ticks):
+          tick = (
+            frame if frame < 10
+            else 10 + ((frame - 10) % 10) if frame < 10 + rejected_resume_extra_ticks
+            else frame - rejected_resume_extra_ticks
+          )
+          now = base + frame * 10_000_000
           reengage = host_scenario == 'long_reengage' and tick >= 131
           cancelled = host_scenario in ('cancel', 'cancel_gap') and tick >= 40
           if host_scenario == 'settings_off' and tick == 135:
@@ -293,7 +323,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
           brake_active = (braking(tick) or held_pedal == 'brake' and 56 <= tick < 78 or
                           eps_pedal == 'brake' and (eps_active or eps_brake_end is not None and 80 <= tick < eps_brake_end))
           incoming = stream.frames(
-            cruise_button=2 if host_scenario in ('cancel', 'cancel_gap') and tick == 40 else
+            cruise_button=4 if rejected_resume_extra_ticks and frame == 10 else
+              2 if host_scenario in ('cancel', 'cancel_gap') and tick == 40 else
               3 if tick == 20 or host_scenario == 'long_reengage' and tick == 130 else 2 if cancel and 50 <= tick < 53 else 0,
             cruise=int(21 <= tick < (52 if brake_race else 51 if native_brake_first else 50) and not cancelled or reengage),
             brake=brake_active,
@@ -361,7 +392,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             if stale_grace_tick is not None and tick == stale_grace_tick + stale_len:
               self.assertEqual(int(previous_event.logMonoTime), int(((base + stale_grace_tick * 10_000_000 + 2000) / 1e9) * 1e9))
             else:
-              self.assertEqual(int(previous_event.logMonoTime), int(((base + (tick - 1) * 10_000_000 + 2000) / 1e9) * 1e9))
+              self.assertEqual(int(previous_event.logMonoTime), int(((base + (frame - 1) * 10_000_000 + 2000) / 1e9) * 1e9))
             self.assertGreater(now - int(previous_event.logMonoTime), 0)
             self.assertLessEqual(now - int(previous_event.logMonoTime), 150_000_000)
           # No fabricated validity or renewed source stamp at the consumer boundary.

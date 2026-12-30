@@ -678,3 +678,97 @@ class TestHondaStockAol(unittest.TestCase):
           self.stream(cruise=1, request=False)
           self.assertEqual(self.safety.aol_get_request_mask(), 0)
           self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+
+  def test_set_after_rejected_resume_retains_lateral_on_cancel_and_brake(self):
+    for case in CASES:
+      self.configure(case)
+      if not self.scoped or not (self.pedal or (self.case[1] == 20 and self.case[2] & 2)):
+        continue
+      for exit_action in ("cancel", "brake", "main"):
+        with self.subTest(case=case[0], exit_action=exit_action):
+          self.configure(case)
+          self.safety.set_aol_test_heartbeat(False)
+          self.stream(request=False)
+          self.normal_engage(button=4)
+          for tick in range(1, 12):
+            self.safety.set_timer(1_000_000 + tick * 100_000)
+            self.safety.aol_set_host_request(0)
+            self.stream(request=False)
+            self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+          self.assertTrue(self.safety.get_controls_allowed())
+          self.normal_engage(button=3)
+          self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+          self.safety.aol_set_host_request(3)
+          self.safety.set_aol_test_heartbeat(True)
+          self.assertEqual(self.safety.aol_get_permission_mask(), 3)
+          if exit_action == "cancel":
+            self.normal_engage(button=2)
+            self.assertFalse(self.safety.get_controls_allowed())
+            self.assertEqual(self.safety.aol_get_permission_mask(), 1)
+          elif exit_action == "brake":
+            self.press_brake()
+            self.assertFalse(self.safety.get_controls_allowed())
+            self.assertEqual(self.safety.aol_get_permission_mask(), 1)
+          else:
+            self.stream(main=False, request=False)
+            self.assertFalse(self.safety.get_controls_allowed())
+            self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+
+  def test_set_after_rejected_resume_crv_angle_boundaries_and_wrap(self):
+    from opendbc.car.honda.values import CAR
+    from opendbc.safety.tests.test_honda_angle_combos import TestBoschAngleWithLongitudinal
+
+    for gear in ("GEARBOX_CVT", "GEARBOX_AUTO"):
+      case = (f"crv-angle-{gear}", 20, 14371, 1, "honda_civic_hatchback_ex_2017_can_generated", False, gear, 4)
+      for start, wait, exit_action in (
+        (1_000_000, 300_000, "cancel"),
+        (1_000_000, 300_001, "cancel"),
+        (1_000_000, 300_001, "brake"),
+        (1_000_000, 1_100_000, "main"),
+        (0xFFFE_0000, 400_000, "cancel"),
+      ):
+        with self.subTest(gear=gear, start=hex(start), wait=wait, exit_action=exit_action):
+          self.configure(case)
+          angle = TestBoschAngleWithLongitudinal()
+          angle.car = CAR.HONDA_CRV_5G
+          angle.safety = self.safety
+          angle.ctr = 0
+          now = start
+          self.safety.set_timer(now)
+          self.safety.set_aol_test_heartbeat(False)
+          self.assertTrue(angle.lin(0))
+          self.stream(request=False)
+          self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+          self.press_button(4)
+          remaining = wait
+          while remaining > 0:
+            step = min(remaining, 100_000)
+            now = (now + step) & 0xFFFF_FFFF
+            self.safety.set_timer(now)
+            self.safety.aol_set_host_request(0)
+            self.assertTrue(angle.lin(0))
+            self.stream(request=False)
+            self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+            remaining -= step
+          self.assertTrue(self.safety.get_controls_allowed())
+          self.press_button(3)
+          self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+          self.safety.aol_set_host_request(3)
+          self.safety.set_aol_test_heartbeat(True)
+          self.assertEqual(self.safety.aol_get_permission_mask(), 3)
+          self.assertTrue(angle.angle(0))
+          if exit_action == "cancel":
+            self.press_button(2)
+            self.assertFalse(self.safety.get_controls_allowed())
+            self.assertEqual(self.safety.aol_get_permission_mask(), 1)
+            self.assertTrue(angle.angle(0))
+          elif exit_action == "brake":
+            self.press_brake()
+            self.assertFalse(self.safety.get_controls_allowed())
+            self.assertEqual(self.safety.aol_get_permission_mask(), 1)
+            self.assertTrue(angle.angle(0))
+          else:
+            self.stream(main=False, request=False)
+            self.assertFalse(self.safety.get_controls_allowed())
+            self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+            self.assertFalse(angle.angle(0))

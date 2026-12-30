@@ -28,13 +28,15 @@ FUSED_FILL_COLOR = (170, 70, 255, 235)
 OUTLINE_COLOR = (0, 0, 0, 170)
 NO_POINTS = np.empty((0, 2), dtype=np.float64)
 XCP_PATH = Path("/dev/shm/xcp_radar_points.json")
-XCP_STALE_NS = 1_000_000_000
+# Match Honda radard's snapshot window on CLOCK_MONOTONIC (xcpRadar.monoNs).
+XCP_STALE_NS = 200_000_000
+XCP_MAX_FUTURE_NS = 60_000_000
 FUSE_D_MIN_M = 4.0  # confirm gate around a camera object: |d_xcp - d*(1 + bias)| <= max(FUSE_D_MIN_M, FUSE_D_FRAC * d),
 FUSE_D_FRAC = 0.12  # |dy| <= FUSE_Y_M
 FUSE_Y_M = 1.0
 FUSE_XCP_RANGE_BIAS_FRAC = 0.08  # XCP range of a moving car reads ~8 % longer than the camera object's; removed before gating
 FUSE_KEEP_SCALE = 2.0  # a confirmed camera object stays confirmed while any XCP point is inside this multiple of the gate
-FUSE_GRACE_NS = 1_000_000_000  # ...and for this long after its last supporting point (XCP points refresh every 0.2-0.7 s)
+FUSE_GRACE_NS = XCP_STALE_NS  # confirmation expires with the last supporting sample
 FUSE_ENTER_FRAMES = 1  # draws in a row with a point inside the gate before purple
 SAME_OBJECT_D_M = 3.0  # an unconfirmed (or later-confirmed) camera object this close to a purple one is not drawn
 SAME_OBJECT_Y_M = 1.0
@@ -44,7 +46,7 @@ SAME_OBJECT_Y_M = 1.0
 # (corr with vRel * kin age -0.04). One 0.08 d term fits better than none or a moving-only term. Sweep (whole route;
 # rb = frames with an unconfirmed red that has a blue within |dy| <= 1 m and 3 * max(2, 0.08 d)):
 #   2 m/0.08, no bias, 0.6 s (previous): flips/min 7.68, rb 19.6 %, wrong-car proxy 0.12 %
-#   4 m/0.12, 0.08 bias, 1.0 s (this):    flips/min 6.28, rb  2.5 %, wrong-car proxy 0.49 %
+#   4 m/0.12, 0.08 bias, 1.0 s (historical): flips/min 6.28, rb  2.5 %, wrong-car proxy 0.49 %
 #   5 m/0.15, no bias, 1.0 s: 6.15 / 4.0 % / 0.64 %; 5 m/0.15, bias, 1.0 s: 6.38 / 1.2 % / 0.74 %
 # The bias rows raise the wrong-car proxy in the 15 s two-lead window (1.7 -> 5.9 %). Entering after 2 frames gave more
 # flips (9.11 vs 7.68 at the old gate), so 1. Same-object gate 4 m / 1.3 m changed nothing; 2 m / 0.7 m left a red dot
@@ -130,25 +132,30 @@ class ConfirmTracker:
   def __init__(self):
     self._state: dict[int, _Fusion] = {}
 
-  def update(self, cam_ids, cam: np.ndarray, xcp: np.ndarray, now_ns: int):
+  def clear(self) -> None:
+    self._state.clear()
+
+  def update(self, cam_ids, cam: np.ndarray, xcp: np.ndarray, now_ns: int, *, sample_ns: int | None = None):
     """Returns (purple cam indices, red cam indices, blue xcp indices). Indices in neither list are not drawn."""
     cam = np.asarray(cam, dtype=np.float64).reshape(-1, 2)
     xcp = np.asarray(xcp, dtype=np.float64).reshape(-1, 2)
     enter, keep = fuse_gates(cam, xcp)
+    # Repainting a cached snapshot must not extend its confirmation.
+    support_ns = now_ns if sample_ns is None else sample_ns
     self._state = {c: s for c, s in self._state.items() if now_ns - s.seen_ns <= FUSE_GRACE_NS}
     confirmed = []
     for i, cid in enumerate(cam_ids):
       s = self._state.setdefault(int(cid), _Fusion(now_ns))
       s.seen_ns = now_ns
       if s.since_ns is not None:
-        if keep[i].any():
-          s.support_ns = now_ns
-        elif now_ns - s.support_ns > FUSE_GRACE_NS:
+        if now_ns - s.support_ns > FUSE_GRACE_NS:
           s.since_ns, s.streak = None, 0
+        elif keep[i].any():
+          s.support_ns = support_ns
       if s.since_ns is None:
         s.streak = s.streak + 1 if enter[i].any() else 0
         if s.streak >= FUSE_ENTER_FRAMES:
-          s.since_ns = s.support_ns = now_ns
+          s.since_ns, s.support_ns = now_ns, support_ns
       if s.since_ns is not None:
         confirmed.append(i)
     purple: list[int] = []
@@ -327,13 +334,23 @@ class RadarPointsRenderer:
     self._key, self._points = key, screen
     return screen
 
+  def _discard_xcp(self, sig: tuple[Any, ...] | None = None) -> None:
+    # Remember a rejected event so it cannot be decoded again until a new frame arrives.
+    self._xcp_file_sig = sig
+    self._xcp_raw_mono_ns = 0
+    self._xcp_raw_points = []
+    self._xcp_key = None
+    self._xcp_points = NO_POINTS
+    self._tracker.clear()
+
   def _read_xcp_snapshot(self, now_ns: int, sm=None) -> tuple[tuple[Any, ...] | None, list[tuple[float, float, float, float, int]]]:
     recv_frame_map = getattr(sm, "recv_frame", None) if sm is not None else None
     if sm is not None and isinstance(recv_frame_map, dict) and XCP_SERVICE in recv_frame_map:
       recv_frame = int(recv_frame_map[XCP_SERVICE])
-      if recv_frame <= 0:
-        return None, []
       sig: tuple[Any, ...] = ("sm", recv_frame)
+      if recv_frame <= 0 or not sm.valid.get(XCP_SERVICE, False):
+        self._discard_xcp(sig)
+        return None, []
       if sig != self._xcp_file_sig:
         try:
           raw_mono, raw_pts = _points_from_xcp_radar(sm[XCP_SERVICE])
@@ -341,16 +358,16 @@ class RadarPointsRenderer:
           self._xcp_raw_mono_ns = raw_mono
           self._xcp_raw_points = raw_pts
         except Exception:
+          self._discard_xcp(sig)
           return None, []
     else:
       if self._xcp_path is None:
+        self._discard_xcp()
         return None, []
       try:
         st = self._xcp_path.stat()
       except OSError:
-        self._xcp_file_sig = None
-        self._xcp_raw_mono_ns = 0
-        self._xcp_raw_points = []
+        self._discard_xcp()
         return None, []
       sig = (int(getattr(st, "st_ino", 0)), int(st.st_mtime_ns))
       if sig != self._xcp_file_sig:
@@ -369,8 +386,13 @@ class RadarPointsRenderer:
           self._xcp_raw_mono_ns = raw_mono
           self._xcp_raw_points = raw_pts
         except Exception:
+          self._discard_xcp()
           return None, []
-    if not self._xcp_raw_points or (now_ns - self._xcp_raw_mono_ns) > XCP_STALE_NS or self._xcp_raw_mono_ns > now_ns + 500_000_000:
+    age_ns = now_ns - self._xcp_raw_mono_ns
+    if self._xcp_raw_mono_ns <= 0 or not -XCP_MAX_FUTURE_NS <= age_ns <= XCP_STALE_NS:
+      self._discard_xcp(sig)
+      return None, []
+    if not self._xcp_raw_points:
       return None, []
     return sig, self._xcp_raw_points
 
@@ -460,7 +482,7 @@ class RadarPointsRenderer:
     self._update_yaw(sm, now)
     cam_ids, cam = self._raw_camera(sm)
     _, xcp = self._raw_xcp(now, sm=sm)
-    purple, red, blue = self._tracker.update(cam_ids, cam, xcp, now)
+    purple, red, blue = self._tracker.update(cam_ids, cam, xcp, now, sample_ns=self._xcp_raw_mono_ns)
     small = (max(2.5, self._radius * 0.72), max(4.0, self._outline_radius * 0.72))
     outline = rl.Color(*OUTLINE_COLOR)
     layers = (

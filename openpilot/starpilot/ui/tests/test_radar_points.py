@@ -204,8 +204,9 @@ def test_xcp_overlay_points_project_cache_and_expire(tmp_path):
   assert dots.xcp_screen_points(sm, view, rect, now_ns=10_100_000_000).shape == (0, 2)
   dots.enabled = True
   np.testing.assert_allclose(dots.xcp_screen_points(sm, view, rect, now_ns=10_100_000_000), [[20.0, 32.0]])
-  # Stale (> 1.0s) or missing snapshot clears points cleanly
-  assert dots.xcp_screen_points(sm, view, rect, now_ns=11_200_000_000).shape == (0, 2)
+  # Age the cached file without modifying it.
+  assert len(dots.xcp_screen_points(sm, view, rect, now_ns=10_200_000_000)) == 1
+  assert dots.xcp_screen_points(sm, view, rect, now_ns=10_200_000_001).shape == (0, 2)
   xcp_path.unlink()
   assert dots.xcp_screen_points(sm, view, rect, now_ns=10_100_000_000).shape == (0, 2)
 
@@ -242,7 +243,7 @@ def test_draw_splits_fused_cam_only_and_xcp_only(tmp_path, monkeypatch):
   assert len(calls) == 6  # three dots, outline + fill each
   # stale radar: nothing fuses, camera draws red for both points
   calls.clear()
-  dots.draw(sm, view, rect, now_ns=12_000_000_000)
+  dots.draw(sm, view, rect, now_ns=10_200_000_001)
   assert [c[2] for c in calls if c[2] in (FILL_COLOR, XCP_FILL_COLOR, FUSED_FILL_COLOR)] == [FILL_COLOR, FILL_COLOR]
 
 
@@ -376,8 +377,13 @@ def test_confirming_changes_the_colour_only(tmp_path, monkeypatch):
   # an XCP point 1.5 m longer and 0.6 m to the side confirms it: same place, same size, purple; the point is not drawn
   xcp_path.write_text(json.dumps({"mono_ns": 10_000_000_000, "points": [[31.5, -40.6]]}))
   assert fills(10_050_000_000) == [((30.0, 40.0), 7.0, FUSED_FILL_COLOR)]
-  # radar goes stale: after the grace it is red again, still at the camera position
-  assert fills(10_050_000_000 + 1_000_000_000 + FUSE_GRACE_NS) == red
+  # Repainting the same sample cannot renew its confirmation.
+  assert fills(10_200_000_000)[0][2] == FUSED_FILL_COLOR
+  # A newer, empty snapshot is fresh but does not support this camera object.
+  replacement = tmp_path / "next.json"
+  replacement.write_text(json.dumps({"mono_ns": 10_200_000_001, "points": []}))
+  replacement.replace(xcp_path)
+  assert fills(10_200_000_001) == red
 
 
 def test_same_car_shows_one_purple_dot():
@@ -416,7 +422,8 @@ def test_two_frame_entry_option(monkeypatch):
   assert _track(tr, 150, {1: (30.0, 0.0)}, {9: (30.5, 0.0)})[0] == {1}
 
 
-def test_radar_points_reads_xcp_radar_capnp_from_sm_extrapolates_fuses_and_expires(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rect_relative", [False, True])
+def test_radar_points_reads_xcp_radar_capnp_from_sm_extrapolates_fuses_and_expires(tmp_path, monkeypatch, rect_relative):
   import sys
   from openpilot.starpilot.car.honda.xcp_radar_logger import XcpRadarLogger
 
@@ -478,17 +485,22 @@ def test_radar_points_reads_xcp_radar_capnp_from_sm_extrapolates_fuses_and_expir
     "mono_ns": mono0, "v_ego": 15.0, "targets": targets, "op_tracks": [],
     "consecutive_f4_timeouts": 0, "f4_timeouts": 0,
     "handshake_timeouts": 0, "drain_discards": 0,
-  })
+  }, boot_offset_ns=3_600_000_000_000)
 
   unused_path = tmp_path / "unused_points.json"
+  unused_path.write_text(json.dumps({"mono_ns": mono0, "points": [[15.0, -25.0]]}))
   view, sm, rect = _renderer_inputs()
+  if not rect_relative:
+    rect.x = rect.y = 0.0
   sm[SERVICE].points[:] = [NS(dRel=19.0, yRel=0.0)]  # matches extrapolated slot 3 at d_ui=19.0 -> purple
   sm["xcpRadar"] = msg.xcpRadar
+  sm.logMonoTime = {"xcpRadar": msg.logMonoTime}
+  sm.valid["xcpRadar"] = msg.valid
   sm.recv_frame["xcpRadar"] = 0
 
-  dots = RadarPointsRenderer(7.0, 9.0, rect_relative=True, xcp_path=unused_path)
+  dots = RadarPointsRenderer(7.0, 9.0, rect_relative=rect_relative, xcp_path=unused_path)
   dots.enabled = True
-  # Write invalid JSON at unused_path? Leave missing; _read_xcp_snapshot must not fall back to disk when xcpRadar is in recv_frame.
+  # A subscribed but unseen or invalid stream must never fall back to the fresh file.
   assert dots.xcp_screen_points(sm, view, rect, now_ns=mono0 + 100_000_000).shape == (0, 2)
 
   sm.recv_frame["xcpRadar"] = 1
@@ -499,7 +511,7 @@ def test_radar_points_reads_xcp_radar_capnp_from_sm_extrapolates_fuses_and_expir
 
   np.testing.assert_allclose(
     dots.xcp_screen_points(sm, view, rect, now_ns=mono0 + 100_000_000),
-    [[24.0, 7.0], [55.0, 57.0]],
+    [[24.0, 7.0], [55.0, 57.0]] if rect_relative else [[19.0, 0.0], [50.0, 50.0]],
   )
 
   # Fusion: slot 3 (19.0, 0.0) confirms camera object -> purple; slot 4 stays blue.
@@ -509,8 +521,46 @@ def test_radar_points_reads_xcp_radar_capnp_from_sm_extrapolates_fuses_and_expir
   assert fills.count(XCP_FILL_COLOR) == 1
   assert fills.count(FILL_COLOR) == 0
 
-  # Expired after XCP_STALE_NS + FUSE_GRACE_NS: screen points empty, camera object reverts to red.
-  assert dots.xcp_screen_points(sm, view, rect, now_ns=mono0 + 1_200_000_000).shape == (0, 2)
-  calls.clear()
-  dots.draw(sm, view, rect, now_ns=mono0 + 1_200_000_000 + FUSE_GRACE_NS)
-  assert [c[2] for c in calls if c[2] in (FILL_COLOR, XCP_FILL_COLOR, FUSED_FILL_COLOR)] == [FILL_COLOR]
+  def colors(age_ns):
+    calls.clear()
+    dots.draw(sm, view, rect, now_ns=mono0 + age_ns)
+    return [c[2] for c in calls if c[2] in (FILL_COLOR, XCP_FILL_COLOR, FUSED_FILL_COLOR)]
+
+  # Invalidation on a cached frame removes both blue dots and purple support immediately.
+  sm.valid["xcpRadar"] = False
+  assert colors(110_000_000) == [FILL_COLOR]
+  assert not dots.xcp_screen_points(sm, view, rect, now_ns=mono0 + 110_000_000).size
+  sm.valid["xcpRadar"] = True
+  assert colors(120_000_000) == [FILL_COLOR]  # cannot resurrect the rejected frame
+  sm.recv_frame["xcpRadar"] = 2
+  assert colors(130_000_000) == [XCP_FILL_COLOR, FUSED_FILL_COLOR]
+  sm.recv_frame["xcpRadar"] = 3
+  sm.valid["xcpRadar"] = False
+  assert not dots.xcp_screen_points(sm, view, rect, now_ns=mono0 + 140_000_000).size
+  assert colors(140_000_000) == [FILL_COLOR]
+  sm.recv_frame["xcpRadar"] = 4
+  sm.valid["xcpRadar"] = True
+  assert len(dots.xcp_screen_points(sm, view, rect, now_ns=mono0 + 200_000_000)) == 2
+  assert colors(200_000_000) == [XCP_FILL_COLOR, FUSED_FILL_COLOR]
+  assert colors(200_000_001) == [FILL_COLOR]
+  assert not dots.xcp_screen_points(sm, view, rect, now_ns=mono0 + 200_000_001).size
+
+
+def test_xcp_freshness_matches_honda_radard():
+  from openpilot.starpilot.car.honda.radar import XCP_ASSIST_MAX_FUTURE_SKEW_NS, XCP_ASSIST_MAX_SNAPSHOT_AGE_NS
+  from openpilot.starpilot.ui.radar_points import XCP_MAX_FUTURE_NS, XCP_STALE_NS
+
+  assert FUSE_GRACE_NS == XCP_STALE_NS == XCP_ASSIST_MAX_SNAPSHOT_AGE_NS
+  assert XCP_MAX_FUTURE_NS == XCP_ASSIST_MAX_FUTURE_SKEW_NS
+
+
+@pytest.mark.parametrize(("stamp", "now", "visible"), [
+  (0, 50_000_000, False),
+  (1_000_000_000, 940_000_000, True),
+  (1_000_000_000, 939_999_999, False),
+])
+def test_xcp_snapshot_timestamp_bounds(tmp_path, stamp, now, visible):
+  path = tmp_path / "xcp.json"
+  path.write_text(json.dumps({"mono_ns": stamp, "points": [[20.0, 0.0]]}))
+  dots = RadarPointsRenderer(7.0, 9.0, xcp_path=path)
+  assert bool(dots._raw_xcp(now)[0]) is visible

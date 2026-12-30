@@ -152,6 +152,11 @@ class TestHondaCurrentCaller(unittest.TestCase):
     self.run_current_caller(candidate=CAR.HONDA_CRV_5G, word=2083, alpha=True, alternate_brake=True,
                             rejected_resume_extra_ticks=100, radar_fw_prefix=b'36802-TNY-A030')
 
+  def test_crv_alpha_first_brake_during_eps2_after_rejected_resume(self):
+    self.run_current_caller(candidate=CAR.HONDA_CRV_5G, word=2083, alpha=True, alternate_brake=True,
+                            host_scenario='brake_at_eps', eps_pedal='brake', rejected_resume_extra_ticks=100,
+                            radar_fw_prefix=b'36802-TNY-A030')
+
   def test_crv_alpha_set_after_rejected_resume_recovers_after_eps2_brake(self):
     self.run_current_caller(candidate=CAR.HONDA_CRV_5G, word=2083, alpha=True, alternate_brake=True,
                             eps_pedal='brake', eps_end=95, rejected_resume_extra_ticks=100,
@@ -279,7 +284,14 @@ class TestHondaCurrentCaller(unittest.TestCase):
       stale_health = None
       delayed_host = []
       base = time.monotonic_ns() + 100_000_000
+      # The normal brake at tick 50 otherwise removes longitudinal authority
+      # before the combined brake and EPS override at tick 80.
+      brake_tick = 80 if host_scenario == 'brake_at_eps' else 50
+      cruise_end = 52 if brake_race else 51 if native_brake_first else brake_tick
+
       def braking(tick):   # brake_override: the brake is held through the override, moving or stopped
+        if host_scenario == 'brake_at_eps':
+          return False  # eps_pedal supplies the first brake press
         if cancel:   # CANCEL ends long at tick 50 instead of the brake; lateral must stay with the AOL latch
           return brake_override is not None and 70 <= tick < 100
         if brake_race:   # Card's parser first sees the brake two ticks after the panda does
@@ -326,7 +338,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             cruise_button=4 if rejected_resume_extra_ticks and frame == 10 else
               2 if host_scenario in ('cancel', 'cancel_gap') and tick == 40 else
               3 if tick == 20 or host_scenario == 'long_reengage' and tick == 130 else 2 if cancel and 50 <= tick < 53 else 0,
-            cruise=int(21 <= tick < (52 if brake_race else 51 if native_brake_first else 50) and not cancelled or reengage),
+            cruise=int(21 <= tick < cruise_end and not cancelled or reengage),
             brake=brake_active,
             eps=(2 if eps_pedal else 6) if eps_active else 0,
             gas=20 if eps_pedal == 'gas' and eps_active or held_pedal == 'gas' and 56 <= tick < 78 else 0,
@@ -462,7 +474,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
           self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.reverse if 110 <= tick < 125 else structs.CarState.GearShifter.drive)
           self.assertEqual(cs.brakePressed, brake_active)
           self.assertTrue(cs.cruiseState.available)
-          self.assertEqual(cs.cruiseState.enabled, 21 <= tick < (52 if brake_race else 51 if native_brake_first else 50) and not cancelled or reengage)
+          self.assertEqual(cs.cruiseState.enabled, 21 <= tick < cruise_end and not cancelled or reengage)
           intent = decode_intent(published['aolIntentWire'].aolIntentWire)
           self.assertIsNotNone(intent)
           if stale_grace_tick is not None and tick == stale_grace_tick + stale_len:
@@ -638,7 +650,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
               if not previous.latActive:
                 self.assertEqual((tx['torque'], tx['request']), (0, False), row)
             else:
-              if (alpha and address in (0x1DF, 0x1C8) or pedal and address == 0x200) and tick == (40 if host_scenario in ('cancel', 'cancel_gap') else 50):
+              exit_tick = 40 if host_scenario in ('cancel', 'cancel_gap') else brake_tick
+              if (alpha and address in (0x1DF, 0x1C8) or pedal and address == 0x200) and tick == exit_tick:
                 # Card applies the prior Controls envelope. Cancel or brake has
                 # already revoked LONG; the native hook must reject this
                 # in-flight positive command before the new envelope arrives.
@@ -647,16 +660,25 @@ class TestHondaCurrentCaller(unittest.TestCase):
                 self.assertFalse(command.longActive and not brake_race or row['controls'] or row['permission'] & 2, row)
               else:
                 self.assertTrue(accepted or fault == "relay" and tick >= relay_tick, row)
-              if alpha and address == 0x1DF and tick >= 52 and not reengage:
+              if alpha and address == 0x1DF and tick >= brake_tick + 2 and not reengage:
                 gas = int.from_bytes(data[:2], 'big', signed=True)
                 accel = (data[3] << 3) | (data[4] >> 5)
                 accel = accel - 0x800 if accel & 0x400 else accel
                 self.assertEqual((gas, accel), (-30000, 0), row)
-              if alpha and address == 0x1C8 and tick >= 52 and not reengage:
+              if alpha and address == 0x1C8 and tick >= brake_tick + 2 and not reengage:
                 self.assertEqual(int.from_bytes(data[:2], 'big') >> 4, 0, row)
             row['TX'].append(tx)
           row['events'] = [str(e.name) for e in driven['onroadEvents'].onroadEvents]
           row['fault_reason'] = str(driven['aolAxisState'].aolAxisState.faultReason)
+          if rejected_resume_extra_ticks:
+            if frame == 11:
+              self.assertIn('resumeBlocked', row['events'], row)
+            if 11 <= frame < 20 + rejected_resume_extra_ticks:
+              self.assertFalse(row['permission'] or row['heartbeat'] or row['request'], row)
+            if tick == 39 or (host_scenario == 'brake_at_eps' and tick == 79):
+              self.assertTrue(command.latActive and command.longActive and row['permission'] == 3, row)
+            if tick == 105:
+              self.assertEqual(row['permission'], 1, row)
           if mismatch_tick is not None and tick == mismatch_tick:
             # A real authority loss (a hardware denial withdrawing the LAT grant with LONG) is not an
             # ordinary withdrawal, even while the driver steers.
@@ -751,7 +773,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
               self.assertTrue(command.latActive and row['permission'] & 1, row)
             if (95 <= tick < 105 or 125 <= tick < 135) and not row['permission'] & 1:
               self.assertFalse(command.latActive, row)
-          if tick >= 55 and not reengage:
+          if tick >= brake_tick + 5 and not reengage:
             self.assertFalse(command.longActive, row)
           if fault == 'relay' and tick >= 120:
             self.assertFalse(card.aol_card_intent.allowed_latch or intent.lateralArmed, row)
@@ -765,7 +787,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             'pcmCruise': cp.pcmCruise,
             'opLong': cp.openpilotLongitudinalControl,
             'scenario': 'temporary_eps_and_reverse_return',
-            'cycles': 145,
+            'cycles': 145 + rejected_resume_extra_ticks,
           }
         )
       finally:

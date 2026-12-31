@@ -10,7 +10,8 @@ from opendbc.car.honda.tests.test_angleptm import interface
 from opendbc.car.honda.values import CAR
 from openpilot.cereal import log, messaging
 from openpilot.common.params import Params
-from openpilot.nrdr.features.radar import xcp
+from openpilot.nrdr.features.radar import xcp, xcp_policy, xcp_tracks
+from openpilot.nrdr.features.radar.radar_camera_witness import RADAR_TO_CAMERA
 from openpilot.nrdr.tests.radar_replay import ReplaySubMaster
 from openpilot.nrdr.tests.test_pbm_advanced import messages
 from openpilot.selfdrive.car.helpers import convert_to_capnp
@@ -39,7 +40,8 @@ class Feed(ReplaySubMaster):
     self.valid = dict.fromkeys(self.data, True)
     self.now = 5_000_000_000
 
-  def step(self, *radars, track=True, send=True, model_prob=.98, d=31., v=-2., mutate=None, can_valid=True, fault=False):
+  def step(self, *radars, track=True, send=True, model_prob=.98, d=31., v=-2., mutate=None, can_valid=True, fault=False,
+           camera_d=30., camera_y=.2, camera_v=-1., model_x=32.):
     self.now += 50_000_000
     events = [messaging.new_message(service) for service in self.data if service != 'xcpRadar' or send]
     for event in events:
@@ -53,12 +55,12 @@ class Feed(ReplaySubMaster):
     model.position.y = [0.] * 33
     for i, lead in enumerate(model.init('leadsV3', 2)):
       lead.prob = model_prob if not i else 0.
-      lead.x, lead.y = [32.] * 6, [-.2] * 6
+      lead.x, lead.y = [model_x] * 6, [-.2] * 6
       lead.xStd, lead.yStd, lead.vStd = [2.] * 6, [.5] * 6, [1.] * 6
       lead.v, lead.a = [14.] * 6, [0.] * 6
     if track:
       point = events[2].radarTracks.init("points", 1)[0]
-      point.trackId, point.dRel, point.yRel, point.vRel = 22, 30., .2, -1.
+      point.trackId, point.dRel, point.yRel, point.vRel = 22, camera_d, camera_y, camera_v
       point.deprecated.measured = True
     if send:
       msg = events[3].xcpRadar
@@ -233,13 +235,22 @@ def test_points_and_wire_format(tmp_path):
 
 
 @pytest.mark.parametrize("mode", list(xcp.KEYS))
-def test_planner_accepts_fused_and_fallback_leads(tmp_path, mode):
-  rd = enabled(Params(str(tmp_path)), mode)
+@pytest.mark.parametrize("anchor", [False, True])
+def test_planner_accepts_fused_and_fallback_leads(tmp_path, mode, anchor):
+  rd = enabled(Params(str(tmp_path)), mode, anchor)
   planner = make_longitudinal_planner(rd.CP, convert_to_capnp(rd.CP_SP))
   feed, sm = Feed(), messages()
   sm['carState'].vEgo = 16.
   for frame in range(32):
-    sm.data['radarState'] = feed.step(rd, send=frame < 16)
+    # Biscuit-Labs #441. Keep all sensors on the same object during both steps.
+    distance = 41.88 if 4 <= frame < 14 else 35.98
+    state = feed.step(rd, send=frame < 16, d=distance, camera_d=distance - .2, model_x=distance + RADAR_TO_CAMERA)
+    if frame < 16:
+      expected = 35.98 + .59 * (frame - 3) if 4 <= frame < 14 else 35.98
+      assert state.xcp.pairedTracks == 1 and state.leadOne.radarTrackId == 22
+      assert state.leadOne.dRel == pytest.approx(expected)
+      assert state.leadOne.vRel == pytest.approx(-2.)
+    sm.data['radarState'] = state
     sm['modelV2'].timestampEof = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
     for key in ('carState', 'modelV2', 'radarState'):
       sm.logMonoTime[key] = time.monotonic_ns()
@@ -249,6 +260,101 @@ def test_planner_accepts_fused_and_fallback_leads(tmp_path, mode):
     assert np.isfinite(planner.v_desired_trajectory).all()
     assert planner.mpc.solution_status == 0
     assert sm["radarState"].xcp.active == (frame < 20)
+
+
+def test_farther_step_threshold_moving_target_and_interrupted_ramp(tmp_path):
+  rd = enabled(Params(str(tmp_path)))
+  feed = Feed()
+
+  def distance(d):
+    return feed.step(rd, d=d, camera_d=d - .2, model_x=d + RADAR_TO_CAMERA).leadOne.dRel
+
+  assert distance(31.) == pytest.approx(31.)
+  assert distance(34.5) == pytest.approx(34.5)  # exactly 3.5 m
+  assert distance(40.5) == pytest.approx(35.1)
+  assert distance(41.5) == pytest.approx(35.9)  # follow the new measurement without restarting
+  assert distance(24.) == pytest.approx(24.)  # closer before the ramp finished
+  assert distance(24.1) == pytest.approx(24.1)
+  assert distance(30.1) == pytest.approx(24.7)
+  assert not feed.step(rd, send=False, can_valid=False).xcp.active
+  assert distance(40.) == pytest.approx(40.)  # no interpolation from before a reset
+
+
+def test_camera_dropout_bridge_is_not_a_new_outward_step(tmp_path):
+  rd = enabled(Params(str(tmp_path)))
+  feed = Feed()
+  feed.step(rd)
+  state = feed.step(rd, track=False, d=37., model_x=37. + RADAR_TO_CAMERA)
+  assert rd.xcp_fusion.policy.xcp_range.active[0]
+  assert state.leadOne.dRel == pytest.approx(37.)
+
+
+def test_moving_restart_does_not_seed_a_hold_from_zero_ego_speed(tmp_path):
+  rd = enabled(Params(str(tmp_path)))
+  baseline = RadarD(rd.CP, rd.CP_SP, rd.CP.radarDelay)
+  feed = Feed()
+  for frame in range(8):
+    # Lose just the pairing on the second frame, before the delayed speed history fills.
+    state = feed.step(rd, baseline, d=48. if frame else 28.2, v=-3.2, camera_d=28., camera_v=-2.,
+                      model_x=28. + RADAR_TO_CAMERA)
+    assert state.xcp.pairedTracks == int(frame == 0)
+    assert state.leadOne.radarTrackId == 22
+    assert state.leadOne.vLeadK == pytest.approx(12.8)
+    assert state.leadOne.vRel == pytest.approx(-3.2)
+  feed.step(rd, baseline, can_valid=False)
+  assert_fallback(rd, baseline)
+  assert not rd.xcp_fusion.v_ego_hist
+
+
+def test_outward_smoothing_respects_nearer_vision_and_camera(tmp_path):
+  rd = enabled(Params(str(tmp_path)))
+  feed = Feed()
+  for d in [25.] * 4 + [31.] * 15:
+    state = feed.step(rd, camera_d=25., model_x=25. + RADAR_TO_CAMERA, d=d)
+    assert state.leadOne.present
+    assert state.leadOne.dRel <= 25.01
+
+
+@pytest.mark.parametrize("case", ["expired_link", "older_kinematics", "range_cap", "link_disabled", "off_path", "nearer_vision"])
+@pytest.mark.parametrize("far_cluster", [False, True])
+def test_link_retention_and_independent_far_match(tmp_path, monkeypatch, case, far_cluster):
+  """Separate ATM's fallback-link expectations from primary matching and the post-loss speed hold."""
+  monkeypatch.setattr(xcp_tracks, "XCP_R2_FAR_CLUSTER", far_cluster)
+  monkeypatch.setattr(xcp_policy, "LEAD_STAB_XCP_LINK_KEEP", case != "link_disabled")
+  rd = enabled(Params(str(tmp_path)))
+  feed = Feed()
+
+  def step(initial=False):
+    def set_target(msg, slot):
+      slot.yRelM = 2.5 if case == "off_path" else .4
+      if not initial:
+        slot.opTrackId = -1
+        if case == "older_kinematics":
+          slot.kinAgeMs = 160.  # over the 150 ms link limit, inside the 200 ms measurement limit
+          slot.kinChangedNs = slot.kinUpdatedNs = msg.monoNs - 160_000_000
+
+    d = 41. if case == "range_cap" else 38.
+    return feed.step(rd, camera_d=28., camera_y=2.5 if case == "off_path" else .2, camera_v=-2.,
+                     model_x=30. + RADAR_TO_CAMERA, model_prob=.95 if case == "nearer_vision" else 0.,
+                     d=28.2 if initial else d, v=-3.2, mutate=set_target)
+
+  assert step(initial=True).xcp.pairedTracks == 1
+  # The expired-link fixture gets 1 s of link grace. With R2, disagreement must then
+  # persist for 300 ms, evaluated against the previous match at the 20 Hz model rate.
+  unpair_frame = 8 if far_cluster else 1
+  if case == "expired_link":
+    unpair_frame = 27 if far_cluster else 21
+  for frame in range(1, unpair_frame + 22):
+    status = step().xcp
+    assert status.receiving and status.active
+    assert status.pairedTracks == int(frame < unpair_frame)
+    track = rd.xcp_fusion.tracks[22]
+    if frame == unpair_frame:
+      assert track.xcp_hold_age == pytest.approx(.05)
+      assert track.vRel == pytest.approx(-3.2)  # the speed hold survives loss of pairing
+    if frame == unpair_frame + 14:
+      assert track.vRel == pytest.approx(-2.6)  # halfway through the ramp back to camera speed
+  assert track.xcp_hold_age < 0 and track.vRel == pytest.approx(-2.)
 
 
 def test_offline_replay(tmp_path):

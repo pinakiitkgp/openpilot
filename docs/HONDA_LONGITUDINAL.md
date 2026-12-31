@@ -37,6 +37,14 @@ The two additional switches appear when assist is selected. The radar daemon kee
 
 The [Cereal schema](../openpilot/cereal/log.capnp) preserves ATM's 20 Hz `xcpRadar` event and registers it for full route logging when supplied. Inspect `radarState.xcp` to distinguish a fresh feed (`receiving`) from a cycle using the optional policy (`active`). The status includes paired and native track counts, early confirmation and held-lead indicators. Point lists are populated only with the overlay enabled. Rebuild cereal and the parameter library with this revision.
 
+### Distance smoothing and track selection
+
+Staging, MVL and Bosch-A share the same range calculation when XCP assist is active. [Biscuit-Labs #441](https://github.com/Biscuit-Labs/openpilot/pull/441) smooths a jump **more than 3.5 m farther** on an established XCP source over 10 model frames (about 0.5 s at 20 Hz). Each frame uses the current measurement. A step from 35.98 m to 41.88 m first publishes 36.57 m. PBM also cancels this ramp if a new measurement comes closer than the published range mid-transition. The rule changes distance only. The existing handoff between sources, camera-dropout bridge and nearer-distance bounds remain separate.
+
+The [tracking tests](../openpilot/nrdr/tests/test_xcp.py) cover six cases from ATM's link-retention tests. The advanced matcher can pair a target 3–16 m farther than the camera object if its speed and other checks agree. Link retention is a fallback when normal matching fails. Its 150 ms motion-data limit, distance cap, path and vision checks, and 1 s grace period do not veto an independent match.
+
+In continuous 20 Hz synthetic runs with the camera object at 28 m, the prior pairing ended after 0.40 s for 160 ms motion data, a 13 m range difference, disabled link retention, an off-path object or a nearer vision lead. With a recent qualifying link it ended after 1.35 s. These are observed times for those inputs. A paired track may never be selected as a lead. A lost pairing with continued valid telemetry can leave a brief speed hold. A failed telemetry stream resets the XCP policy instead. XCP uses only measured vehicle speeds for its history so a moving restart cannot seed the hold from a startup zero.
+
 ### Offline comparison
 
 After building, run the [local replay tool](../openpilot/nrdr/tests/replay_xcp.py) from the source root on one CR-V rlog segment containing decoded XCP data. Omit `--anchor-only` to test assist alone.

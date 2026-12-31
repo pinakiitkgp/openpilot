@@ -219,7 +219,7 @@ class RadarD:
       self.nrdr = NrdrRadar(CP)
       self.bosch_a_policy = BoschALeadPolicy()
       if params is not None and (config := xcp.settings(CP, params)) is not None:
-        self.xcp_fusion = xcp.XcpFusion(config)
+        self.xcp_fusion = xcp.XcpFusion(config, ego_history_length=self.v_ego_hist.maxlen)
       self.kalman_params = KalmanParams(1.0 / BOSCH_A_FREQ_HZ)
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
@@ -228,6 +228,8 @@ class RadarD:
     if sm.recv_frame['carState'] != self.last_v_ego_frame:
       self.v_ego = sm['carState'].vEgo
       self.v_ego_hist.append(self.v_ego)
+      if self.xcp_fusion is not None:
+        self.xcp_fusion.record_ego(sm['carState'], sm.valid['carState'])
       self.last_v_ego_frame = sm.recv_frame['carState']
 
     if self.bosch_a_policy is not None:

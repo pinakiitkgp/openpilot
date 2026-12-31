@@ -25,7 +25,7 @@ def compare(events, anchor_only=False):
 
   def new_pair():
     base, candidate = bosch_a_radard(delay=.1), bosch_a_radard(delay=.1)
-    candidate.xcp_fusion = XcpFusion(XcpSettings(anchor_only, False))
+    candidate.xcp_fusion = XcpFusion(XcpSettings(anchor_only, False), ego_history_length=candidate.v_ego_hist.maxlen)
     return base, candidate
 
   base, candidate = new_pair()

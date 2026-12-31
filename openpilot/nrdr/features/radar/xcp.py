@@ -1,5 +1,6 @@
 """Optional decoded Honda radar telemetry. No diagnostic requests or device access."""
 import math
+from collections import deque
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -56,7 +57,7 @@ def _display_points(status, rr, msg):
 
 class XcpFusion:
   """Keep a second track history so a failed optional feed never contaminates Sunny's fallback."""
-  def __init__(self, config: XcpSettings):
+  def __init__(self, config: XcpSettings, *, ego_history_length: int):
     from openpilot.nrdr.features.radar.xcp_policy import XcpPolicy
     self.config = config
     self.policy_type = XcpPolicy
@@ -64,6 +65,15 @@ class XcpFusion:
     self.tracks = {}
     self.last_frame = -1
     self.last_stamp = 0
+    # The normal radar history starts with a synthetic zero. Seeding a Doppler
+    # speed hold with that zero during a moving restart biases it by ego speed.
+    self.v_ego_hist: deque[float] = deque(maxlen=ego_history_length)
+
+  def record_ego(self, cs, valid: bool):
+    if valid and cs.canValid and not cs.canTimeout and math.isfinite(cs.vEgo):
+      self.v_ego_hist.append(cs.vEgo)
+    else:
+      self.v_ego_hist.clear()
 
   def reset(self):
     self.policy = None
@@ -105,7 +115,7 @@ class XcpFusion:
     status.showPoints = self.config.show_points
     cs = sm["carState"]
     errors = rr.errors
-    if (not radar.radar_state_valid or not cs.canValid or cs.canTimeout or not math.isfinite(cs.vEgo) or
+    if (not self.v_ego_hist or not radar.radar_state_valid or not cs.canValid or cs.canTimeout or not math.isfinite(cs.vEgo) or
         errors.radarFault or errors.canError or errors.wrongConfig or errors.radarUnavailableTemporary or
         len(sm["modelV2"].leadsV3) < 2):
       self.reset()
@@ -129,7 +139,7 @@ class XcpFusion:
     status.active = True
     if self.policy is None:
       self.policy = self.policy_type(anchor_only=self.config.anchor_only)
-    context = SimpleNamespace(tracks=self.tracks, v_ego=radar.v_ego, v_ego_hist=radar.v_ego_hist, ready=radar.ready,
+    context = SimpleNamespace(tracks=self.tracks, v_ego=radar.v_ego, v_ego_hist=self.v_ego_hist, ready=radar.ready,
                               kalman_params=radar.kalman_params, lead_prob_filters=radar.lead_prob_filters)
     self.policy.update_tracks(sm, rr, context, snapshot, now)
     output = self.policy.leads(sm, context, model_v_ego)

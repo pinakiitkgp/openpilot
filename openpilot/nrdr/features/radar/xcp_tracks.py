@@ -133,6 +133,7 @@ def snapshot_from_message(x: Any, snap_ts_ns: int, *, anchor_only: bool) -> dict
 #     state is carried over, never reseeded from the bank (C-015). Without vision agreement nothing new happens; XCP never creates a lead.
 XCP_RANGE_AUTHORITY: bool = True
 XCP_RANGE_BLEND_FRAMES = 10
+XCP_RANGE_FARTHER_STEP_BLEND_M = 3.5  # Biscuit-Labs #441, sudden increases on an established XCP source
 XCP_MIN_PUBLISHED_D_M = 0.1  # floor of the published dRel on the XCP-authority path (m); a published lead distance is never negative
 #   XCP_BLEND_SKIP_NEARER (replay-only variant, default False = the blend above unchanged): a handoff whose new source reads NEARER than the
 #     currently published dRel by more than XCP_BLEND_SKIP_MARGIN_M jumps to the new source at once (the blend would delay the planner seeing
@@ -714,7 +715,7 @@ def xcp_bridge_target_ok(t: dict[str, Any], y_ref: float) -> bool:
 
 
 def _fresh_blend_state() -> dict[str, Any]:
-  return {'src': 'none', 'n': XCP_RANGE_BLEND_FRAMES, 'start_d': 0.0, 'last_d': 0.0}
+  return {'src': 'none', 'n': XCP_RANGE_BLEND_FRAMES, 'start_d': 0.0, 'last_d': 0.0, 'outward': False}
 
 
 class XcpRangeAuthority:
@@ -875,18 +876,30 @@ class XcpRangeAuthority:
     return min(xcp_d, max(vision_d, bank_d) if math.isfinite(bank_d) else vision_d)
 
   @staticmethod
-  def _step(st: dict[str, Any], src: str, d_target: float) -> float:
-    """One cycle of the source-handoff blend on state `st` (src / n / start_d / last_d); returns the published dRel."""
+  def _step(st: dict[str, Any], src: str, d_target: float, *, blend_farther_step: bool = False) -> float:
+    """Blend a source handoff or an outward step toward the current measured distance."""
     if src != st['src'] and st['src'] != 'none':
+      st['outward'] = False
       st['n'] = 0
       st['start_d'] = st['last_d']
       if XCP_BLEND_SKIP_NEARER and d_target < st['last_d'] - XCP_BLEND_SKIP_MARGIN_M:
         st['n'] = XCP_RANGE_BLEND_FRAMES  # nearer new source: no blend, publish it now
+    elif st['outward'] and (not blend_farther_step or d_target <= st['last_d']):
+      # A closer target can arrive before the ten frames finish. Never interpolate over it.
+      st['outward'] = False
+      st['n'] = XCP_RANGE_BLEND_FRAMES
+    elif (blend_farther_step and st['src'] != 'none' and st['n'] >= XCP_RANGE_BLEND_FRAMES
+          and d_target - st['last_d'] > XCP_RANGE_FARTHER_STEP_BLEND_M):
+      st['outward'] = True
+      st['n'] = 0
+      st['start_d'] = st['last_d']
     st['src'] = src
     d = d_target
     if st['n'] < XCP_RANGE_BLEND_FRAMES:
       st['n'] += 1
       d = st['start_d'] + (d_target - st['start_d']) * st['n'] / XCP_RANGE_BLEND_FRAMES
+      if st['n'] == XCP_RANGE_BLEND_FRAMES:
+        st['outward'] = False
     st['last_d'] = d
     return d
 
@@ -943,9 +956,11 @@ class XcpRangeAuthority:
     # the low-speed guard keeps its own blend source: it is never restarted from here, and a handover between the two bounds blends
     g_src = src if d_g is None else src + ('+far' if d_low is None else '+guard')
     if d_low is None and d_g is not None and prev_g is not None and d_g < prev_g - XCP_FAR_BOUND_STEP_M:
-      pub['n'], pub['start_d'] = 0, pub['last_d']
-    d_ref = self._step(ref, src, d_x)  # what the authority publishes without the guard
-    d = self._step(pub, g_src, d_x if d_g is None else d_g)
+      pub['n'], pub['start_d'], pub['outward'] = 0, pub['last_d'], False
+    # Keep the guard and its unbounded reference in sync. A camera dropout bridge is excluded.
+    smooth = src == 'xcp' and not self.active[index]
+    d_ref = self._step(ref, src, d_x, blend_farther_step=smooth)
+    d = self._step(pub, g_src, d_x if d_g is None else d_g, blend_farther_step=smooth)
     d = min(d, d_ref)  # a bound: never farther than the authority alone
     pub['last_d'] = d
     if d != d_x:

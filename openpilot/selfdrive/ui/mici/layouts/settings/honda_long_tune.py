@@ -43,10 +43,10 @@ class Field:
             if (v := round(self.low + self.step * i, 4)) <= self.high}
 
 
-def groups(mode):
+def groups(mode, fork=False):
   result = {}
   for index, personality in enumerate(PERSONALITIES):
-    base = (1.25, 1.45, 1.75, 2.25)[index]
+    base = (1.25, 1.45, 1.45 if fork else 1.75, 2.25)[index]
     weight = ((.5 if mode == Mode.MVL else .4), 1., 1., 1.5)[index]
     result[personality] = [
       Field(f"gap offset ({base:g} s base)", ("t_follow_offsets", personality), max(-.35, round(1.25 - base, 2)), .5, .05, " s"),
@@ -133,8 +133,12 @@ class AdvancedLongLayout(NavScroller):
     self.mode = mode
     self.can_edit = lambda: editable() and ui_state.params.get("PbmLongMode", return_default=True) == mode
     buttons = []
-    for title, fields in groups(mode).items():
-      button = BigButton(title, description="Changes apply at the next start. Higher jerk weights penalize faster changes in acceleration.")
+    fork = mode == Mode.MVL and ui_state.params.get_bool("PbmMvlFork")
+    for title, fields in groups(mode, fork).items():
+      description = "Changes apply at the next start. Higher jerk weights penalize faster changes in acceleration."
+      if fork and title == "cruise acceleration":
+        description = "With MVL Boston, these multipliers apply only with ACC only or Econ override. Changes apply at the next start."
+      button = BigButton(title, description=description)
       button.set_click_callback(lambda f=fields: gui_app.push_widget(TuneGroup(mode, f, self.can_edit)))
       buttons.append(button)
     path = Path(NRDR_LONG_TUNE_PATH)

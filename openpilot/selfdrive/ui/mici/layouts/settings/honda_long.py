@@ -62,6 +62,27 @@ class HondaLongLayout(NavScroller):
       "Update Standard gas, wind and low-force compensation while driving. Off uses the last saved values. " +
       "The default calibration applies speed and grade compensation. Independent of MVL and Bosch-A."))
     learn.set_visible(lambda: ui_state.params.get("PbmLongMode", return_default=True) == Mode.STANDARD)
+    fork = BigParamControl("MVL Boston planner", "PbmMvlFork", description=(
+      "Use MVL Boston lead prediction, cruise and curve logic. Relaxed uses a 1.45 s base gap instead of 1.75 s. " +
+      "Uses personality boost unless Set speed assist or ACC only is on. Off restores NRDR MVL."))
+    centering = BigParamControl("MVL lane centering", "PbmMvlLaneCenter", description=(
+      "Experimental steering correction using both lane lines. Independent of the Boston planner switch. " +
+      "Blendful takes priority. The model may be steering around an obstacle."))
+    for button in (fork, centering):
+      button.set_visible(lambda: selected_mode() == Mode.MVL)
+    offset = picker("lane offset", "PbmMvlOffsetCm",
+                    {v: (f"{abs(v)} cm left" if v < 0 else f"{v} cm right" if v > 0 else "center") for v in range(-30, 31, 5)},
+                    "Shift the lane target. The correction has an 8 cm deadband and tapers in narrow lanes.")
+    authority = picker("model authority", "PbmMvlModelAuthority", {v: f"{v}%" for v in range(0, 101, 10)},
+                       "Higher values give a confident model path more room to move away from lane center.")
+    pause = picker("pause on signal", "PbmMvlPauseSignal", {1: "on", 0: "off"},
+                   "Fade out centering when a turn signal is active. Lane changes always suspend centering.")
+    for button in (offset, authority, pause):
+      button.set_visible(lambda: selected_mode() == Mode.MVL and ui_state.params.get_bool("PbmMvlLaneCenter"))
+    reset_fork = BigParamControl("reset Boston learning", "PbmResetMvlFork", description=(
+      "Discard the Boston gas, wind and offset calibration on its next start. PBM adaptive gas has its own reset."))
+    reset_fork.set_visible(lambda: selected_mode() == Mode.MVL and ui_state.params.get_bool("PbmMvlFork")
+                           and not ui_state.params.get_bool("PbmMvlAdaptive"))
     adaptive, boosts, resets = [], [], []
     for choice, key in ADAPTIVE_KEYS.items():
       toggle = BigParamControl("PBM adaptive gas", key, description=(
@@ -77,11 +98,13 @@ class HondaLongLayout(NavScroller):
       boost = BigParamControl(f"{MODES[choice]} accel boost", key, description=(
         "Use sunnypilot’s personality-based boost. Set speed assist takes priority. " +
         ("When off, MVL uses its pedal-override boost." if choice == Mode.MVL else "Off by default.")))
-      boost.set_visible(lambda m=choice: selected_mode() == m and not ui_state.params.get_bool("PbmAccOnly"))
+      boost.set_visible(lambda m=choice: selected_mode() == m and not ui_state.params.get_bool("PbmAccOnly")
+                        and (m != Mode.MVL or not ui_state.params.get_bool("PbmMvlFork")))
       boosts.append(boost)
       reset = BigParamControl(f"reset {MODES[choice]} learning", RESET_KEYS[choice], description=(
         "Discard only this controller’s saved calibration at its next start. Turn off before then to cancel."))
       reset.set_visible(lambda m=choice: selected_mode() == m and
+                        (m != Mode.MVL or not ui_state.params.get_bool("PbmMvlFork")) and
                         (m not in ADAPTIVE_KEYS or not ui_state.params.get_bool(ADAPTIVE_KEYS[m])))
       resets.append(reset)
     advanced = BigButton("advanced tuning", description=(
@@ -104,7 +127,8 @@ class HondaLongLayout(NavScroller):
     gap = picker("extra stopped gap", "PbmStandstillGapCm", GAPS, "Extra distance behind a stopped lead. The actual gap can vary.")
     scale = picker("cruise calibration", "PbmCruiseScale", SCALES,
                    "Adjust the requested cruise speed. Above 100% can exceed the displayed set speed. Default is 100%.")
-    buttons = [mode, radar, learn, *adaptive, econ, acc, staging_assist, assist, *boosts, curve, gap, scale, advanced, *resets]
+    buttons = [mode, radar, fork, centering, offset, authority, pause, learn, *adaptive, econ, acc, staging_assist, assist,
+               *boosts, curve, gap, scale, advanced, reset_fork, *resets]
     for button in buttons:
       button.set_enabled(editable)
     for button in (econ, acc):

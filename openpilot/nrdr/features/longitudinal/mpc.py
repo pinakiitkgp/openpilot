@@ -90,9 +90,10 @@ def get_safe_obstacle_distance(v_ego, t_follow):
 
 class LongitudinalMpc:
   def __init__(self, dt=DT_MDL, honda_bosch_a_radar: bool = False, *, nrdr_enabled: bool = False,
-               mvl_enabled: bool = False, human_following: bool = False, drive_tune=None):
+               mvl_enabled: bool = False, human_following: bool = False, drive_tune=None, mvl_fork: bool = False):
     self.dt = dt
     self.mvl_enabled = mvl_enabled
+    self.mvl_fork = mvl_enabled and mvl_fork
     self.drive_tune = drive_tune
     self.nrdr = NrdrLongitudinalMpc(
       dt, T_IDXS, T_DIFFS, ACCEL_MIN, ACCEL_MAX, MIN_X_LEAD_FACTOR, ACCEL_MIN, cloudlog.warning,
@@ -230,11 +231,11 @@ class LongitudinalMpc:
     personality = longitudinal_personality(personality, self.mvl_enabled or self.nrdr is not None)
     v_ego = self.x0[1]
 
-    # MVL uses radar extrapolation. nrdr owns its own model fusion and needs *raw* radar
-    # fallback for unqualified Bosch-A leads, never a trajectory already influenced by the model.
-    model_leads = getattr(model, 'leadsV3', ()) if not self.mvl_enabled and self.nrdr is None else ()
-    # Retain the longer Relaxed headway for MVL and radar-only fallback.
-    t_follow = get_T_FOLLOW(personality, radar_only=not len(model_leads))
+    # MVL Boston uses the staging lead prediction. NRDR MVL keeps pure extrapolation.
+    # Bosch-A must still get raw trajectories for its own model qualification and fallback.
+    use_model = self.nrdr is None and (not self.mvl_enabled or self.mvl_fork)
+    model_leads = getattr(model, 'leadsV3', ()) if use_model else ()
+    t_follow = get_T_FOLLOW(personality, radar_only=not self.mvl_fork and not len(model_leads))
     lead_xv_0 = self.process_lead(model_leads[0] if len(model_leads) > 0 else None, radarstate.leadOne)
     lead_xv_1 = self.process_lead(model_leads[1] if len(model_leads) > 1 else None, radarstate.leadTwo)
 

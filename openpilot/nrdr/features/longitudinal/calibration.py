@@ -4,6 +4,7 @@ import json
 
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal
 from opendbc.car.honda.crv_adaptive import CrvAdaptive, LIMITS as ADAPTIVE_LIMITS
+from opendbc.car.honda.meps.angle_mode import angle_mode
 from opendbc.car.honda.mvl_crv import MvlCrv
 from opendbc.car.honda.pbm_long import Mode, enabled
 from opendbc.car.honda.standard_longitudinal import StandardLongitudinal
@@ -32,11 +33,27 @@ def valid_factors(values, mode, adaptive=False):
           all(type(v) in (int, float) and lo <= v <= hi for v, (lo, hi) in zip(values, limits, strict=True)))
 
 
+def load_steering_stats(params, vehicle):
+  try:
+    state = params.get("PbmMvlSteeringStats")
+  except (ValueError, RuntimeError, TypeError, OverflowError, RecursionError):
+    state = None
+  angles = state.get("factors") if isinstance(state, dict) else None
+  if (isinstance(angles, list) and len(angles) == 12 and all(type(a) in (int, float) and .01 <= a <= 540. for a in angles)
+      and state == record(vehicle, angles)):
+    return angles
+  return [1.] * 12
+
+
 def setup_pbm_learning(ctrl, params):
   mode = {StandardLongitudinal: Mode.STANDARD, MvlCrv: Mode.MVL, BoschLongitudinal: Mode.BOSCH_A}[type(ctrl)]
   adaptive = mode in ADAPTIVE_KEYS and enabled(ctrl.CP) and params.get_bool(ADAPTIVE_KEYS[mode])
   key = ADAPTIVE_KEYS[mode] + "Factors" if adaptive else FACTOR_KEYS[mode]
   reset = ADAPTIVE_RESET_KEYS[mode] if adaptive else RESET_KEYS[mode]
+  if mode == Mode.MVL:
+    ctrl.fork = enabled(ctrl.CP) and params.get_bool("PbmMvlFork")
+    if ctrl.fork and not adaptive:
+      key, reset = "PbmMvlForkFactors", "PbmResetMvlFork"
   if params.get_bool(reset):
     # Consume only on the selected controller's next startup, after any writes from the old drive.
     params.remove(key)
@@ -55,6 +72,13 @@ def setup_pbm_learning(ctrl, params):
 
   vehicle = identity(ctrl.CP, mode)
   ctrl.adaptive = CrvAdaptive() if adaptive else None
+  steering_vehicle = None
+  if mode == Mode.MVL and ctrl.fork:
+    if not angle_mode(ctrl.CP) and vehicle["vehicle"] is not None:
+      steering_vehicle = dict(vehicle, learner="mvl-torque")
+      ctrl.steer_angles = load_steering_stats(params, steering_vehicle)
+    if not adaptive:
+      vehicle["learner"] = "mvl-boston"
   if adaptive:
     vehicle["learner"] = "pbm-adaptive"
     # Without a VIN, use session-only calibration to avoid transferring factors between vehicles.
@@ -68,6 +92,8 @@ def setup_pbm_learning(ctrl, params):
       ctrl.set_factors(*values)
 
   def save():
+    if steering_vehicle is not None:
+      params.put("PbmMvlSteeringStats", record(steering_vehicle, ctrl.steer_angles))
     if adaptive:
       factors = ctrl.adaptive.factors
     elif mode == Mode.MVL:

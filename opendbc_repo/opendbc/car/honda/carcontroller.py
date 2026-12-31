@@ -173,6 +173,9 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
 
     # Send steering command.
     if self.angle_sender is None:
+      if (self.pbm_controller is not None and self.CP.flags & HondaFlags.MVL_LONGITUDINAL and
+          CC.latActive and getattr(CS, "steer_control_active", False)):
+        self.pbm_controller.observe_torque(CS.out, limited_torque)
       can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control))
     else:
       settings = self.angle_settings

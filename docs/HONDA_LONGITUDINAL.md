@@ -19,7 +19,7 @@ The radar toggle defaults off. With Alpha Long, Bosch-A requests tracks automati
 
 ## Settings and tradeoffs
 
-- **Econ override** selects the fourth profile in all three NRDR modes. The steering wheel continues to select the underlying staging personality. Turn off Econ to use it again. Nominal following targets are 1.25 s for Aggressive, 1.45 s for Standard, 1.75 s for Relaxed and 2.25 s for Econ. PBM retains the staging Aggressive target. These targets do not guarantee clearance.
+- **Econ override** selects the fourth profile in all three NRDR modes. The steering wheel continues to select the underlying staging personality. Turn off Econ to use it again. Nominal following targets are 1.25 s for Aggressive, 1.45 s for Standard, 1.75 s for Relaxed (1.45 s with MVL Boston) and 2.25 s for Econ. PBM retains the staging Aggressive target. These targets do not guarantee clearance.
 - **ACC only** defaults off. Enabling it excludes the model's direct acceleration and stop requests. Camera detections still inform following. The driver must handle intersections, traffic lights and stop signs.
 - **Extra stopped gap** adds 0–5 m in 0.5 m increments to real lead obstacles across the prediction horizon, including while moving. Default is 0 m. **Cruise calibration** scales driver cruise speed from 95–105% before sunnypilot applies curve and speed-limit targets. Above 100% can exceed the displayed set speed. Default is 100%. Both apply to Standard and Bosch-A.
 - **Set speed assist** uses the NRDR controller to nudge the model’s acceleration toward the cruise target. It can reduce model slowdown. Stops, pedal overrides and forced deceleration inhibit it. Accel Boost stays off while assist is enabled or fading out. Standard, MVL and Bosch-A share one switch and require model braking (ACC only off). Staging has its own switch. Both settings default off.
@@ -40,11 +40,27 @@ Standard applies compensation automatically. At 50 Hz the controller adds speed-
 - **Learn Standard factors** defaults off, matching NRDR's Standard selection. Standard uses the last valid calibration even when learning is off. New installations start with gas and wind factors of 1.0 and a low-force offset of 0 m/s². Enabling learning lets the controller compare delayed commands with measured acceleration under steady conditions. It saves the three values together every minute in `PbmStandardFactors`. Invalid, incompatible or out-of-range records fall back to the defaults. MVL and Bosch-A keep separate calibrations.
 - **Standard accel boost** defaults off. It can increase the model's acceleration request based on personality, speed, predicted pedal use and curvature. ACC only, stop requests, pedal override and Set speed assist (including fade-out) inhibit boost. The planner still applies cruise and curve limits.
 
+## MVL Boston on the Bosch CR-V
+
+While offroad, choose **Settings → Driving → Honda longitudinal → Controller → MVL**. The two switches below default off and take effect after a restart. They operate independently. Both require MVL with openpilot longitudinal control on the supported CR-V. Choosing Staging, NRDR standard, Bosch-A or factory ACC bypasses both switches. The switches do not enable Alpha Long or change the radar setting.
+
+**MVL Boston planner** selects the following behavior in place of the original NRDR MVL profile.
+
+- Lead prediction incorporates model acceleration for qualified leads. It falls back to the original lead extrapolation when model lead data is unavailable or invalid. **Relaxed starts at 1.45 seconds**, the same as Standard. Check any existing time-gap offsets because the two MVL profiles share advanced tuning.
+- Cruise acceleration uses filtered speed and the previous selected acceleration. **ACC only** uses base ceilings of 1.6, 1.2, 0.8 and 0.6 m/s² at 0, 10, 25 and 40 m/s. With model braking enabled, the Boston planner uses the vehicle acceleration limit for cruise and selects the lowest acceleration from the model, cruise and lead planner. Cruise multipliers apply only to ACC only or the separate PBM Econ curve.
+- Curve slowdown uses predicted turn rate and roll with model braking enabled. Smart Cruise Control vision takes priority. The Boston personality boost replaces the pedal-override boost. Set speed assist, ACC only, curve slowdown, pedal override and stopping inhibit the boost.
+- Gas offset learning requires positive propulsion. Boston stores gas, wind and offset factors separately from NRDR MVL. **Reset Boston learning** clears only that calibration on the next Boston learner start. **PBM adaptive gas** overrides the native learner and retains its own shared MVL calibration.
+- On torque steering with a usable VIN, the Boston profile records steering angle estimates in 5 mph bands for diagnostics. They never drive steering. **0x16 angle steering skips this estimator** because the estimator needs a normalized torque command.
+
+**MVL lane centering** applies a bounded correction before the existing curvature and steering limits. Leave **Blendful** off to use it. Enabling Blendful suppresses MVL centering. The correction needs both lane lines with adequate confidence, a plausible lane width and at least 5 m/s. Driver steering, lane changes, invalid inputs and maneuver plans suspend it.
+
+The default lane offset is 0 cm, adjustable from 30 cm left to 30 cm right. Corrections have an 8 cm deadband. **Pause on signal** defaults on and fades out the correction while signaling. **Model authority** defaults to 100%. A confident model path progressively suppresses centering as its distance from the target grows from 15 to 50 cm. This relies on path uncertainty data. It cannot identify an obstacle or tell a deliberate avoidance maneuver from drift. Lower authority allows stronger correction during such a maneuver.
+
 ## MVL and Bosch-A tuning
 
 Select **MVL** or **Bosch-A** under **Honda longitudinal**, then open **Advanced tuning**. Each has an independent profile. Changes apply at the next process start. **Reset tuning** restores the selected advanced profile without erasing its learned calibration. The profile is shared by the planner and the stop controller for the drive.
 
-**MVL accel boost** and **Bosch-A accel boost** are separate switches, both off by default. When enabled they use sunnypilot's personality-based boost. When disabled, MVL keeps NRDR's native pedal-override boost and Bosch-A uses no extra boost. ACC only excludes both kinds. Gas and wind learning operate independently.
+**MVL accel boost** and **Bosch-A accel boost** are separate switches, both off by default. When enabled they use sunnypilot's personality-based boost. When disabled, the original MVL profile keeps NRDR's native pedal-override boost and Bosch-A uses no extra boost. The Boston profile hides the MVL boost switch and uses its own boost logic. ACC only excludes all boost. Gas and wind learning operate independently.
 
 | Setting | How it changes planning |
 |---|---|
@@ -63,7 +79,7 @@ If `/data/nrdr_long_tune.json` exists, **Import NRDR tune** offers to replace th
 
 ### PBM adaptive gas
 
-Under **Honda longitudinal**, select **MVL** or **Bosch-A** and enable **PBM adaptive gas** while offroad. Each controller has its own switch, off by default. The change takes effect on the next car process start. Turning it off restores that controller’s original NRDR learner and saved calibration. The switch leaves the planner, brake logic, radar selection, 0x16 steering and Alpha Long selection alone.
+Under **Honda longitudinal**, select **MVL** or **Bosch-A** and enable **PBM adaptive gas** while offroad. Each controller has its own switch, off by default. The change takes effect on the next car process start. Turning it off restores the selected profile’s native learner and saved calibration. The switch leaves the planner, brake logic, radar selection, 0x16 steering and Alpha Long selection alone.
 
 The learner compares measured acceleration with the controller’s acceleration command about 460 ms earlier. That delay comes from six rolling CR-V recordings cited in the Honda ATM code. It is an estimate for this configuration. Only the calibration uses the delay. Gas commands still go out on the usual 50 Hz cycle.
 
@@ -108,6 +124,7 @@ An independent bench review still needs to verify the physical bus and calibrati
 
 ## Sources
 
+- [MVL Boston sp-honda-202612](https://github.com/mvl-boston/openpilot/tree/389a6d0fc9c1999ed1fc8da0a18366fc25b72bb2) supplied Boston planner behavior, lane centering and its tests. [MVL Boston opendbc](https://github.com/mvl-boston/opendbc/tree/f0013e2252a2f1647da44fc1c4e871d848179c30) supplied the offset learning condition and torque steering estimator.
 - [NRDR development ac552be](https://github.com/nrdr/openpilot/tree/ac552be59339382db66cc7b0b5d6e90096bf809b) supplied planning, fusion, controller logic and tests, including the zoompilot Set Speed Assist port by Zeph Leggett.
 - [NRDR opendbc fe5e316](https://github.com/nrdr/opendbc/tree/fe5e31637acc2fc1047b5e8b896ff81dfae4368c) supplied Honda decoding, Standard, MVL and Bosch-A actuator logic, learners and tests.
 - [Honda-ATM-Testing-pbm f182881](https://github.com/pinakiitkgp/openpilot/tree/f182881d11bee5de79203d392b9b11d344258319) supplied CR-V radar cross-checks, stale-track fixes and the delayed gas learner used as the basis for PBM adaptive gas.

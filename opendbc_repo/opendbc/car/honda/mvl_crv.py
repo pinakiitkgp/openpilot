@@ -5,6 +5,7 @@ import math
 import numpy as np
 
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, structs
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.common.pid import PIDController
 from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
 
@@ -20,12 +21,27 @@ class MvlCrv:
     self.brake_pid = PIDController(k_p=0., k_i=1., pos_limit=0., neg_limit=-2., rate=50)
     self.last_applied_brake = self.bosch_last_gas = self.pitch = 0.
     self.adaptive = None
+    self.fork = False
+    self.steer_angles = None
     self.set_factors(1., 1.)
 
   def set_factors(self, gas, wind, alpha=0.):
     self.gasfactor = self.gasfactor_before_gasmax = gas
     self.windfactor = self.windfactor_before_gasmax = self.windfactor_before_brake = wind
     self.gasalpha = alpha
+
+  def observe_torque(self, cs, torque):
+    # MVL Boston opendbc f0013e2: diagnostic only, sampled at 100 Hz in 5 mph bands.
+    # Never use torque thresholds for the rack-angle controller.
+    if (self.steer_angles is None or not cs.canValid or cs.canTimeout or cs.steeringPressed or
+        cs.steerFaultTemporary or cs.steerFaultPermanent or not all(map(math.isfinite, (torque, cs.vEgo, cs.steeringAngleDeg)))):
+      return
+    index = max(1, min(12, round(cs.vEgo * CV.MS_TO_MPH / 5.))) - 1
+    value = self.steer_angles[index]
+    if abs(torque) > .9 and value > abs(cs.steeringAngleDeg):
+      self.steer_angles[index] = max(.01, value / 1.001)
+    elif abs(torque) < .9 and value < abs(cs.steeringAngleDeg):
+      self.steer_angles[index] = min(540., value * 1.001)
 
   def observe_orientation(self, orientation):
     if len(orientation) == 3 and math.isfinite(orientation[1]):
@@ -65,7 +81,8 @@ class MvlCrv:
       learn_speed = 50
       if gas_error != 0.0 and gas_pedal_force > 0:
         self.gasfactor = np.clip(self.gasfactor + gas_error / learn_speed * gas_pedal_force, 0.01, 3.0)
-      if (-0.5 < gas_pedal_force - self.gasalpha < 0.1) and (CS.out.vEgo > 1.0):
+      # The newer fork learns offset only while requesting actual propulsion.
+      if -0.5 < gas_pedal_force - self.gasalpha < 0.1 and CS.out.vEgo > 1.0 and (not self.fork or gas_pedal_force > 0.):
         self.gasalpha = float(np.clip(self.gasalpha + gas_error / learn_speed / 10.0, 0.0, 0.4))
       if gas_error != 0.0 and (not CS.out.brakePressed) and (CS.out.vEgo > 0.0):
         wind_learn_speed = 1000

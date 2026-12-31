@@ -3,6 +3,7 @@ import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass, field
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
+from openpilot.selfdrive.ui.sunnypilot.onroad.xcp_radar_points import RadarPoints
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
 from openpilot.system.ui.widgets import Widget
@@ -44,6 +45,7 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     ModelRendererSP.__init__(self)
     self._lane_line_probs = np.zeros(4, dtype=np.float32)
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
+    self.radar_points = RadarPoints()
     self._lead_vehicles = [LeadVehicle(), LeadVehicle()]
     self._path_offset_z = HEIGHT_INIT[0]
     self._counter = -1
@@ -121,6 +123,7 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     self._draw_path()
     self.blendful.draw(self._rect)
 
+    self.radar_points.draw(sm, radar_state, self, rect)
     if render_lead_indicator and radar_state:
       self._draw_lead_indicator()
       self.chevron_metrics.draw_lead_status(sm, radar_state, self._rect, self._lead_vehicles)

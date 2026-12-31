@@ -1,6 +1,7 @@
 """Offroad-only CR-V longitudinal settings. The car process snapshots them on startup."""
 from opendbc.car.honda.pbm_long import Mode, supported
 from openpilot.nrdr.features.longitudinal.pbm_tuning import ADAPTIVE_KEYS, ADAPTIVE_RESET_KEYS, RESET_KEYS, TUNE_KEYS
+from openpilot.nrdr.features.radar.xcp import KEYS as XCP_KEYS
 from openpilot.selfdrive.ui.mici.layouts.settings.honda_long_tune import AdvancedLongLayout
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -58,6 +59,22 @@ class HondaLongLayout(NavScroller):
     radar = BigParamControl("receive radar", "PbmRadar", description=(
       "Read camera-side Bosch-A tracks with factory ACC, staging or MVL. With Alpha Long, NRDR standard always uses vision " +
       "and Bosch-A always requires radar. Missing frames may prevent engagement."))
+    telemetry = []
+    for choice, key in XCP_KEYS.items():
+      assist = BigParamControl("XCP radar assist", key, description=(
+        f"Experimental for {MODES[choice]}. Requires Alpha Long, a separate authorized xcpRadar feed and " +
+        ("Bosch-A tracks. " if choice == Mode.BOSCH_A else "Receive radar. ") +
+        "Without a valid feed, normal lead selection continues. This switch does not unlock the radar."))
+      assist.set_visible(lambda m=choice: selected_mode() == m)
+      anchor = BigParamControl("XCP anchor only", key + "AnchorOnly", description=(
+        "Beta. With live XCP data, restrict radar leads to confirmed tracks or brief holds. " +
+        "Unconfirmed objects may fall back to vision."))
+      points = BigParamControl("XCP radar points", key + "Points", description=(
+        "Show camera objects in red, XCP objects in blue and matches in purple. Display only. " +
+        "Dots disappear if telemetry expires."))
+      for button in (anchor, points):
+        button.set_visible(lambda m=choice, k=key: selected_mode() == m and ui_state.params.get_bool(k))
+      telemetry.extend((assist, anchor, points))
     learn = BigParamControl("learn Standard factors", "PbmStandardLearn", description=(
       "Update Standard gas, wind and low-force compensation while driving. Off uses the last saved values. " +
       "The default calibration applies speed and grade compensation. Independent of MVL and Bosch-A."))
@@ -127,7 +144,7 @@ class HondaLongLayout(NavScroller):
     gap = picker("extra stopped gap", "PbmStandstillGapCm", GAPS, "Extra distance behind a stopped lead. The actual gap can vary.")
     scale = picker("cruise calibration", "PbmCruiseScale", SCALES,
                    "Adjust the requested cruise speed. Above 100% can exceed the displayed set speed. Default is 100%.")
-    buttons = [mode, radar, fork, centering, offset, authority, pause, learn, *adaptive, econ, acc, staging_assist, assist,
+    buttons = [mode, radar, *telemetry, fork, centering, offset, authority, pause, learn, *adaptive, econ, acc, staging_assist, assist,
                *boosts, curve, gap, scale, advanced, reset_fork, *resets]
     for button in buttons:
       button.set_enabled(editable)

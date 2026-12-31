@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 import math
-from openpilot.nrdr.features.radar.radar import NrdrRadar, is_honda_bosch_a_radar
 import numpy as np
 from collections import deque
 from typing import Any
 
 import capnp
+from openpilot.nrdr.features.radar import xcp
+from openpilot.nrdr.features.radar.radar import NrdrRadar, is_honda_bosch_a_radar
 from openpilot.cereal import messaging, log, custom
 from opendbc.car.structs import car
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -193,13 +194,14 @@ def get_custom_yrel(CP: structs.CarParams, CP_SP: structs.CarParamsSP, lead_dict
 
 
 class RadarD:
-  def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParams, delay: float = 0.0):
+  def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParams, delay: float = 0.0, *, params=None):
     self.CP = CP
     self.CP_SP = CP_SP
 
     self.current_time = 0.0
     self.tracks: dict[int, Track] = {}
     self.bosch_a_policy = None
+    self.xcp_fusion = None
     self.kalman_params = KalmanParams(DT_MDL)
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
 
@@ -216,6 +218,8 @@ class RadarD:
       from openpilot.nrdr.features.radar.bosch_a_lead_policy import BoschALeadPolicy
       self.nrdr = NrdrRadar(CP)
       self.bosch_a_policy = BoschALeadPolicy()
+      if params is not None and (config := xcp.settings(CP, params)) is not None:
+        self.xcp_fusion = xcp.XcpFusion(config)
       self.kalman_params = KalmanParams(1.0 / BOSCH_A_FREQ_HZ)
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
@@ -259,6 +263,8 @@ class RadarD:
     else:
       model_v_ego = self.v_ego
     leads_v3 = sm['modelV2'].leadsV3
+    if self.xcp_fusion is not None and len(leads_v3) < 2:
+      self.xcp_fusion.reset()
     if len(leads_v3) > 1:
       for i in range(2):
         # Asymmetric filter on lead prob to keep lead when uncertain
@@ -270,11 +276,18 @@ class RadarD:
 
       if self.bosch_a_policy is not None:
         lead_one, lead_two = self.bosch_a_policy.leads(sm, self, model_v_ego)
+        # Always advance the original policy. Use its unmodified results on telemetry loss.
+        published_tracks = self.tracks
+        if self.xcp_fusion is not None:
+          fused = self.xcp_fusion.update(sm, rr, self, model_v_ego)
+          if fused is not None:
+            lead_one, lead_two = fused
+            published_tracks = self.xcp_fusion.tracks
         self.radar_state.leadOne = lead_one
         self.radar_state.leadTwo = lead_two
         for i, lead_dict in enumerate((lead_one, lead_two)):
           self.nrdr.record_strict_match(
-            i, self.tracks, leads_v3[i], self.v_ego, self.ready, self.lead_prob_filters[i].x, lead_dict,
+            i, published_tracks, leads_v3[i], self.v_ego, self.ready, self.lead_prob_filters[i].x, lead_dict,
           )
         self.nrdr.set_fcw_authority(
           self.radar_state, (lead_one, lead_two),
@@ -315,13 +328,14 @@ def main() -> None:
   cloudlog.info("radard got CarParamsSP")
 
   # *** setup messaging
-  # carStateSP is an optional status companion. All radarTracks checks remain active.
+  RD = RadarD(CP, CP_SP, CP.radarDelay, params=Params())
+  # Auxiliary services never replace any required radarTracks checks.
   status_carrier = ['carStateSP'] if is_honda_bosch_a_radar(CP) else []
+  if RD.xcp_fusion is not None:
+    status_carrier.append("xcpRadar")
   sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + status_carrier, poll='modelV2',
                            ignore_alive=status_carrier, ignore_avg_freq=status_carrier, ignore_valid=status_carrier)
   pm = messaging.PubMaster(['radarState'])
-
-  RD = RadarD(CP, CP_SP, CP.radarDelay)
 
   while 1:
     sm.update()

@@ -156,6 +156,7 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
       self._draw_path()
       self.blendful.draw(self._rect)
 
+    self.radar_points.draw(sm, radar_state, self, rect)
     if render_lead_indicator:
       self._update_lead_bars(sm)
       self._draw_lead_indicator()

@@ -17,6 +17,36 @@ With factory ACC, Honda retains acceleration and braking in every mode. **Receiv
 
 The radar toggle defaults off. With Alpha Long, Bosch-A requests tracks automatically and Standard ignores the toggle. A healthy stream with no objects can still produce a vision lead. A missing or faulty stream can block engagement or disengage assistance. For the original Staging behavior, select Staging and leave both Receive radar and Set speed assist off. Restoring factory ACC also requires disabling Alpha Long separately.
 
+## Optional XCP radar
+
+**This branch consumes decoded telemetry. It has no onboard XCP reader.** A live bench setup needs a separate trusted source of ATM-compatible `xcpRadar` messages. Switching on the feature alone cannot obtain these measurements. This port adds no ECU unlock, memory access, diagnostic transmissions or Panda changes. The EPS firmware version does not establish that a radar feed is available.
+
+Each controller has its own saved choices under **Settings → Driving → Honda longitudinal**. All three switches default off. Changes apply at the next start on eligible development builds with openpilot longitudinal control. Factory ACC, NRDR Standard, passive mode and release builds cannot activate the XCP policy. Enabling these options never enables Alpha Long. **Alpha Long disables Honda CMBS/AEB on this CR-V.**
+
+| Controller | Required camera-side object feed | Saved XCP settings |
+|---|---|---|
+| Staging | Receive radar | Staging only |
+| MVL, including Boston | Receive radar | Shared by both MVL strategies |
+| Bosch-A | Already requested by Bosch-A | Bosch-A only |
+
+- **XCP radar assist** matches targets one to one with the camera-side tracks. It uses gated Doppler speed estimates, blends range changes and cross-checks the model and camera readings. A persistent in-lane candidate can qualify early after 0.5 s with vision support. A previously selected lead can persist for up to 2 s under continuity and lane checks while usable telemetry continues.
+- **XCP anchor only** restricts radar candidates to XCP-supported tracks or short holds and permits independently tracked XCP targets under additional checks. Vision fallback remains available. This can change which stationary or merging objects qualify.
+- **XCP radar points** draws camera-side objects in red, XCP objects in blue and visually associated pairs in purple. Yaw compensation and visual matching affect the display only. A purple dot does not identify a selected lead.
+
+The two additional switches appear when assist is selected. The radar daemon keeps the ordinary Sunny lead calculation running independently. If telemetry is absent, invalid, out of order, over 200 ms old, more than 60 ms ahead, or has no usable targets, the daemon discards XCP state and publishes the ordinary result. It also rejects repeated sample timestamps on new messages, inconsistent ego speeds (over 3 m/s apart), non-finite motion data and reported read timeouts. Radar faults and CAN checks still apply. These checks cannot authenticate a telemetry source or establish the accuracy of its measurements.
+
+The [Cereal schema](../openpilot/cereal/log.capnp) preserves ATM's 20 Hz `xcpRadar` event and registers it for full route logging when supplied. Inspect `radarState.xcp` to distinguish a fresh feed (`receiving`) from a cycle using the optional policy (`active`). The status includes paired and native track counts, early confirmation and held-lead indicators. Point lists are populated only with the overlay enabled. Rebuild cereal and the parameter library with this revision.
+
+### Offline comparison
+
+After building, run the [local replay tool](../openpilot/nrdr/tests/replay_xcp.py) from the source root on one CR-V rlog segment containing decoded XCP data. Omit `--anchor-only` to test assist alone.
+
+```sh
+PYTHONPATH="$PWD/opendbc_repo:$PWD:$PWD/msgq_repo" python -m openpilot.nrdr.tests.replay_xcp /path/to/rlog.zst --anchor-only
+```
+
+The tool compares both radar policies on `modelV2`, `carState`, `radarTracks` and `xcpRadar` in timestamp order. Fork-specific status messages are excluded because their schemas differ. It runs entirely offline without publishing messages or changing vehicle settings. Check that `xcp_messages` and `active` are nonzero and `fallback_mismatch` is zero. Changes in the lead estimate alone say nothing about which estimate was more accurate. No road or hardware validation has been performed.
+
 ## Settings and tradeoffs
 
 - **Econ override** selects the fourth profile in all three NRDR modes. The steering wheel continues to select the underlying staging personality. Turn off Econ to use it again. Nominal following targets are 1.25 s for Aggressive, 1.45 s for Standard, 1.75 s for Relaxed (1.45 s with MVL Boston) and 2.25 s for Econ. PBM retains the staging Aggressive target. These targets do not guarantee clearance.
@@ -127,7 +157,7 @@ An independent bench review still needs to verify the physical bus and calibrati
 - [MVL Boston sp-honda-202612](https://github.com/mvl-boston/openpilot/tree/389a6d0fc9c1999ed1fc8da0a18366fc25b72bb2) supplied Boston planner behavior, lane centering and its tests. [MVL Boston opendbc](https://github.com/mvl-boston/opendbc/tree/f0013e2252a2f1647da44fc1c4e871d848179c30) supplied the offset learning condition and torque steering estimator.
 - [NRDR development ac552be](https://github.com/nrdr/openpilot/tree/ac552be59339382db66cc7b0b5d6e90096bf809b) supplied planning, fusion, controller logic and tests, including the zoompilot Set Speed Assist port by Zeph Leggett.
 - [NRDR opendbc fe5e316](https://github.com/nrdr/opendbc/tree/fe5e31637acc2fc1047b5e8b896ff81dfae4368c) supplied Honda decoding, Standard, MVL and Bosch-A actuator logic, learners and tests.
-- [Honda-ATM-Testing-pbm f182881](https://github.com/pinakiitkgp/openpilot/tree/f182881d11bee5de79203d392b9b11d344258319) supplied CR-V radar cross-checks, stale-track fixes and the delayed gas learner used as the basis for PBM adaptive gas.
+- [Honda-ATM-Testing-pbm f182881](https://github.com/pinakiitkgp/openpilot/tree/f182881d11bee5de79203d392b9b11d344258319) supplied CR-V radar cross-checks, stale-track fixes, decoded XCP fusion and radar point display, and the delayed gas learner used as the basis for PBM adaptive gas.
 
 This software is licensed under a custom license requiring permission for use.
 This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.

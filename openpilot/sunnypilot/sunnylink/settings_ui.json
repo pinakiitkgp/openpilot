@@ -2026,14 +2026,7 @@
               "key": "Blendful",
               "widget": "toggle",
               "title": "Blendful (Alpha)",
-              "description": "Adds a gentle nudge toward lane center on top of the model's own steering, stronger when lane lines are clear. Yields around obstacles. Not available with the Default model.",
-              "enablement": [
-                {
-                  "type": "capability",
-                  "field": "custom_model_active",
-                  "equals": true
-                }
-              ]
+              "description": "Adds a gentle correction toward lane center with any model, including Default. Requires usable lane and path data. Backs off when the model appears to steer around an obstacle."
             },
             {
               "key": "LaneTurnDesire",

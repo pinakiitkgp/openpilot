@@ -178,7 +178,7 @@ def test_centering_guards_and_settings(params):
   sm = road()
   assert center.update(sm, 0., True) > 0.
   for item, attr, value in ((sm['carState'], 'steeringPressed', True), (sm['carState'], 'canValid', False),
-                            (sm['carState'], 'canTimeout', True), (center, 'blocked', True)):
+                            (sm['carState'], 'canTimeout', True), (sm['modelV2'].action, 'blendfulActive', True)):
     old = getattr(item, attr)
     setattr(item, attr, value)
     assert center.update(sm, .001, True) == .001
@@ -190,11 +190,19 @@ def test_centering_guards_and_settings(params):
   sm.all_checks.return_value = False
   assert center.update(sm, .001, True) == .001
   params.put_bool("Blendful", True, block=True)
+  # A saved preference alone cannot tell us whether the current model ran Blendful.
+  standby = MvlCentering.create(ci.CP, params)
+  fresh = road()
+  assert standby.update(fresh, 0., True) > 0.
+  fresh['modelV2'].action.blendfulActive = True
+  assert standby.update(fresh, 0., True) == 0.
+  fresh['modelV2'].action.blendfulActive = False
+  assert standby.update(fresh, 0., True) > 0.
   params.put("PbmMvlOffsetCm", -20, block=True)
   params.put("PbmMvlModelAuthority", 60, block=True)
   params.put("PbmMvlPauseSignal", 0, block=True)
   new = MvlCentering.create(ci.CP, params)
-  assert new.blocked and new.offset == -.2 and new.authority == .6 and not new.pause
+  assert new.offset == -.2 and new.authority == .6 and not new.pause
   assert new.update(road(), 0., True) == 0.
   params.put("PbmMvlOffsetCm", 55, block=True)
   assert MvlCentering.create(ci.CP, params).offset == 0.

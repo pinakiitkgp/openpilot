@@ -1188,6 +1188,7 @@ struct ModelDataV2 {
     desiredCurvature @0 :Float32;
     desiredAcceleration @1 :Float32;
     shouldStop @2 :Bool;
+    blendfulActive @3 :Bool;  # Blendful owns centering for this frame, including when yielding to the model
   }
 
   deprecated :group {

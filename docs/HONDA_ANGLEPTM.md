@@ -23,6 +23,14 @@ Angle mode defaults on for recognized AnglePTM images. A saved Off value is pres
 
 The CR-V uses a 16.28 starting ratio, a 2.66 m wheelbase and Panda profile 1. The controller applies the donor's engagement fade, trajectory limits and 0.1 s smoothing for models with curvature smoothing. Switching between stock and rack-linear coordinates invalidates the previous steering calibration. Builds 0x15 and 0x16 handle driver override inside the EPS. The donor's Follow Wheel option is Accord-only and is unavailable on the CR-V.
 
+## Optional lane centering
+
+**Settings → Models → Blendful (Alpha)** works with the default Scarab model and supported custom models, independently of the longitudinal planner. It defaults off. The saved choice follows model changes, so an existing on setting also applies to Scarab after updating.
+
+Blendful uses the selected model’s lane lines, uncertainty and predicted path to adjust curvature before the existing steering filters and limits. It fades during lane changes, turn requests and below 5 m/s. The [sunnypilot curve filter](https://github.com/sunnypilot/sunnypilot/pull/2223) keeps at least 50 ms of smoothing on the correction in curves. Blendful can back off when the path moves away from the lane center. This is a heuristic and cannot identify obstacles.
+
+When Blendful runs, [MVL lane centering](HONDA_LONGITUDINAL.md) stays out of the way even if Blendful deliberately adds zero correction. If the inputs are unusable, Blendful clears its correction. The enabled MVL profile can then apply its own checks. In logs, `modelV2.action.blendfulActive` shows which frames Blendful handled and `modelDataV2SP` reports trust, curvature correction and yielding.
+
 ## Safety and validation
 
 The CR-V identity check requires a matching EPS response such as 39990+TLA+A220 at the Honda EPS address. The part number alone cannot identify the build. Angle mode requires live layout-4 status, build 0x15 or 0x16, mode 1, no fault and fresh, aligned rack feedback. Earlier and unknown builds stay in standby. Loss of readiness while in angle mode never switches to torque commands. Gateway-only profiles without direct EPS feedback are excluded.

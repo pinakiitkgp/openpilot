@@ -84,7 +84,7 @@ class HondaLongLayout(NavScroller):
       "Uses personality boost unless Set speed assist or ACC only is on. Off restores NRDR MVL."))
     centering = BigParamControl("MVL lane centering", "PbmMvlLaneCenter", description=(
       "Experimental steering correction using both lane lines. Independent of the Boston planner switch. " +
-      "Blendful takes priority. The model may be steering around an obstacle."))
+      "Blendful takes priority when running. The model may be steering around an obstacle."))
     for button in (fork, centering):
       button.set_visible(lambda: selected_mode() == Mode.MVL)
     offset = picker("lane offset", "PbmMvlOffsetCm",

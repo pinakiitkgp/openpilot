@@ -23,6 +23,7 @@ X_IDXS = np.array(ModelConstants.X_IDXS)
 
 class Blendful:
   def __init__(self):
+    self.owns_centering = False
     self.lane_width = FirstOrderFilter(LANE_WIDTH_DEFAULT, 10.0, DT_MDL, initialized=False)
     self.line_gone = FirstOrderFilter(np.zeros(2), 2.0, DT_MDL)
     self.line_probs_slow = FirstOrderFilter(np.zeros(2), 3.0, DT_MDL)
@@ -36,16 +37,51 @@ class Blendful:
     self.l_prob = 0.0
     self.r_prob = 0.0
     self.model_curvature = 0.0
-    self.smooth = 0.0 # smooths the correction target below .53 lat accel
+    self.smooth = 0.0
     self.curvature = 0.0
 
+  @staticmethod
+  def _supports_frame(output: dict[str, np.ndarray]) -> bool:
+    """Both runners parse these heads into the same layout before computing the action."""
+    try:
+      lines, stds = output['lane_lines'], output['lane_lines_stds']
+      probs, plan = output['lane_lines_prob'], output['plan']
+    except KeyError:
+      return False
+    if not all(isinstance(a, np.ndarray) and a.dtype.kind == 'f' for a in (lines, stds, probs, plan)):
+      return False
+    if lines.shape != (1, 4, len(X_IDXS), 2) or stds.shape != lines.shape or probs.shape != (1, 8):
+      return False
+    if plan.ndim != 3 or plan.shape[:2] != (1, len(X_IDXS)) or plan.shape[2] < 2:
+      return False
+    sigma = stds[0, 1:3, :, 0]
+    confidence = probs[0, 3:6:2]
+    path = plan[0, :, :2]
+    return bool(np.isfinite(lines[0, 1:3, :, 0]).all() and np.isfinite(sigma).all() and (sigma > 0).all()
+                and ((confidence >= 0) & (confidence <= 1)).all() and np.isfinite(path).all()
+                and path[-1, 0] > path[0, 0] and (np.diff(path[:, 0]) >= 0).all())
+
+  def fill(self, action, model_sp) -> None:
+    # Carry priority with the *same* curvature consumed by controlsd. A zero correction
+    # can mean a deliberate yield, so neither the correction nor trust is an enable flag.
+    action.blendfulActive = self.owns_centering
+    model_sp.blendfulCurvature = self.curvature
+    model_sp.blendfulTrust = float(self.trust)
+    model_sp.modelCurvature = float(self.model_curvature)
+    model_sp.blendfulGoingAround = bool(self.going_around)
+    model_sp.blendfulLeftProb = self.l_prob
+    model_sp.blendfulRightProb = self.r_prob
+    model_sp.blendfulLaneWidth = float(self.lane_width.x)
+
   def update(self, model_output: dict[str, np.ndarray], v_ego: float, active: bool, model_curvature: float, enabled: bool = True) -> float:
+    if not enabled or not np.isfinite(v_ego) or not np.isfinite(model_curvature) or not self._supports_frame(model_output):
+      if self.owns_centering:
+        self.__init__()
+      self.model_curvature = model_curvature if np.isfinite(model_curvature) else 0.0
+      return 0.0
+    self.owns_centering = True
     self.l_prob = self.r_prob = 0.0
     self.model_curvature = model_curvature
-    if not enabled:
-      if self.curvature or self.trust:
-        self.__init__()
-      return 0.0
     fading = not active or v_ego < MIN_SPEED
     if fading:
       self.trust = self.line_trust = 0.0
@@ -53,7 +89,9 @@ class Blendful:
       self.lane_width.initialized = False
       self.going_around = False
     target = 0.0 if fading else self._target(model_output, v_ego, model_curvature)
-    target = self.smooth = self.smooth + (target - self.smooth) * DT_MDL / (DT_MDL + np.interp(abs(model_curvature) * v_ego ** 2, [0.18, 0.53], [0.5, 0.0]))
+    # sunnypilot #2223: retain one model period of filtering even in sharper curves.
+    tau = np.interp(abs(model_curvature) * v_ego ** 2, [0.18, 0.53], [0.5, DT_MDL])
+    target = self.smooth = self.smooth + (target - self.smooth) * DT_MDL / (DT_MDL + tau)
     build = 0.5 / max(v_ego, 1.0) ** 2 * DT_MDL  # jerk over 1 second
     release = (0.5 if fading else 2.0) / max(v_ego, 1.0) ** 2 * DT_MDL  # lets go fast, but past zero it builds like any other pull
     k = self.curvature
@@ -63,7 +101,8 @@ class Blendful:
   def _target(self, model_output: dict[str, np.ndarray], v_ego: float, model_curvature: float) -> float:
     lookahead = max(v_ego * LOOKAHEAD_TIME, MIN_LOOKAHEAD)
     lines = model_output['lane_lines'][0, :, :, 0]
-    stds = model_output['lane_lines_stds'][0, :, :, 0]
+    # Some runners return half precision. Square and combine variances in full precision.
+    stds = model_output['lane_lines_stds'][0, :, :, 0].astype(float, copy=False)
 
     lone_weight = np.interp(abs(model_curvature) * v_ego ** 2, [0.18, 0.53], [0.5, 1.0])  # 0.5 on straights, 1.0 in curves
     probs = self.line_probs.update(model_output['lane_lines_prob'][0, 1::2][1:3])

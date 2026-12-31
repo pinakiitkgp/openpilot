@@ -96,8 +96,8 @@ class ModelsLayoutMici(NavScroller):
     self._cache_size_time = 0.0
 
     self.blendful_toggle = BigParamControl(tr("blendful (alpha)"), "Blendful",
-                                           description=tr("Adds a gentle nudge toward lane center on top of the model's own steering, stronger when " +
-                                                          "lane lines are clear. Yields around obstacles. Not available with the Default model."))
+                                           description=tr("Adds a gentle correction toward lane center with any model, including Default. " +
+                                                          "Requires usable lane and path data. Backs off when the model appears to steer around an obstacle."))
 
     self.main_items = [self.current_model_info, self.select_model_btn, self.cancel_download_btn, self.refresh_btn, self.clear_cache_btn,
                        self.blendful_toggle]
@@ -222,16 +222,7 @@ class ModelsLayoutMici(NavScroller):
     self.current_model_info.current_model_header._shimmer = False
     self.current_model_info.info_header._shimmer = False
 
-    blendful_allowed = ui_state.active_runner_tinygrad
-    if blendful_allowed:
-      self.blendful_toggle.set_checked(ui_state.params.get_bool("Blendful"))
-      self.blendful_toggle.set_enabled(True)
-    else:
-      self.blendful_toggle.set_checked(False)
-      self.blendful_toggle.set_enabled(False)
-    blendful_value = "" if blendful_allowed else tr("custom model only")
-    if self.blendful_toggle.value != blendful_value:
-      self.blendful_toggle.set_value(blendful_value)
+    self.blendful_toggle.set_checked(ui_state.params.get_bool("Blendful"))
 
     manager = self.model_manager
     self._download_frame += 1

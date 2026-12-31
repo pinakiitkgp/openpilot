@@ -111,6 +111,13 @@ def schema():
   return generate_schema()
 
 
+class TestModelSettings(OpenpilotTestCase):
+  def test_blendful_available_with_default_model(self, schema):
+    item = _find_item(schema, "Blendful")
+    assert item is not None
+    assert not _references_capability_field(item.get("enablement"), "custom_model_active")
+
+
 class TestMadsBrandGates(OpenpilotTestCase):
   def test_mads_main_cruise_has_brand_gate(self, schema):
     """MadsMainCruiseAllowed must gate on brand and tesla_has_vehicle_bus."""

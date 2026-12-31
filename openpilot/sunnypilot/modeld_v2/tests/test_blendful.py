@@ -85,6 +85,7 @@ class TestBlendful(OpenpilotTestCase):
     drive(self.bf, 6.0)
     push = drive(self.bf, 3.0, plan=0.8)
     assert self.bf.going_around
+    assert self.bf.owns_centering
     assert self.bf.trust < 0.05
     assert abs(push[-1]) < 0.01
 
@@ -110,3 +111,36 @@ class TestBlendful(OpenpilotTestCase):
     assert self.bf.trust == 0.0
     assert abs(out[0]) < abs(start)
     assert abs(out[-1]) < 1e-6
+
+  def test_curve_keeps_one_period_of_smoothing(self):
+    k = 0.002  # 0.8 m/s^2 at 20 m/s, above the 0.53 m/s^2 knee
+    self.bf.update(frame(k=k, center=0.4), 20.0, True, k)
+    target = self.bf.dk * self.bf.trust
+    assert target > 0
+    np.testing.assert_allclose(self.bf.smooth, 0.5 * target)
+
+  def test_lane_change_releases_correction_without_handing_off_to_mvl(self):
+    drive(self.bf, 5., center=0.4)
+    assert self.bf.curvature > 0.
+    for _ in range(100):
+      self.bf.update(frame(center=0.4), 20., False, 0.)
+    assert self.bf.owns_centering and self.bf.trust == 0.
+    assert abs(self.bf.curvature) < 1e-6
+
+  def test_half_precision_uncertainty(self):
+    inputs = {k: v.astype(np.float16) for k, v in frame(center=0.4, stds=(1e-4, 1e-4)).items()}
+    with np.errstate(divide='raise', invalid='raise', over='raise'):
+      assert self.bf.update(inputs, 20., True, 0.) > 0.
+
+  def test_unusable_inputs_clear_history_and_allow_recovery(self):
+    bad_frames = [
+      {}, frame() | {'lane_lines': np.zeros((1, 2, 33, 2))},
+      frame() | {'plan': np.zeros((1, 33, 3))}, frame(plan=np.nan), frame(center=np.inf),
+      frame(stds=(0., 0.)), frame(stds=(np.nan, 0.1)), frame(probs=(1.1, 0.8)),
+    ]
+    for bad in bad_frames:
+      assert self.bf.update(frame(center=0.4), 20., True, 0.) > 0.
+      assert self.bf.update(bad, 20., True, 0.) == 0.
+      assert not self.bf.owns_centering
+      assert self.bf.curvature == self.bf.smooth == self.bf.trust == 0.
+      assert self.bf.l_prob == self.bf.r_prob == 0.

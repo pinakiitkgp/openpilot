@@ -410,7 +410,7 @@ def main(demo=False):
   meta_constants = load_meta_constants()
   RELC = RoadEdgeLaneChangeController()
   blendful = Blendful()
-  blendful_enabled = False
+  blendful_enabled = params.get_bool("Blendful")
   turn_clear_pending = False
   turn_clear_due = False
 
@@ -525,6 +525,7 @@ def main(demo=False):
       params.put_bool("ChestnutActive", False)
       assert small_model is not None
       model = small_model
+      blendful = Blendful()
       if chestnut_state is not None:
         chestnut_state.big = False
       run_count = 0
@@ -543,6 +544,7 @@ def main(demo=False):
       blendful_active = desire == log.Desire.none and DH.lane_change_state == log.LaneChangeState.off
       action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
                                            partial(blendful.update, model_output, v_ego, blendful_active, enabled=blendful_enabled))
+      blendful.fill(action, mdv2sp_send.modelDataV2SP)
       prev_action = action
       fill_model_msg(drivingdata_send, modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
@@ -565,13 +567,6 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
       mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
-      mdv2sp_send.modelDataV2SP.blendfulCurvature = blendful.curvature
-      mdv2sp_send.modelDataV2SP.blendfulTrust = float(blendful.trust)
-      mdv2sp_send.modelDataV2SP.modelCurvature = float(blendful.model_curvature)
-      mdv2sp_send.modelDataV2SP.blendfulGoingAround = bool(blendful.going_around)
-      mdv2sp_send.modelDataV2SP.blendfulLeftProb = blendful.l_prob
-      mdv2sp_send.modelDataV2SP.blendfulRightProb = blendful.r_prob
-      mdv2sp_send.modelDataV2SP.blendfulLaneWidth = float(blendful.lane_width.x)
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction
 

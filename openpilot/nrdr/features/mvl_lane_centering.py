@@ -164,7 +164,6 @@ class MvlCentering:
     self.offset = _hundredths(params, "PbmMvlOffsetCm", -30, 30, 0.)
     self.authority = _hundredths(params, "PbmMvlModelAuthority", 0, 100, 1.)
     self.pause = params.get("PbmMvlPauseSignal", return_default=True) != 0
-    self.blocked = params.get_bool("Blendful")
 
   @classmethod
   def create(cls, cp, params):
@@ -177,7 +176,7 @@ class MvlCentering:
     if not np.isfinite(curvature):
       self.controller.reset()
       return curvature
-    enabled = not self.blocked and not sm.valid['lateralManeuverPlan'] and not cs.steeringPressed
+    enabled = not sm['modelV2'].action.blendfulActive and not sm.valid['lateralManeuverPlan'] and not cs.steeringPressed
     valid = cs.canValid and not cs.canTimeout and sm.all_checks(['modelV2', 'carState'])
     return self.controller.update(curvature, sm['modelV2'], cs.vEgo, enabled, self.offset, self.authority, lat_active,
                                   valid, self.pause, cs.leftBlinker or cs.rightBlinker)

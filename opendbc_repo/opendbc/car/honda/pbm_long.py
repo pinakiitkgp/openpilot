@@ -43,9 +43,12 @@ def configure(cp, params):
     cp.flags |= HondaFlags.PBM_CURVE.value
 
 
+def eligible(cp):
+  return supported(cp) and cp.openpilotLongitudinalControl and not (cp.passive or cp.dashcamOnly or cp.notCar)
+
+
 def enabled(cp):
-  return (supported(cp) and cp.openpilotLongitudinalControl and bool(cp.flags & HondaFlags.PBM_LONG)
-          and not (cp.passive or cp.dashcamOnly or cp.notCar))
+  return eligible(cp) and bool(cp.flags & HondaFlags.PBM_LONG)
 
 
 def standard_enabled(cp):

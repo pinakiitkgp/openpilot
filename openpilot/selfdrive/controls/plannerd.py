@@ -20,7 +20,7 @@ def make_longitudinal_planner(CP, CP_SP):
       return MvlLongitudinalPlanner(CP, CP_SP)
     from openpilot.nrdr.features.longitudinal.planner import LongitudinalPlanner as NrdrPlanner
     return NrdrPlanner(CP, CP_SP)
-  return LongitudinalPlanner(CP, CP_SP)
+  return LongitudinalPlanner(CP, CP_SP, staging_assist=pbm_long.eligible(CP))
 
 
 def main():

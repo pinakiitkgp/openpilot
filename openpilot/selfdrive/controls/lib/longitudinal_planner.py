@@ -16,6 +16,8 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
@@ -34,13 +36,14 @@ def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_
 
 
 class LongitudinalPlanner(LongitudinalPlannerSP):
-  def __init__(self, CP, CP_SP, init_v=0.0, init_a=0.0, dt=DT_MDL):
+  def __init__(self, CP, CP_SP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, staging_assist=False):
     self.CP = CP
     self.mpc = LongitudinalMpc(dt=dt)
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
     self.dt = dt
     self.accel_boost = AccelBoost()
+    self.e2e_set_speed = E2ESetSpeedController(dt=dt, param="PbmStagingSetSpeedAssist") if staging_assist else None
     self.curve_speed = CurveSpeed(dt)
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -117,10 +120,27 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
+    previous_cruise = self.a_cruise
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    assist = self.e2e_set_speed
+    if assist is not None:
+      # Use the NRDR approach limit and previous cruise request, after Staging's speed and curve limits.
+      approach = approach_accel(v_ego, v_cruise, getattr(personality, "raw", personality))
+      floor = min(float(output_a_target_mpc), float(previous_cruise), approach)
+      cs, cc = sm['carState'], sm['carControl']
+      inhibit = (reset_state or self.output_should_stop or output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or
+                 sm['controlsState'].forceDecel or not sm['selfdriveState'].enabled or not cc.longActive or cc.cruiseControl.override or
+                 cs.gasPressed or cs.brakePressed or not cs.canValid or cs.canTimeout or curve_offset != 0. or self.fcw or
+                 not sm.all_checks(['modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState', 'vehicleParameters']))
+      output_a_target_e2e = assist.update(sm, output_a_target_e2e, floor, True, inhibit, sm['controlsState'].curvature * v_ego ** 2)
+
+    # Preserve Staging's normal boost unless assist owns the model request, including during fade-out.
+    if assist is not None and (assist.enabled or assist.lift > 0.):
+      self.accel_boost.reset()
+    else:
+      output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),

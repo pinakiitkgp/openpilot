@@ -1,0 +1,180 @@
+"""CR-V Staging integration with the shared NRDR Set Speed Assist controller and native MPC."""
+from unittest.mock import patch
+
+import pytest
+
+from opendbc.car.honda import pbm_long
+from opendbc.car.honda.tests.test_angleptm import interface
+from opendbc.car.honda.values import CAR
+from openpilot.common.params import Params
+from openpilot.nrdr.tests.test_pbm_advanced import messages, planned
+from openpilot.selfdrive.car.helpers import convert_to_capnp
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.selfdrive.controls.plannerd import make_longitudinal_planner
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, PARAM
+
+STAGING = "PbmStagingSetSpeedAssist"
+
+
+def staging(params, radar=False):
+  ci = interface(long=True)
+  pbm_long.configure(ci.CP, {"PbmLongMode": 0, "PbmRadar": radar, "PbmAccOnly": True})
+  planner = make_longitudinal_planner(ci.CP.as_reader(), convert_to_capnp(ci.CP_SP))
+  assert type(planner) is LongitudinalPlanner
+  assert type(planner.e2e_set_speed) is E2ESetSpeedController
+  planner.e2e_set_speed.params = params
+  return planner
+
+
+def open_road():
+  sm = messages()
+  sm['carState'].canValid = True
+  sm['carState'].canTimeout = False
+  md = sm['modelV2']
+  md.position.x = [14. * t for t in md.position.t]
+  for lead in md.leadsV3:
+    lead.prob = 0.
+  return sm
+
+
+@pytest.mark.parametrize("radar", [False, True])
+def test_staging_default_is_original_boost_and_switches_are_independent(tmp_path, radar):
+  params = Params(str(tmp_path))
+  assert not params.get_bool(STAGING)
+  params.put_bool(PARAM, True, block=True)
+  pl = staging(params, radar)
+  ci = interface(long=True)
+  reference = LongitudinalPlanner(pl.CP, convert_to_capnp(ci.CP_SP))
+  sm = open_road()
+  for i in range(100):
+    sm['modelV2'].action.desiredAcceleration = 0. if i < 50 else -.25
+    sm['carState'].vCruise = 72. if i < 65 else 39.
+    pl.update(sm)
+    reference.update(sm)
+    assert not pl.e2e_set_speed.enabled
+    assert pl.output_a_target == reference.output_a_target
+    assert pl.output_should_stop == reference.output_should_stop
+    assert pl.mpc.source == reference.mpc.source
+    if i == 40:
+      assert pl.accel_boost.bias_filter.x > 0.
+
+  params.put_bool(PARAM, False, block=True)
+  params.put_bool(STAGING, True, block=True)
+  for mode in (pbm_long.Mode.STANDARD, pbm_long.Mode.MVL, pbm_long.Mode.BOSCH_A):
+    nrdr = planned(mode)
+    nrdr.e2e_set_speed.params = params
+    nrdr.update(open_road())
+    assert not nrdr.e2e_set_speed.enabled
+
+
+@pytest.mark.parametrize("car,long", [(CAR.HONDA_CRV_5G, False), (CAR.HONDA_CIVIC_BOSCH, True)])
+def test_no_assist_for_factory_acc_or_other_cars(car, long):
+  ci = interface(car=car, long=long)
+  pl = make_longitudinal_planner(ci.CP, convert_to_capnp(ci.CP_SP))
+  assert pl.e2e_set_speed is None
+
+
+@pytest.mark.parametrize("radar", [False, True])
+def test_staging_assist_replaces_boost_through_fade_out(tmp_path, radar):
+  params = Params(str(tmp_path))
+  params.put_bool(STAGING, True, block=True)
+  pl = staging(params, radar)
+  sm = open_road()
+  assist = pl.e2e_set_speed
+  with patch.object(pl.accel_boost, 'update', wraps=pl.accel_boost.update) as boost:
+    for _ in range(50):
+      previous = pl.a_cruise
+      pl.update(sm)
+      assert assist.floor <= previous
+      assert pl.output_a_target <= pl.a_cruise
+    assert pl.output_a_target == pytest.approx(assist.lift)
+    assert assist.lift > .3
+    params.put_bool(STAGING, False, block=True)
+    assist.frame = -1
+    pl.update(sm)
+    assert not assist.enabled and assist.lift > 0.
+    boost.assert_not_called()
+    for _ in range(20):
+      pl.update(sm)
+      if assist.lift > 0.:
+        boost.assert_not_called()
+    assert assist.lift == 0. and boost.called
+
+
+@pytest.mark.parametrize("event", ["stop", "brake", "gas", "override", "off", "inactive", "forced", "invalid", "curve", "timeout"])
+def test_staging_inhibit_clears_lift(tmp_path, event):
+  params = Params(str(tmp_path))
+  params.put_bool(STAGING, True, block=True)
+  pl = staging(params)
+  sm = open_road()
+  for _ in range(25):
+    pl.update(sm)
+  assert pl.e2e_set_speed.lift > 0.
+  if event == "stop":
+    sm['modelV2'].action.shouldStop = True
+  elif event == "brake":
+    sm['carState'].brakePressed = True
+  elif event == "gas":
+    sm['carState'].gasPressed = True
+  elif event == "override":
+    sm['carControl'].cruiseControl.override = True
+  elif event == "off":
+    sm['controlsState'].longControlState = 'off'
+  elif event == "inactive":
+    sm['carControl'].longActive = False
+  elif event == "forced":
+    sm['controlsState'].forceDecel = True
+  elif event == "invalid":
+    sm.all_checks.return_value = False
+  elif event == "curve":
+    sm['modelV2'].orientationRate.z = [.3] * 33
+  elif event == "timeout":
+    sm['carState'].canTimeout = True
+  pl.update(sm)
+  assert pl.e2e_set_speed.lift == pl.accel_boost.bias_filter.x == 0.
+  assert pl.output_a_target <= 0.
+  if event == "curve":
+    assert pl.output_a_target < 0.
+  if event == "stop":
+    assert pl.output_should_stop
+    sm['modelV2'].action.shouldStop = False
+    pl.update(sm)
+    assert pl.output_should_stop and pl.e2e_set_speed.lift == 0.
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_staging_closing_lead(tmp_path, enabled):
+  params = Params(str(tmp_path))
+  params.put_bool(STAGING, enabled, block=True)
+  pl = staging(params)
+  sm = open_road()
+  sm['controlsState'].longControlState = 'off'
+  pl.update(sm)  # initialize the filtered speed before engagement
+  sm['controlsState'].longControlState = 'pid'
+  for _ in range(40):
+    pl.update(sm)
+  assert pl.output_a_target > 0.
+  lead = sm['radarState'].leadOne
+  lead.present, lead.radar, lead.dRel, lead.vLead, lead.vRel = True, True, 20., 6., -6.
+  lead.aLeadTau = 1.5
+  for _ in range(5):
+    pl.update(sm)
+    assert pl.mpc.solution_status == 0
+    if enabled:
+      assert pl.e2e_set_speed.lift == 0. and pl.output_a_target <= 0.
+  assert pl.output_a_target < 0.
+
+
+def test_staging_lower_cruise_target_still_binds(tmp_path):
+  params = Params(str(tmp_path))
+  params.put_bool(STAGING, True, block=True)
+  pl = staging(params)
+  sm = open_road()
+  sm['controlsState'].longControlState = 'off'
+  pl.update(sm)
+  sm['controlsState'].longControlState = 'pid'
+  with patch('openpilot.selfdrive.controls.lib.longitudinal_planner.LongitudinalPlannerSP.update_targets', return_value=(10., 0.)):
+    for _ in range(40):
+      pl.update(sm)
+    assert pl.e2e_set_speed.floor <= 0.
+    assert pl.output_a_target <= pl.a_cruise < 0.

@@ -160,8 +160,9 @@ def lead_launch(lead, v_ego: float, confirmed: bool) -> float:
 
 
 class E2ESetSpeedController:
-  def __init__(self, params=None, dt: float = DT_MDL):
+  def __init__(self, params=None, dt: float = DT_MDL, *, param: str = PARAM):
     self.params = params or Params()
+    self.param = param
     self.dt = dt
     self.params_frames = int(PARAMS_UPDATE_PERIOD / dt)
     self.frame = -1
@@ -180,7 +181,7 @@ class E2ESetSpeedController:
 
   def _update_params(self) -> None:
     if self.frame % self.params_frames == 0:
-      self.enabled = self.params.get_bool(PARAM)
+      self.enabled = self.params.get_bool(self.param)
 
   def update(self, sm: messaging.SubMaster, a_model: float, a_chill: float, is_e2e: bool, reset_state: bool,
              steer_lat_accel: float = 0.) -> float:

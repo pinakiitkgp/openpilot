@@ -93,6 +93,10 @@ class HondaLongLayout(NavScroller):
     acc = BigParamControl("ACC only", "PbmAccOnly", description=(
       "Excludes the driving model’s acceleration and stop requests. You must brake for traffic lights and stop signs. " +
       "Vehicle following still uses camera detections."))
+    staging_assist = BigParamControl("set speed assist", "PbmStagingSetSpeedAssist", description=(
+      "Staging only. Use NRDR Set Speed Assist in place of Accel Boost to approach the cruise target. " +
+      "This can reduce model slowdown. Requires openpilot longitudinal control."))
+    staging_assist.set_visible(lambda: selected_mode() == Mode.STAGING)
     assist = BigParamControl("set speed assist", "ExperimentalModeSetSpeed", description=(
       "Nudge model acceleration toward the cruise target. This can reduce model slowdown. Requires model braking."))
     curve = BigParamControl("NRDR curve speed", "PbmCurve", description=(
@@ -100,7 +104,7 @@ class HondaLongLayout(NavScroller):
     gap = picker("extra stopped gap", "PbmStandstillGapCm", GAPS, "Extra distance behind a stopped lead. The actual gap can vary.")
     scale = picker("cruise calibration", "PbmCruiseScale", SCALES,
                    "Adjust the requested cruise speed. Above 100% can exceed the displayed set speed. Default is 100%.")
-    buttons = [mode, radar, learn, *adaptive, econ, acc, assist, *boosts, curve, gap, scale, advanced, *resets]
+    buttons = [mode, radar, learn, *adaptive, econ, acc, staging_assist, assist, *boosts, curve, gap, scale, advanced, *resets]
     for button in buttons:
       button.set_enabled(editable)
     for button in (econ, acc):

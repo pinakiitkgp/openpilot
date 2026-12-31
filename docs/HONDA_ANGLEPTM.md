@@ -10,11 +10,13 @@ This is an experimental source branch for bench validation. The primary target i
 
 ## Controls
 
-On comma four, look under **Settings → Driving → Honda angle** after a recognized EPS is detected. On the larger display the controls are in Vehicle. The controls are available offroad while disengaged. Settings take effect on the next car start.
+On comma four, look under **Settings → Driving → Honda angle** after a recognized EPS is detected. On the larger display the controls are in Vehicle. All controls are available offroad while disengaged. With the car running, minimum speed and rate can also be changed in Park at a standstill with assistance and MADS disengaged. These two settings refresh every 100 ms in the background. Angle mode and prediction time change at the next car start.
+
+Angle mode defaults on for recognized AnglePTM images. A saved Off value is preserved, including one stored automatically by an earlier build. Check the switch after upgrading.
 
 | Setting | Default | Behavior |
 |---|---|---|
-| Angle mode | Off | Selects the rack-linear angle controller on a recognized image. Off keeps the stock torque path. |
+| Angle mode | On | Selects the rack-linear angle controller on a recognized image. Off keeps the stock torque path. |
 | Minimum steer speed | 1 mph | Select 0–25 mph. Zero permits angle requests at standstill when authorized. |
 | Steering angle rate limit | 170°/s | Select 0–170°/s in steps of 10. Zero disables the additional cap. The controller and Panda still enforce their limits. |
 | Steering prediction time | Automatic | Select 5–400 ms in steps of 5 for timed action models. Plan-only models retain their timing. |

@@ -310,6 +310,7 @@ class Car:
 
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()
+      sunnypilot_interfaces.refresh_honda_angle_settings(self.CI, self.params)
 
       time.sleep(0.1)
 

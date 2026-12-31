@@ -282,7 +282,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"PbmBoschAdaptiveFactors", {PERSISTENT, JSON}},
     {"PbmMvlFactors", {PERSISTENT, JSON}},
     {"PbmBoschFactors", {PERSISTENT, JSON}},
-    {"HondaMepsAngleMode", {PERSISTENT, BOOL, "0"}},
+    {"HondaMepsAngleMode", {PERSISTENT, BOOL, "1"}},
     {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "170"}},
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},
     {"HondaAngleLookaheadMs", {PERSISTENT, INT, "0"}},

@@ -117,7 +117,7 @@ def setup_interfaces(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
   if CP.brand == "honda":
     from opendbc.car.honda.pbm_long import configure
     configure(CP, params_dict)
-    apply_angle_mode(CP, params_dict.get(ANGLE_MODE_PARAM) in (True, "1", b"1"))
+    apply_angle_mode(CP, params_dict.get(ANGLE_MODE_PARAM, True) in (True, "1", b"1"))
 
   _initialize_custom_longitudinal_tuning(CI, CP, CP_SP, params_dict)
   _initialize_coop_steering(CP, CP_SP, params_dict)

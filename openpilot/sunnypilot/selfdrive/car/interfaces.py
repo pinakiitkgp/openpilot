@@ -8,7 +8,7 @@ from typing import Any
 
 from opendbc.car import structs
 from opendbc.car.honda.meps.angle_mode import angle_mode
-from opendbc.car.honda.meps.modified_eps import ModifiedEpsSettings
+from opendbc.car.honda.meps.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, ModifiedEpsSettings
 from opendbc.car.interfaces import CarInterfaceBase
 from openpilot.common.params import Params
 from openpilot.nrdr.features.longitudinal.calibration import setup_pbm_learning
@@ -91,12 +91,24 @@ def _cleanup_unsupported_params(CP: structs.CarParams, CP_SP: structs.CarParamsS
   set_speed_limit_assist_availability(CP, CP_SP, params)
 
 
-def honda_setting(params, key: str, default: int, maximum: int) -> int:
+def refresh_honda_angle_settings(CI: CarInterfaceBase, params: Params) -> None:
+  """Read outside the CAN loop and publish one immutable snapshot for each steering frame."""
+  if not angle_mode(CI.CP) or CI.CC is None:
+    return
+
   try:
-    value = params.get(key, return_default=True)
-  except (ValueError, RuntimeError, TypeError, OverflowError):
-    return default
-  return min(value, maximum) if type(value) is int and value >= 0 else default
+    speed = params.get("HondaMinSteerSpeed")
+    rate = params.get("HondaEpsAngleRateLimit")
+  except (ValueError, RuntimeError, TypeError, OverflowError, OSError):
+    return
+  # Keep the last valid value during a missing or malformed read. Zero is a valid setting for both.
+  prev = CI.CC.angle_settings
+  settings = ModifiedEpsSettings(
+    min_steer_speed_mph=min(speed, 45) if type(speed) is int and speed >= 0 else prev.min_steer_speed_mph,
+    angle_rate_limit_deg_s=min(rate, ANGLE_RATE_LIMIT_MAX_DEG_S) if type(rate) is int and rate >= 0 else prev.angle_rate_limit_deg_s,
+  )
+  if settings != prev:
+    CI.CC.angle_settings = settings
 
 
 def setup_interfaces(CI: CarInterfaceBase, params: Params | None = None) -> None:
@@ -104,11 +116,7 @@ def setup_interfaces(CI: CarInterfaceBase, params: Params | None = None) -> None
     params = params if params is not None else Params()
     CI.CC.save_pbm_factors = setup_pbm_learning(CI.CC.pbm_controller, params)
   if angle_mode(CI.CP) and CI.CC is not None:
-    params = params if params is not None else Params()
-    CI.CC.angle_settings = ModifiedEpsSettings(
-      min_steer_speed_mph=honda_setting(params, "HondaMinSteerSpeed", 1, 45),
-      angle_rate_limit_deg_s=honda_setting(params, "HondaEpsAngleRateLimit", 170, 170),
-    )
+    refresh_honda_angle_settings(CI, params if params is not None else Params())
   enforce_torque = _enforce_torque_lateral_control(CI.CP, params)
   nnlc_enabled = _initialize_neural_network_lateral_control(CI.CP, CI.CP_SP, params)
   _initialize_intelligent_cruise_button_management(CI.CP, CI.CP_SP, params)

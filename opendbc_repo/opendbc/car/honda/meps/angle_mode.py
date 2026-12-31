@@ -48,7 +48,7 @@ from opendbc.car.lateral import ISO_LATERAL_ACCEL
 from opendbc.car.honda.meps.angle_profiles import MAX_LATERAL_ACCEL, AngleProfile, angle_profile, own_geometry, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.values import HondaFlags, HondaSafetyFlags
 
-ANGLE_MODE_PARAM = "HondaMepsAngleMode"   # opt in at startup
+ANGLE_MODE_PARAM = "HondaMepsAngleMode"   # defaults on for recognized angle images at startup
 RAW_PER_DEG = -10.0           # 0x14A STEER_ANGLE factor is -0.1
 
 # EPS limits (angle_ref.py v3: JUMP, SLEW, AMAX), speed m/s

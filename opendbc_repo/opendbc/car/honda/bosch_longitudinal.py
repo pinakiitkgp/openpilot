@@ -135,6 +135,7 @@ class BoschLongitudinal:
     self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
+    self.adaptive = None
     self.set_factors(1.0, 1.0)
 
   def set_factors(self, gas, wind):
@@ -148,7 +149,7 @@ class BoschLongitudinal:
     if len(orientation) == 3 and math.isfinite(orientation[1]):
       self.pitch = orientation[1]
 
-  def update(self, CC, CS, accel):
+  def update(self, CC, CS, accel, now_nanos=None):
     actuators = CC.actuators
     hill_brake = math.sin(self.pitch) * ACCELERATION_DUE_TO_GRAVITY
     wind_brake_mps2 = get_honda_bosch_wind_brake_mps2(CS.out.vEgo)
@@ -167,13 +168,15 @@ class BoschLongitudinal:
         stopping=lcs == LongCtrlState.stopping)
       self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
     if not CC.longActive:
+      if self.adaptive is not None:
+        self.adaptive.reset_window()
       self.brake_edge.reset()
       self.bosch_braking = False
       self.bosch_last_gas = self.gas = self.accel = 0.
       return 0., 0., 0., False
     gas_pedal_force = self.accel + hill_brake
-    gas_pedal_force += wind_brake_mps2 * self.bosch_wind_factor
-    if actuators.longControlState == LongCtrlState.pid and not (CS.out.gasPressed or CS.out.brakePressed):
+    gas_pedal_force += wind_brake_mps2 * (self.bosch_wind_factor if self.adaptive is None else 1.)
+    if self.adaptive is None and actuators.longControlState == LongCtrlState.pid and not (CS.out.gasPressed or CS.out.brakePressed):
       gas_error = self.accel - CS.out.aEgo
       if gas_error != 0.0 and gas_pedal_force > min_gas:
         gas_learn_speed = 50.0
@@ -196,11 +199,17 @@ class BoschLongitudinal:
       else:
         self.bosch_gas_factor_before_gasmax = self.bosch_gas_factor
         self.bosch_wind_factor_before_gasmax = self.bosch_wind_factor
-    gas_lookup_input = gas_pedal_force * self.bosch_gas_factor
-    self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
-    self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
+    lookup = (self.adaptive.lookup(gas_pedal_force, wind_brake_mps2, min_gas, CS.out.vEgo) if self.adaptive is not None
+              else gas_pedal_force * self.bosch_gas_factor)
+    requested = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
+    self.gas = min(requested, max(60.0, self.bosch_last_gas + 60.0))
     stopping = actuators.longControlState == LongCtrlState.stopping
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
+    if self.adaptive is not None:
+      if self.bosch_braking:
+        self.gas = 0.
+      self.adaptive.observe(now_nanos, CC, CS.out, self.accel, gas_pedal_force, wind_brake_mps2, min_gas,
+                            self.gas, requested, self.params.BOSCH_GAS_LOOKUP_V[-1], self.bosch_braking)
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 

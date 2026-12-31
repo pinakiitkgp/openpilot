@@ -8,6 +8,8 @@ from openpilot.nrdr.features.longitudinal.long_tune import LongTune, PERSONALITI
 
 TUNE_KEYS = {Mode.MVL: "PbmMvlTune", Mode.BOSCH_A: "PbmBoschTune"}
 RESET_KEYS = {Mode.STANDARD: "PbmResetStandard", Mode.MVL: "PbmResetMvl", Mode.BOSCH_A: "PbmResetBosch"}
+ADAPTIVE_KEYS = {Mode.MVL: "PbmMvlAdaptive", Mode.BOSCH_A: "PbmBoschAdaptive"}
+ADAPTIVE_RESET_KEYS = {Mode.MVL: "PbmResetMvlAdaptive", Mode.BOSCH_A: "PbmResetBoschAdaptive"}
 STOP_LIMITS = {
   "stop_accel": (-2., -3.5, -1.),
   "stopping_decel_rate": (.3, .1, 2.),

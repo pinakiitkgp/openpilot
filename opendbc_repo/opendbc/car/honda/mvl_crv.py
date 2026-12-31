@@ -19,6 +19,7 @@ class MvlCrv:
     self.params.BOSCH_GAS_LOOKUP_V = [0, 1600]
     self.brake_pid = PIDController(k_p=0., k_i=1., pos_limit=0., neg_limit=-2., rate=50)
     self.last_applied_brake = self.bosch_last_gas = self.pitch = 0.
+    self.adaptive = None
     self.set_factors(1., 1.)
 
   def set_factors(self, gas, wind, alpha=0.):
@@ -30,8 +31,10 @@ class MvlCrv:
     if len(orientation) == 3 and math.isfinite(orientation[1]):
       self.pitch = orientation[1]
 
-  def update(self, CC, CS, accel):
+  def update(self, CC, CS, accel, now_nanos=None):
     if not CC.longActive:
+      if self.adaptive is not None:
+        self.adaptive.reset_window()
       self.brake_pid.reset()
       self.last_applied_brake = self.bosch_last_gas = 0.
       return 0., 0., 0., False
@@ -51,10 +54,13 @@ class MvlCrv:
       targetaccel = min(0., max(targetaccel, self.last_applied_brake - 0.002))
     self.last_applied_brake = targetaccel
     self.accel = float(np.clip(targetaccel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
-    gas_pedal_force = targetaccel + wind_brake_ms2 * self.windfactor + hill_brake + self.gasalpha
+    if self.adaptive is not None:
+      gas_pedal_force = self.accel + wind_brake_ms2 + hill_brake
+    else:
+      gas_pedal_force = targetaccel + wind_brake_ms2 * self.windfactor + hill_brake + self.gasalpha
 
-    # live-learn gas pedal adjustments when openpilot is controlling gas
-    if (actuators.longControlState == LongCtrlState.pid) and not (CS.out.gasPressed or CS.out.brakePressed):
+    # Only one learner owns the gas map per drive.
+    if self.adaptive is None and actuators.longControlState == LongCtrlState.pid and not (CS.out.gasPressed or CS.out.brakePressed):
       gas_error = accel - CS.out.aEgo
       learn_speed = 50
       if gas_error != 0.0 and gas_pedal_force > 0:
@@ -75,12 +81,18 @@ class MvlCrv:
       else:
         self.gasfactor_before_gasmax = self.gasfactor
         self.windfactor_before_gasmax = self.windfactor
-    self.gas = float(np.interp((gas_pedal_force) * self.gasfactor,
-                               [0, self.params.BOSCH_GAS_LOOKUP_BP[1]], self.params.BOSCH_GAS_LOOKUP_V))
+    lookup = (self.adaptive.lookup(gas_pedal_force, wind_brake_ms2, 0., CS.out.vEgo) if self.adaptive is not None
+              else gas_pedal_force * self.gasfactor)
+    requested = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
 
     # limit gas ramp to 60 units per frame, matches stock.  Higher sometimes causes powertrain to ignore gas command.
     max_gas = max(60, self.bosch_last_gas + 60)
-    self.gas = min(self.gas, max_gas)
-    self.bosch_last_gas = self.gas
+    self.gas = min(requested, max_gas)
     braking = gas_pedal_force < 0. or actuators.longControlState == LongCtrlState.stopping
+    if self.adaptive is not None:
+      if braking:
+        self.gas = 0.
+      self.adaptive.observe(now_nanos, CC, CS.out, self.accel, gas_pedal_force, wind_brake_ms2, 0.,
+                            self.gas, requested, self.params.BOSCH_GAS_LOOKUP_V[-1], braking)
+    self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, braking

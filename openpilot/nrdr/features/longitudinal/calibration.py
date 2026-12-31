@@ -3,10 +3,11 @@ import hashlib
 import json
 
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal
+from opendbc.car.honda.crv_adaptive import CrvAdaptive, LIMITS as ADAPTIVE_LIMITS
 from opendbc.car.honda.mvl_crv import MvlCrv
-from opendbc.car.honda.pbm_long import Mode
+from opendbc.car.honda.pbm_long import Mode, enabled
 from opendbc.car.honda.standard_longitudinal import StandardLongitudinal
-from openpilot.nrdr.features.longitudinal.pbm_tuning import RESET_KEYS
+from openpilot.nrdr.features.longitudinal.pbm_tuning import ADAPTIVE_KEYS, ADAPTIVE_RESET_KEYS, RESET_KEYS
 
 FACTOR_KEYS = {Mode.MVL: "PbmMvlFactors", Mode.BOSCH_A: "PbmBoschFactors", Mode.STANDARD: "PbmStandardFactors"}
 FACTOR_LIMITS = {Mode.MVL: ((.01, 3.), (.1, 3.), (0., .4)), Mode.BOSCH_A: ((.1, 3.), (.1, 3.))}
@@ -25,16 +26,17 @@ def record(vehicle, factors):
   return dict(data, digest=hashlib.sha256(raw.encode()).hexdigest())
 
 
-def valid_factors(values, mode):
-  limits = FACTOR_LIMITS[mode]
+def valid_factors(values, mode, adaptive=False):
+  limits = ADAPTIVE_LIMITS if adaptive else FACTOR_LIMITS[mode]
   return (isinstance(values, list) and len(values) == len(limits) and
           all(type(v) in (int, float) and lo <= v <= hi for v, (lo, hi) in zip(values, limits, strict=True)))
 
 
 def setup_pbm_learning(ctrl, params):
   mode = {StandardLongitudinal: Mode.STANDARD, MvlCrv: Mode.MVL, BoschLongitudinal: Mode.BOSCH_A}[type(ctrl)]
-  key = FACTOR_KEYS[mode]
-  reset = RESET_KEYS[mode]
+  adaptive = mode in ADAPTIVE_KEYS and enabled(ctrl.CP) and params.get_bool(ADAPTIVE_KEYS[mode])
+  key = ADAPTIVE_KEYS[mode] + "Factors" if adaptive else FACTOR_KEYS[mode]
+  reset = ADAPTIVE_RESET_KEYS[mode] if adaptive else RESET_KEYS[mode]
   if params.get_bool(reset):
     # Consume only on the selected controller's next startup, after any writes from the old drive.
     params.remove(key)
@@ -52,15 +54,28 @@ def setup_pbm_learning(ctrl, params):
     return (lambda: params.put(key, ctrl.calibration())) if ctrl.learning else None
 
   vehicle = identity(ctrl.CP, mode)
+  ctrl.adaptive = CrvAdaptive() if adaptive else None
+  if adaptive:
+    vehicle["learner"] = "pbm-adaptive"
+    # Without a VIN, use session-only calibration to avoid transferring factors between vehicles.
+    if vehicle["vehicle"] is None:
+      return None
   values = state.get("factors") if isinstance(state, dict) else None
-  if valid_factors(values, mode) and state == record(vehicle, values):
-    ctrl.set_factors(*values)
+  if valid_factors(values, mode, adaptive) and state == record(vehicle, values):
+    if adaptive:
+      ctrl.adaptive.factors = values
+    else:
+      ctrl.set_factors(*values)
 
   def save():
-    factors = ([ctrl.gasfactor, ctrl.windfactor, ctrl.gasalpha] if mode == Mode.MVL
-               else [ctrl.bosch_gas_factor, ctrl.bosch_wind_factor])
+    if adaptive:
+      factors = ctrl.adaptive.factors
+    elif mode == Mode.MVL:
+      factors = [ctrl.gasfactor, ctrl.windfactor, ctrl.gasalpha]
+    else:
+      factors = [ctrl.bosch_gas_factor, ctrl.bosch_wind_factor]
     values = [float(v) for v in factors]
-    if valid_factors(values, mode):
+    if valid_factors(values, mode, adaptive):
       params.put(key, record(vehicle, values))
 
   return save

@@ -1,6 +1,6 @@
 """Offroad-only CR-V longitudinal settings. The car process snapshots them on startup."""
 from opendbc.car.honda.pbm_long import Mode, supported
-from openpilot.nrdr.features.longitudinal.pbm_tuning import RESET_KEYS, TUNE_KEYS
+from openpilot.nrdr.features.longitudinal.pbm_tuning import ADAPTIVE_KEYS, ADAPTIVE_RESET_KEYS, RESET_KEYS, TUNE_KEYS
 from openpilot.selfdrive.ui.mici.layouts.settings.honda_long_tune import AdvancedLongLayout
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -62,7 +62,17 @@ class HondaLongLayout(NavScroller):
       "Update Standard gas, wind and low-force compensation while driving. Off uses the last saved values. " +
       "The default calibration applies speed and grade compensation. Independent of MVL and Bosch-A."))
     learn.set_visible(lambda: ui_state.params.get("PbmLongMode", return_default=True) == Mode.STANDARD)
-    boosts, resets = [], []
+    adaptive, boosts, resets = [], [], []
+    for choice, key in ADAPTIVE_KEYS.items():
+      toggle = BigParamControl("PBM adaptive gas", key, description=(
+        f"Experimental. Replace {MODES[choice]} gas learning next start. Account for throttle delay and learn persistent " +
+        "errors during steady driving. Separate calibration. Turn off to return to the original learner."))
+      toggle.set_visible(lambda m=choice: selected_mode() == m)
+      adaptive.append(toggle)
+      reset = BigParamControl("reset adaptive gas", ADAPTIVE_RESET_KEYS[choice], description=(
+        f"Discard only the {MODES[choice]} adaptive calibration at its next adaptive start. Turn off before then to cancel."))
+      reset.set_visible(lambda m=choice: selected_mode() == m and ui_state.params.get_bool(ADAPTIVE_KEYS[m]))
+      resets.append(reset)
     for choice, key in ((Mode.STANDARD, "PbmStandardBoost"), (Mode.MVL, "PbmMvlBoost"), (Mode.BOSCH_A, "PbmBoschBoost")):
       boost = BigParamControl(f"{MODES[choice]} accel boost", key, description=(
         "Use sunnypilot’s personality-based boost. Set speed assist takes priority. " +
@@ -71,7 +81,8 @@ class HondaLongLayout(NavScroller):
       boosts.append(boost)
       reset = BigParamControl(f"reset {MODES[choice]} learning", RESET_KEYS[choice], description=(
         "Discard only this controller’s saved calibration at its next start. Turn off before then to cancel."))
-      reset.set_visible(lambda m=choice: selected_mode() == m)
+      reset.set_visible(lambda m=choice: selected_mode() == m and
+                        (m not in ADAPTIVE_KEYS or not ui_state.params.get_bool(ADAPTIVE_KEYS[m])))
       resets.append(reset)
     advanced = BigButton("advanced tuning", description=(
       "Edit this controller’s following, acceleration, jerk and stop settings for the next start."))
@@ -89,7 +100,7 @@ class HondaLongLayout(NavScroller):
     gap = picker("extra stopped gap", "PbmStandstillGapCm", GAPS, "Extra distance behind a stopped lead. The actual gap can vary.")
     scale = picker("cruise calibration", "PbmCruiseScale", SCALES,
                    "Adjust the requested cruise speed. Above 100% can exceed the displayed set speed. Default is 100%.")
-    buttons = [mode, radar, learn, econ, acc, assist, *boosts, curve, gap, scale, advanced, *resets]
+    buttons = [mode, radar, learn, *adaptive, econ, acc, assist, *boosts, curve, gap, scale, advanced, *resets]
     for button in buttons:
       button.set_enabled(editable)
     for button in (econ, acc):

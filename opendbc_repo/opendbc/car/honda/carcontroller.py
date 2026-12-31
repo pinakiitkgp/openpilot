@@ -236,7 +236,7 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
           if self.pbm_controller is not None:
             ctrl = self.pbm_controller
             ctrl.observe_orientation(CC.orientationNED)
-            self.accel, self.gas, force, braking = ctrl.update(CC, CS, self.accel)
+            self.accel, self.gas, force, braking = ctrl.update(CC, CS, self.accel, now_nanos)
             if self.save_pbm_factors and self.frame and self.frame % 6000 == 0:
               self.save_pbm_factors()
 

@@ -55,6 +55,20 @@ NRDR normally uses its advanced tune with the non-MVL planner. PBM extends the a
 
 If `/data/nrdr_long_tune.json` exists, **Import NRDR tune** offers to replace the selected advanced profile. Inspect the file before confirming. Omitted fields take defaults, numeric settings are bounded, and unknown fields have no effect. Import retains only the selected mode's settings. The running controllers do not poll the file. Editing or deleting the file alone leaves saved profiles in place. The [NRDR file editor](../openpilot/nrdr/features/longitudinal/long_tune.py) supports `show`, `set` and `reset` for the file.
 
+### PBM adaptive gas
+
+Under **Honda longitudinal**, select **MVL** or **Bosch-A** and enable **PBM adaptive gas** while offroad. Each controller has its own switch, off by default. The change takes effect on the next car process start. Turning it off restores that controller’s original NRDR learner and saved calibration. The switch leaves the planner, brake logic, radar selection, 0x16 steering and Alpha Long selection alone.
+
+The learner compares measured acceleration with the controller’s acceleration command about 460 ms earlier. That delay comes from six rolling CR-V recordings cited in the Honda ATM code. It is an estimate for this configuration. Only the calibration uses the delay. Gas commands still go out on the usual 50 Hz cycle.
+
+- Learning starts at 5 m/s. Corrections fade in between 3 and 5 m/s. The nominal gas and road-load factors start at 1, with zero offset. The mapping preserves each controller’s zero-gas threshold.
+- Steady acceleration adjusts throttle gain (0.65–1.35). Near cruise, speeds below 22 m/s adjust the offset (±0.10 m/s²), and higher speeds adjust road load (0.75–1.35). Only one factor changes at a time.
+- The error must exceed 0.03 m/s² in the same direction for 13 eligible samples. At or above 0.08 m/s² for half a second, the learning rate starts to rise, reaching up to twice the base rate after one second. Per-second changes are capped at 0.10 for gain, 0.05 for road load and 0.05 m/s² for offset.
+- The learner rejects unstable commands and pitch, timing discontinuities, missing orientation, invalid CAN, pedal overrides, braking, stopping, disengagement and limited or saturated gas. A sustained grade estimation error or unusual wind can still bias learning.
+- **Reset adaptive gas** clears only the selected controller’s adaptive record on its next adaptive startup. A missing or unknown VIN makes adaptive calibration session-only. The original NRDR records stay separate.
+
+The [offline tests](../openpilot/nrdr/tests/test_crv_adaptive.py) include five cycles of acceleration and coast with delays from 0 to 700 ms. All three factors stayed neutral for each tested delay. A separate fixed-speed simulation at 15 m/s used a 0.4 m/s² request, 460 ms delay and identical starting gains of 1 for PBM and the Honda ATM learning rule. With 20% less throttle response, the error settled within 0.03 m/s² in 6.46 s versus 6.94 s on the MVL map and 4.00 s versus 4.42 s on Bosch-A. With 10% less response, confirmation added 0.24 s on both maps. These are simplified lookup simulations, with no vehicle or planner feedback beyond the simulated throttle response.
+
 ### Saved calibration
 
 **Reset learning** schedules a reset for the selected controller's next active startup. Turn it off before then to cancel. Other modes keep their calibrations and tuning. MVL and Bosch-A validate a record of the mode, learner version, vehicle fingerprint, a VIN digest when available, factors and a checksum. Without a usable VIN the fingerprint identifies the platform only. Older untagged lists and invalid records start with nominal gas and wind factors of 1 and an MVL offset of 0. The next periodic save replaces the old record.
@@ -90,7 +104,7 @@ An independent bench review still needs to verify the physical bus and calibrati
 
 - [NRDR development ac552be](https://github.com/nrdr/openpilot/tree/ac552be59339382db66cc7b0b5d6e90096bf809b) supplied planning, fusion, controller logic and tests, including the zoompilot Set Speed Assist port by Zeph Leggett.
 - [NRDR opendbc fe5e316](https://github.com/nrdr/opendbc/tree/fe5e31637acc2fc1047b5e8b896ff81dfae4368c) supplied Honda decoding, Standard, MVL and Bosch-A actuator logic, learners and tests.
-- [Honda-ATM-Testing-pbm f182881](https://github.com/pinakiitkgp/openpilot/tree/f182881d11bee5de79203d392b9b11d344258319) supplied CR-V radar cross-checks and stale-track fixes.
+- [Honda-ATM-Testing-pbm f182881](https://github.com/pinakiitkgp/openpilot/tree/f182881d11bee5de79203d392b9b11d344258319) supplied CR-V radar cross-checks, stale-track fixes and the delayed gas learner used as the basis for PBM adaptive gas.
 
 This software is licensed under a custom license requiring permission for use.
 This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.

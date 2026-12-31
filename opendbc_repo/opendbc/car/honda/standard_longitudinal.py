@@ -46,7 +46,7 @@ class StandardLongitudinal:
     else:
       self.pitch = 0.
 
-  def update(self, CC, CS, accel):
+  def update(self, CC, CS, accel, now_nanos=None):
     """Run at 50 Hz. Keep ACCEL_COMMAND separate from the compensated pedal force."""
     state = CC.actuators.longControlState
     cs = CS.out

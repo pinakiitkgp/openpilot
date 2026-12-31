@@ -10,6 +10,9 @@ ACCEL_BOOST_MIN_SPEED = 10 * CV.MPH_TO_MS
 
 class AccelBoost:
   def __init__(self):
+    self.reset()
+
+  def reset(self):
     self.total_boost = 0.0
     self.boost_this_override = 0.0
     self.boost_eligible = False

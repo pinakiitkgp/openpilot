@@ -3,7 +3,8 @@ import time
 import numpy as np
 
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner as StagingPlanner
-from opendbc.car.honda.pbm_long import standard_enabled
+from opendbc.car.honda.pbm_long import Mode, standard_enabled
+from openpilot.nrdr.features.longitudinal.pbm_tuning import load_tune
 from opendbc.car.honda.values import HondaFlags
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
@@ -129,7 +130,8 @@ class LongitudinalPlanner(StagingPlanner):
     from openpilot.nrdr.features.longitudinal.bosch_a import gate as bosch_a_gate
     self.bosch_a_wired = bool(nrdr_enabled and bosch_a_gate.human_following_enabled(CP))
     self.mpc = LongitudinalMpc(dt=dt, honda_bosch_a_radar=self.honda_bosch_a_radar, nrdr_enabled=nrdr_enabled,
-                               human_following=self.bosch_a_wired)
+                               human_following=self.bosch_a_wired,
+                               drive_tune=load_tune(Mode.BOSCH_A) if nrdr_enabled and self.honda_bosch_a_radar else None)
     if self.bosch_a_wired:
       self.bosch_a_long = HondaBoschALongEnhancement(CP, dt)
       # release coast (no gas off a departing radar lead) + brake release smoothing + ghost/fast let-off; the coast-first,
@@ -145,7 +147,8 @@ class LongitudinalPlanner(StagingPlanner):
     self.allow_throttle = True
     self.e2e_set_speed = E2ESetSpeedController(dt=dt)
     self.pbm_standard = standard_enabled(CP)
-    self.standard_boost = AccelBoostSP() if self.pbm_standard and Params().get_bool("PbmStandardBoost") else None
+    boost_key = "PbmStandardBoost" if self.pbm_standard else "PbmBoschBoost"
+    self.sp_boost = AccelBoostSP() if nrdr_enabled and Params().get_bool(boost_key) else None
     self.curve_speed = CurveSpeed(dt) if CP.flags & HondaFlags.PBM_CURVE else None
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -160,7 +163,7 @@ class LongitudinalPlanner(StagingPlanner):
 
   def _fill_control_fields(self, plan, sm):
     super()._fill_control_fields(plan, sm)
-    if self.pbm_standard:
+    if self.nrdr is not None:
       plan.allowThrottle = bool(self.allow_throttle)
       if sm['radarState'].leadOne.present:
         plan.pbmLeadDistance = float(self.mpc.lead_xv_0[0, 0])
@@ -287,11 +290,8 @@ class LongitudinalPlanner(StagingPlanner):
         sm, T_IDXS_MPC, action_t, v_ego, output_should_stop_e2e, output_a_target_e2e, is_e2e,
       )
 
-    # Set Speed Assist is optional and may never lift a stop request.
+    # Assist uses the preceding cruise candidate. Wait for the new stop decision before lifting.
     floor = min(float(output_a_target_mpc), float(self.a_cruise), approach_accel(v_ego, v_cruise, personality))
-    output_a_target_e2e = self.e2e_set_speed.update(
-      sm, output_a_target_e2e, floor, is_e2e, reset_state or output_should_stop_e2e or output_should_stop_mpc,
-      sm['controlsState'].curvature * v_ego ** 2)
 
     # Model cruise uses the filtered speed and the previous final target as its lower jerk bound.
     # Manual ACC and Honda retain the existing coast, turn and personality limits.
@@ -308,14 +308,17 @@ class LongitudinalPlanner(StagingPlanner):
     cruise_should_stop = (bool(v_ego < self.nrdr.v_ego_stopping and self.a_cruise < 0.1)
                           if self.nrdr is not None else should_stop(v_ego, self.a_cruise))
 
-    if self.standard_boost is not None:
+    inhibit = (reset_state or output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or
+               force_slow_decel or not sm['carControl'].longActive or sm['carControl'].cruiseControl.override or
+               sm['carState'].brakePressed or sm['carState'].gasPressed)
+    output_a_target_e2e = self.e2e_set_speed.update(
+      sm, output_a_target_e2e, floor, is_e2e, inhibit, sm['controlsState'].curvature * v_ego ** 2)
+    if self.sp_boost is not None:
       # Never stack model acceleration adjustments, even during assist fade-out.
-      if (self.e2e_set_speed.enabled or self.e2e_set_speed.lift > 0. or not is_e2e or reset_state or
-          output_should_stop_mpc or cruise_should_stop or force_slow_decel or not sm['carControl'].longActive or
-          sm['carControl'].cruiseControl.override or sm['carState'].brakePressed or sm['carState'].gasPressed):
-        self.standard_boost.reset()
+      if self.e2e_set_speed.enabled or self.e2e_set_speed.lift > 0. or not is_e2e or inhibit:
+        self.sp_boost.reset()
       else:
-        output_a_target_e2e = self.standard_boost.update(sm, output_a_target_e2e, personality)
+        output_a_target_e2e = self.sp_boost.update(sm, output_a_target_e2e, personality)
 
     if self.curve_speed is not None:
       if (is_e2e and not self.scc.vision.enabled and not reset_state and sm['carControl'].longActive and not sm['carControl'].cruiseControl.override and

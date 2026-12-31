@@ -12,7 +12,8 @@ LongCtrlState = structs.CarControl.Actuators.LongControlState
 
 
 class MvlCrv:
-  def __init__(self, params):
+  def __init__(self, cp, params):
+    self.CP = cp
     self.params = copy.copy(params)
     self.params.BOSCH_GAS_LOOKUP_BP = [0., 2.]
     self.params.BOSCH_GAS_LOOKUP_V = [0, 1600]

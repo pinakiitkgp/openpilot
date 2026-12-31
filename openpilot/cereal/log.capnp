@@ -1247,7 +1247,7 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   shouldStop @37: Bool;
   allowThrottle @38: Bool;
   allowBrake @39: Bool;
-  # First real lead's MPC distance for PBM Standard stopping. -1 means unavailable.
+  # First real lead's MPC distance for PBM Standard and Bosch-A stopping. -1 means unavailable.
   pbmLeadDistance @41 :Float32 = -1;
 
 

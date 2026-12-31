@@ -1,6 +1,6 @@
 """Fixed, gentler Econ acceleration, following distance and jerk.
 
-No Params, LongTune, model/lead shaping, stop thresholds or hill compensation.
+MVL can override the cruise ceiling while retaining the Econ profile cap.
 The curves are the pre-mode NRDR Eco and cruise ceilings; MPC uses the existing
 2.25 second headway and 1.5 jerk/a-change factors.
 """
@@ -15,10 +15,10 @@ ECON_CRUISE_VALUES = (2.0, 1.6, 0.8, 0.6)
 ECON_CRUISE_JERK = (1.6, 1.2, 0.8, 0.6)
 
 
-def econ_cruise_accel(v_cruise, v_ego, a_cruise_prev, dt):
+def econ_cruise_accel(v_cruise, v_ego, a_cruise_prev, dt, cruise_values=ECON_CRUISE_VALUES):
   # Positive acceleration and jerk only: keep MVL's -0.5 cruise braking limit.
   maximum = min(np.interp(v_ego, ECON_ACCEL_BP, ECON_ACCEL_VALUES),
-                np.interp(v_ego, ECON_CRUISE_BP, ECON_CRUISE_VALUES))
+                np.interp(v_ego, ECON_CRUISE_BP, cruise_values))
   target_accel = np.clip(v_cruise - v_ego, -0.5, maximum)
   jerk = np.interp(v_ego, ECON_CRUISE_BP, ECON_CRUISE_JERK)
   return float(np.clip(target_accel, a_cruise_prev - jerk * dt, a_cruise_prev + jerk * dt))

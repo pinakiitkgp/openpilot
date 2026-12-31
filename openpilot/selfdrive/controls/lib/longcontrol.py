@@ -3,6 +3,7 @@ from collections import deque
 import numpy as np
 from opendbc.car.honda import pbm_long
 from opendbc.car.honda.values import HondaFlags
+from openpilot.nrdr.features.longitudinal.pbm_tuning import load_tune
 from openpilot.nrdr.features.longitudinal.longitudinal_stopping import compute_stopping_accel
 from opendbc.car.structs import car
 from openpilot.common.realtime import DT_CTRL
@@ -52,7 +53,9 @@ class LongControl:
     self.pid = PIDController(0.0, (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
                              rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
-    self.pbm_standard = pbm_long.standard_enabled(CP)
+    self.drive_tune = None
+    if pbm_long.enabled(CP) and not pbm_long.standard_enabled(CP):
+      self.drive_tune = load_tune(pbm_long.Mode.MVL if CP.flags & HondaFlags.MVL_LONGITUDINAL else pbm_long.Mode.BOSCH_A)
     self.pbm_stop = pbm_long.enabled(CP) and not (CP.flags & HondaFlags.MVL_LONGITUDINAL)
     self.drel_window = deque(maxlen=10)
     self.drel_filtered = math.inf
@@ -90,7 +93,16 @@ class LongControl:
 
     elif self.long_control_state == LongCtrlState.stopping:
       output_accel = self.last_output_accel
-      if self.pbm_stop:
+      if self.drive_tune is not None:
+        tune = self.drive_tune
+        stop = tune.stopping
+        if self.pbm_stop and stop["l2_enable"] >= .5:
+          output_accel = compute_stopping_accel(output_accel, tune.stop_accel, tune.stopping_decel_rate, CS.vEgo,
+                                                tune.v_ego_stopping, stop["hold_accel"], stop["phase_switch_v"],
+                                                stop["proximity_scale_m"], stop["pitch_margin"], self.drel_filtered, pitch)
+        elif output_accel > tune.stop_accel:
+          output_accel = min(output_accel, 0.) - tune.stopping_decel_rate * DT_CTRL
+      elif self.pbm_stop:
         output_accel = compute_stopping_accel(output_accel, self.CP.stopAccel, 0.3, CS.vEgo, 0.5,
                                               -0.6, 0.15, 8.0, 1.0, self.drel_filtered, pitch)
       elif output_accel > self.CP.stopAccel:

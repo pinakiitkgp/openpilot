@@ -57,7 +57,7 @@ def controller(cp, params):
     return None
   if cp.flags & HondaFlags.MVL_LONGITUDINAL:
     from opendbc.car.honda.mvl_crv import MvlCrv
-    return MvlCrv(params)
+    return MvlCrv(cp, params)
   if not cp.radarUnavailable:
     from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, star7_params
     return BoschLongitudinal(cp, star7_params(cp, params))

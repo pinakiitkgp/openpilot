@@ -141,13 +141,9 @@ class Controls(ControlsExt):
     if self.LoC.pbm_stop:
       if self.calibrated_pose is not None and self.sm.all_checks(['deviceMotion']):
         pitch = self.calibrated_pose.orientation.xyz[1]
-      lead = self.sm['radarState'].leadOne
-      if self.LoC.pbm_standard:
-        # The plan contains the aligned first-lead distance used by the solver.
-        if self.sm.all_checks(['longitudinalPlan']) and long_plan.hasLead and long_plan.pbmLeadDistance >= 0.:
-          drel = long_plan.pbmLeadDistance
-      elif self.sm.all_checks(['radarState']) and lead.present:
-        drel = lead.dRel
+      # Only the planner knows which first-lead trajectory the MPC used.
+      if self.sm.all_checks(['longitudinalPlan']) and long_plan.hasLead and long_plan.pbmLeadDistance >= 0.:
+        drel = long_plan.pbmLeadDistance
     actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits, pitch, drel))
 
     # Steering PID loop and lateral MPC

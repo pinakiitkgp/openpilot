@@ -69,7 +69,7 @@ class NrdrLongitudinalPlanner:
     scale = params.get("PbmCruiseScale", return_default=True)
     self.standstill_gap_extra = gap / 100. if type(gap) is int and 0 <= gap <= 500 else 0.
     self.cruise_scale = scale / 100. if type(scale) is int and 95 <= scale <= 105 else 1.
-    self.v_ego_stopping = 0.5
+    self.v_ego_stopping = getattr(tune, "v_ego_stopping", 0.5)
     self.launch_armed = False
 
   def max_accel(self, v_ego: float) -> float:

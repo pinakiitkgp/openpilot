@@ -87,10 +87,11 @@ def test_commands_and_disengagement(mode, tmp_path):
   if save is not None:
     save()
     saved = params.get("PbmMvlFactors" if mode == 2 else "PbmBoschFactors", block=True)
-    assert len(saved) == (3 if mode == 2 else 2) and all(map(math.isfinite, saved))
+    assert saved["fingerprint"] == str(ci.CP.carFingerprint)
+    assert len(saved["factors"]) == (3 if mode == 2 else 2) and all(map(math.isfinite, saved["factors"]))
     restored = CarInterface(ci.CP, ci.CP_SP).CC.pbm_controller
     setup_pbm_learning(restored, params)
-    assert (restored.gasfactor if mode == 2 else restored.bosch_gas_factor) == saved[0]
+    assert (restored.gasfactor if mode == 2 else restored.bosch_gas_factor) == saved["factors"][0]
 
 
 def simulated_messages():
@@ -161,7 +162,7 @@ def test_fused_lead_to_solver(mode, radar, acc_only, econ):
   planner.publish(sm, pm)
   assert {c.args[0] for c in pm.send.call_args_list} == {'longitudinalPlan', 'longitudinalPlanSP'}
   plan = pm.send.call_args_list[0].args[1].longitudinalPlan
-  if mode == 1:
+  if mode != 2:
     assert plan.pbmLeadDistance == pytest.approx(planner.mpc.lead_xv_0[0, 0])
     assert plan.allowThrottle == planner.allow_throttle
     sm['radarState'].leadOne.present = False
@@ -196,12 +197,10 @@ def test_model_stop_and_driver_override(mode):
   sm['controlsState'].longControlState = 'pid'
   sm['modelV2'].action.desiredAcceleration = -1.5
   sm['modelV2'].action.shouldStop = True
-  if mode != 2:
-    planner.e2e_set_speed.params = Mock(get_bool=Mock(return_value=True))
+  planner.e2e_set_speed.params = Mock(get_bool=Mock(return_value=True))
   planner.update(sm)
   assert planner.output_should_stop and planner.output_a_target <= -1.5
-  if mode != 2:
-    assert planner.e2e_set_speed.lift == 0.
+  assert planner.e2e_set_speed.lift == 0.
   sm['carState'].brakePressed = True
   sm['carControl'].longActive = False
   sm['controlsState'].longControlState = 'off'
@@ -304,10 +303,11 @@ def test_standard_boost_yields_to_set_speed_assist(monkeypatch):
   planner.update(sm)
   sm['controlsState'].longControlState = 'pid'
   planner.update(sm)
-  assert planner.standard_boost.total_boost > 0.
+  assert planner.sp_boost.total_boost > 0.
   planner.e2e_set_speed.enabled = True
   planner.update(sm)
-  assert planner.standard_boost.total_boost == 0.
+  assert planner.sp_boost.total_boost == 0.
   pbm_long.configure(ci.CP, {"PbmLongMode": 3})
   bosch = make_longitudinal_planner(ci.CP, convert_to_capnp(ci.CP_SP))
-  assert bosch.standard_boost is None
+  params.get_bool.assert_called_with("PbmBoschBoost")
+  assert bosch.sp_boost is not None

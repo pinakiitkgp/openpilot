@@ -1,5 +1,7 @@
 """Offroad-only CR-V longitudinal settings. The car process snapshots them on startup."""
 from opendbc.car.honda.pbm_long import Mode, supported
+from openpilot.nrdr.features.longitudinal.pbm_tuning import RESET_KEYS, TUNE_KEYS
+from openpilot.selfdrive.ui.mici.layouts.settings.honda_long_tune import AdvancedLongLayout
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
@@ -15,6 +17,10 @@ SCALES = {pct: f"{pct}%" for pct in range(95, 106)}
 
 def editable():
   return supported(ui_state.CP) and ui_state.is_offroad() and not ui_state.engaged
+
+
+def selected_mode():
+  return ui_state.params.get("PbmLongMode", return_default=True)
 
 
 class LongPicker(NavScroller):
@@ -56,10 +62,21 @@ class HondaLongLayout(NavScroller):
       "Update Standard gas, wind and low-force compensation while driving. Off uses the last saved values. " +
       "The default calibration applies speed and grade compensation. Independent of MVL and Bosch-A."))
     learn.set_visible(lambda: ui_state.params.get("PbmLongMode", return_default=True) == Mode.STANDARD)
-    boost = BigParamControl("Standard accel boost", "PbmStandardBoost", description=(
-      "Allow a small personality-based increase in model acceleration. Off by default. Set speed assist takes priority."))
-    boost.set_visible(lambda: ui_state.params.get("PbmLongMode", return_default=True) == Mode.STANDARD and
-                      not ui_state.params.get_bool("PbmAccOnly"))
+    boosts, resets = [], []
+    for choice, key in ((Mode.STANDARD, "PbmStandardBoost"), (Mode.MVL, "PbmMvlBoost"), (Mode.BOSCH_A, "PbmBoschBoost")):
+      boost = BigParamControl(f"{MODES[choice]} accel boost", key, description=(
+        "Use sunnypilot’s personality-based boost. Set speed assist takes priority. " +
+        ("When off, MVL uses its pedal-override boost." if choice == Mode.MVL else "Off by default.")))
+      boost.set_visible(lambda m=choice: selected_mode() == m and not ui_state.params.get_bool("PbmAccOnly"))
+      boosts.append(boost)
+      reset = BigParamControl(f"reset {MODES[choice]} learning", RESET_KEYS[choice], description=(
+        "Discard only this controller’s saved calibration at its next start. Turn off before then to cancel."))
+      reset.set_visible(lambda m=choice: selected_mode() == m)
+      resets.append(reset)
+    advanced = BigButton("advanced tuning", description=(
+      "Edit this controller’s following, acceleration, jerk and stop settings for the next start."))
+    advanced.set_visible(lambda: selected_mode() in TUNE_KEYS)
+    advanced.set_click_callback(lambda: gui_app.push_widget(AdvancedLongLayout(selected_mode(), editable)))
     econ = BigParamControl("Econ override", "PbmEcon", description=(
       "Use the fourth NRDR following and acceleration profile in place of the driving personality, including steering wheel selections."))
     acc = BigParamControl("ACC only", "PbmAccOnly", description=(
@@ -72,15 +89,16 @@ class HondaLongLayout(NavScroller):
     gap = picker("extra stopped gap", "PbmStandstillGapCm", GAPS, "Extra distance behind a stopped lead. The actual gap can vary.")
     scale = picker("cruise calibration", "PbmCruiseScale", SCALES,
                    "Adjust the requested cruise speed. Above 100% can exceed the displayed set speed. Default is 100%.")
-    for button in (mode, radar, learn, econ, acc, assist, boost, curve, gap, scale):
+    buttons = [mode, radar, learn, econ, acc, assist, *boosts, curve, gap, scale, advanced, *resets]
+    for button in buttons:
       button.set_enabled(editable)
     for button in (econ, acc):
       button.set_visible(lambda: ui_state.params.get("PbmLongMode", return_default=True) != Mode.STAGING)
     for button in (gap, scale):
       button.set_visible(self.standard_or_bosch)
-    for button in (curve, assist):
-      button.set_visible(lambda: self.standard_or_bosch() and not ui_state.params.get_bool("PbmAccOnly"))
-    self._scroller.add_widgets([mode, radar, learn, econ, acc, assist, boost, curve, gap, scale])
+    curve.set_visible(lambda: self.standard_or_bosch() and not ui_state.params.get_bool("PbmAccOnly"))
+    assist.set_visible(lambda: selected_mode() != Mode.STAGING and not ui_state.params.get_bool("PbmAccOnly"))
+    self._scroller.add_widgets(buttons)
     self.refresh()
 
   @staticmethod

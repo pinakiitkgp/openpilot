@@ -9,6 +9,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.modeld.constants import index_function, ModelConstants
 from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU
 from openpilot.nrdr.features.longitudinal.longitudinal_mpc import NrdrLongitudinalMpc, apply_standstill_gap
+from openpilot.nrdr.features.longitudinal.long_tune import PERSONALITIES
 from openpilot.nrdr.features.longitudinal.policy import longitudinal_personality
 from openpilot.nrdr.features.longitudinal.mvl_econ import ECON_T_FOLLOW, ECON_JERK_FACTOR
 
@@ -89,14 +90,17 @@ def get_safe_obstacle_distance(v_ego, t_follow):
 
 class LongitudinalMpc:
   def __init__(self, dt=DT_MDL, honda_bosch_a_radar: bool = False, *, nrdr_enabled: bool = False,
-               mvl_enabled: bool = False, human_following: bool = False):
+               mvl_enabled: bool = False, human_following: bool = False, drive_tune=None):
     self.dt = dt
     self.mvl_enabled = mvl_enabled
+    self.drive_tune = drive_tune
     self.nrdr = NrdrLongitudinalMpc(
       dt, T_IDXS, T_DIFFS, ACCEL_MIN, ACCEL_MAX, MIN_X_LEAD_FACTOR, ACCEL_MIN, cloudlog.warning,
       honda_bosch_a_radar=honda_bosch_a_radar, human_following=human_following,
     ) if nrdr_enabled and not mvl_enabled else None
-    self.tune = self.nrdr.tune if self.nrdr is not None else None
+    if self.nrdr is not None and drive_tune is not None:
+      self.nrdr.tune = drive_tune
+    self.tune = self.nrdr.tune if self.nrdr is not None else drive_tune
     self.solver = AcadosOcpSolverCython(MODEL_NAME, ACADOS_SOLVER_TYPE, N)
     self.reset()
     self.source = LongitudinalPlanSource.cruise
@@ -155,6 +159,8 @@ class LongitudinalMpc:
       a_change_factor, jerk_factor = self.nrdr.jerk_factors(personality, jerk_factor, self.x0[1])
     else:
       a_change_factor = jerk_factor = get_jerk_factor(personality)
+      if self.mvl_enabled and self.drive_tune is not None:
+        a_change_factor, jerk_factor = self.drive_tune.mvl_costs(personality, jerk_factor, self.x0[1])
     a_change_cost = A_CHANGE_COST if prev_accel_constraint else 0
     cost_weights = [X_EGO_OBSTACLE_COST, X_EGO_COST, V_EGO_COST, A_EGO_COST, a_change_factor * a_change_cost, jerk_factor * J_EGO_COST]
     constraint_cost_weights = [LIMIT_COST, LIMIT_COST, LIMIT_COST, DANGER_ZONE_COST]
@@ -235,8 +241,9 @@ class LongitudinalMpc:
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance
     # and then treat that as a stopped car/obstacle at this new distance.
-    lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1])
-    lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1])
+    brake = self.drive_tune.comfort_brake if self.drive_tune is not None else COMFORT_BRAKE
+    lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1], brake)
+    lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1], brake)
 
     x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle])
 
@@ -252,7 +259,12 @@ class LongitudinalMpc:
       # Keep the tuned NRDR lead trajectories while retaining that newer split.
       x_obstacles = result.obstacles[:, :2]
 
-    if self.nrdr is not None:
+    if self.drive_tune is not None:
+      if self.mvl_enabled or model is None or len(model.leadsV3) < 2:
+        t_follow = max(1.25, t_follow + self.drive_tune.t_follow_offset(PERSONALITIES[personality]))
+      # The native cost assumes STOP_DISTANCE. Translate real obstacles only, once.
+      extra_stop_distance += self.drive_tune.stop_distance - STOP_DISTANCE
+    if self.nrdr is not None or self.drive_tune is not None:
       x_obstacles = apply_standstill_gap(x_obstacles, radarstate, extra_stop_distance)
 
     self.lead_xv_0, self.lead_xv_1 = lead_xv_0, lead_xv_1

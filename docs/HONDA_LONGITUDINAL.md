@@ -22,7 +22,8 @@ The radar toggle defaults off. With Alpha Long, Bosch-A requests tracks automati
 - **Econ override** selects the fourth profile in all three NRDR modes. The steering wheel continues to select the underlying staging personality. Turn off Econ to use it again. Nominal following targets are 1.25 s for Aggressive, 1.45 s for Standard, 1.75 s for Relaxed and 2.25 s for Econ. PBM retains the staging Aggressive target. These targets do not guarantee clearance.
 - **ACC only** defaults off. Enabling it excludes the model's direct acceleration and stop requests. Camera detections still inform following. The driver must handle intersections, traffic lights and stop signs.
 - **Extra stopped gap** adds 0–5 m in 0.5 m increments to real lead obstacles across the prediction horizon, including while moving. Default is 0 m. **Cruise calibration** scales driver cruise speed from 95–105% before sunnypilot applies curve and speed-limit targets. Above 100% can exceed the displayed set speed. Default is 100%. Both apply to Standard and Bosch-A.
-- **Set speed assist** and **NRDR curve speed** default off and apply to Standard and Bosch-A with model braking enabled. The former can reduce model slowdown as it nudges acceleration toward cruise. PBM inhibits the adjustment during a stop request. The latter uses predicted turn rate and vehicle roll. Smart Cruise Control vision takes priority.
+- **Set speed assist** defaults off and applies to Standard, MVL and Bosch-A with model braking enabled. It can reduce model slowdown as it nudges acceleration toward cruise. A stop request, pedal override or forced deceleration inhibits it. While assist is enabled or its lift is fading, neither acceleration boost runs. This setting is shared across all three modes.
+- **NRDR curve speed** defaults off and applies to Standard and Bosch-A with model braking enabled. It uses predicted turn rate and vehicle roll. Smart Cruise Control vision takes priority.
 - Standard and Bosch-A use Human Following when fresh, aligned camera and lead data qualify. Otherwise the planner extrapolates the measured lead. The donor [replay notes](../openpilot/nrdr/features/longitudinal/bosch_a/human_following.py) report two responses 1.05 s and 0.35 s later than stock ACC. Those results concern donor logs. Timing on this CR-V is unknown.
 - MVL and Bosch-A persist separate learned factors every minute. Both freeze learning on pedal override. The Bosch-A brake compensation includes Civic-derived coefficients that require independent CR-V validation. All three modes inhibit positive gas while stopping and preserve staging's forward-collision warning probability criterion.
 
@@ -32,6 +33,31 @@ Standard applies compensation automatically. At 50 Hz the controller adds speed-
 
 - **Learn Standard factors** defaults off, matching NRDR's Standard selection. Standard uses the last valid calibration even when learning is off. New installations start with gas and wind factors of 1.0 and a low-force offset of 0 m/s². Enabling learning lets the controller compare delayed commands with measured acceleration under steady conditions. It saves the three values together every minute in `PbmStandardFactors`. Invalid, incompatible or out-of-range records fall back to the defaults. MVL and Bosch-A keep separate calibrations.
 - **Standard accel boost** defaults off. It can increase the model's acceleration request based on personality, speed, predicted pedal use and curvature. ACC only, stop requests, pedal override and Set speed assist (including fade-out) inhibit boost. The planner still applies cruise and curve limits.
+
+## MVL and Bosch-A tuning
+
+Select **MVL** or **Bosch-A** under **Honda longitudinal**, then open **Advanced tuning**. Each has an independent profile. Changes apply at the next process start. **Reset tuning** restores the selected advanced profile without erasing its learned calibration. The profile is shared by the planner and the stop controller for the drive.
+
+**MVL accel boost** and **Bosch-A accel boost** are separate switches, both off by default. When enabled they use sunnypilot's personality-based boost. When disabled, MVL keeps NRDR's native pedal-override boost and Bosch-A uses no extra boost. ACC only excludes both kinds. Gas and wind learning operate independently.
+
+| Setting | How it changes planning |
+|---|---|
+| Aggressive, Standard, Relaxed and Econ | Each personality has a time-gap offset and two weights. Increasing the weights penalizes changes in acceleration and jerk. PBM retains a minimum nominal headway of 1.25 s. |
+| Cruise acceleration | Four multipliers from 0.5× to 1.5× apply at 0, 10, 25 and 40 m/s. The controller interpolates between them and retains vehicle and personality limits. |
+| Following | Adjust low-speed jerk weighting, the lead braking estimate and the base stop distance. The distance can add up to 1.5 m to the solver's 6 m baseline. Combined with extra stopped gap, the total addition is capped at 5 m. These are planning targets, never guaranteed clearances. |
+| Stopping | Adjust the speed threshold, stop acceleration and rate of brake buildup. MVL defaults to 0.3 m/s and 1 m/s³. Bosch-A defaults to 0.5 m/s and 0.3 m/s³. Both default to −2 m/s². |
+| Bosch-A following | Tune the braking threshold and limit for a lead sustaining deceleration. Human Following retains control of lead trajectory selection. |
+| Bosch-A adaptive hold | Enable or disable grade and gap compensation. Adjust the rolling hold target, transition speed, proximity scale and grade compensation. At standstill the target requests at least 1 m/s² of braking magnitude. The aligned first-lead distance comes from the solver. A second lead alone cannot supply that distance. |
+
+NRDR normally uses its advanced tune with the non-MVL planner. PBM extends the applicable weights, cruise curve and stopping settings to MVL while keeping its own lead extrapolation, Econ cap and brake control. PBM retains the staging forward-collision warning criterion, stop guard and pedal-override protections. The startup settings exclude the Nidec and pedal-interceptor controls that do not apply to this Bosch CR-V.
+
+### Optional NRDR file import
+
+If `/data/nrdr_long_tune.json` exists, **Import NRDR tune** offers to replace the selected advanced profile. Inspect the file before confirming. Omitted fields take defaults, numeric settings are bounded, and unknown fields have no effect. Import retains only the selected mode's settings. The running controllers do not poll the file. Editing or deleting the file alone leaves saved profiles in place. The [NRDR file editor](../openpilot/nrdr/features/longitudinal/long_tune.py) supports `show`, `set` and `reset` for the file.
+
+### Saved calibration
+
+**Reset learning** schedules a reset for the selected controller's next active startup. Turn it off before then to cancel. Other modes keep their calibrations and tuning. MVL and Bosch-A validate a record of the mode, learner version, vehicle fingerprint, a VIN digest when available, factors and a checksum. Without a usable VIN the fingerprint identifies the platform only. Older untagged lists and invalid records start with nominal gas and wind factors of 1 and an MVL offset of 0. The next periodic save replaces the old record.
 
 ## Radar and validation
 
@@ -55,6 +81,8 @@ PYTHONPATH="$PWD/opendbc_repo:$PWD:$PWD/msgq_repo" python -m pytest -c /dev/null
 ```
 
 For the Standard port, a synthetic comparison against NRDR opendbc fe5e316 used twelve CR-V scenarios with default factors, saved factors and live learning. All 3,600 ACC_CONTROL payloads and corresponding gas, wind and offset values matched in those runs. The [Standard regression tests](../opendbc_repo/opendbc/car/honda/tests/test_standard_longitudinal.py) also check the PBM stop and disengagement behavior separately.
+
+A separate comparison covered 7,200 nominal ACC_CONTROL frames across MVL with radar off and on and Bosch-A, using both nominal and preloaded factors. The command bytes and learned values matched the pinned NRDR implementation for those simulated inputs. That comparison supplies acceleration requests directly. It does not validate perception, lead selection or closed-loop response. Override and uphill stop cases intentionally differ from the donor.
 
 An independent bench review still needs to verify the physical bus and calibration, signal freshness while Alpha Long is active, CAN timing, braking and release on grades, pedal and cancel takeover, close cut-ins, stationary targets, lead departures, loss of radar, and concurrent 0x16 steering. The synthetic tests cannot establish these properties. Keep this experimental build off public roads.
 

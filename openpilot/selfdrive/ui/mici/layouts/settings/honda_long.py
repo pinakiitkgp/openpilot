@@ -5,6 +5,7 @@ from openpilot.nrdr.features.radar.xcp import KEYS as XCP_KEYS
 from openpilot.selfdrive.ui.mici.layouts.settings.honda_long_tune import AdvancedLongLayout
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.controls.lib import curve_braking_assist_preferences as cba
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
 
@@ -138,6 +139,18 @@ class HondaLongLayout(NavScroller):
       "On by default in Staging. Use Zoompilot Set Speed Assist in place of Accel Boost to approach the cruise target. " +
       "This can reduce model slowdown. Requires openpilot longitudinal control."))
     staging_assist.set_visible(lambda: selected_mode() == Mode.STAGING)
+    curve_assist = BigParamControl("curve braking assist", cba.KEY, description=(
+      "Off by default. On confirmed curves, use the model's braking and add more only when needed for the comfort target. " +
+      "Replaces stock curve slowdown once a curve is confirmed. Requires openpilot longitudinal control."))
+    comfort = picker("curve comfort", cba.COMFORT_KEY,
+                     {i: f"{i / 10:.1f} m/s²" for i in range(cba.COMFORT_MIN_TENTHS, cba.COMFORT_MAX_TENTHS + 1)},
+                     "Target lateral acceleration for Curve Braking Assist. Lower values ask for slower turns. Default is 2.5 m/s².")
+    stock_curve = BigParamControl("stock curve slowdown", cba.STOCK_CURVE_SLOWDOWN_KEY, description=(
+      "On by default. Allow the stock curve offset when Curve Braking Assist is off or has not confirmed a curve. " +
+      "Smart Cruise Control vision already replaces this offset."))
+    for button in (curve_assist, stock_curve):
+      button.set_visible(lambda: selected_mode() == Mode.STAGING)
+    comfort.set_visible(lambda: selected_mode() == Mode.STAGING and ui_state.params.get_bool(cba.KEY))
     zoom_assist = BigParamControl("set speed assist", "PbmZoompilotSetSpeedAssist", description=(
       "On by default in Zoompilot. Uses the upstream approach and launch settings. Can reduce model slowdown. " +
       "Off restores Accel Boost. Independent of Staging and NRDR."))
@@ -152,8 +165,8 @@ class HondaLongLayout(NavScroller):
     gap = picker("extra stopped gap", "PbmStandstillGapCm", GAPS, "Extra distance behind a stopped lead. The actual gap can vary.")
     scale = picker("cruise calibration", "PbmCruiseScale", SCALES,
                    "Adjust the requested cruise speed. Above 100% can exceed the displayed set speed. Default is 100%.")
-    buttons = [mode, radar, *telemetry, fork, centering, offset, authority, pause, learn, *adaptive, econ, acc, staging_assist, zoom_assist, zoom_profile,
-               assist, *boosts, curve, gap, scale, advanced, reset_fork, *resets]
+    buttons = [mode, radar, *telemetry, fork, centering, offset, authority, pause, learn, *adaptive, econ, acc, staging_assist,
+               curve_assist, comfort, stock_curve, zoom_assist, zoom_profile, assist, *boosts, curve, gap, scale, advanced, reset_fork, *resets]
     for button in buttons:
       button.set_enabled(editable)
     for button in (econ, acc):

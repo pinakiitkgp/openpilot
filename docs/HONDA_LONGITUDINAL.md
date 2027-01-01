@@ -10,13 +10,13 @@ With factory ACC, Honda retains acceleration and braking in every mode. **Receiv
 
 | Mode | Object feed | Planner and actuator behavior |
 |---|---|---|
-| Staging (default) | Optional | Original sunnypilot planner, cruise control and actuator path with Set Speed Assist on by default |
+| Staging (default) | Optional | sunnypilot planner, cruise control and actuator path with Set Speed Assist on and Curve Braking Assist off by default |
 | NRDR standard | Vision only | NRDR planning and dedicated Honda gas, coast and brake commands with speed and grade compensation |
 | MVL | Optional | MVL lead planning, gas and road-load learning, grade compensation, low-speed brake correction and acceleration ramp |
 | Bosch-A | Required | NRDR planning with fused tracks, turn-off coasting, stop-and-go gap handling, learned road load, brake onset and release shaping |
 | Zoompilot | Optional | Zoompilot curve and speed limit planning, CR-V Set Speed Assist calibration and the existing Honda actuator path |
 
-The radar toggle defaults off. With Alpha Long, Bosch-A requests tracks automatically and Standard ignores the toggle. A healthy stream with no objects can still produce a vision lead. A missing or faulty stream can block engagement or disengage assistance. For the original Staging behavior, select Staging and turn off both Receive radar and Set speed assist. Restoring factory ACC also requires disabling Alpha Long separately.
+The radar toggle defaults off. With Alpha Long, Bosch-A requests tracks automatically and Standard ignores the toggle. A healthy stream with no objects can still produce a vision lead. A missing or faulty stream can block engagement or disengage assistance. For the original Staging behavior, select Staging, leave Stock curve slowdown on and turn off Receive radar, Set speed assist and Curve braking assist. Restoring factory ACC also requires disabling Alpha Long separately.
 
 ## Optional XCP radar
 
@@ -113,6 +113,20 @@ The calibration uses offline replay of fifth-generation CR-V CVT drives recorded
 Staging updates the Accel Boost filters every frame. While Set Speed Assist is on, the planner ignores the boosted acceleration request. On the first frame that reads the switch as off, the planner uses the boosted request even if the previous Set Speed Assist contribution is still fading. Disengagement resets the filters.
 
 During stop hold, Set Speed Assist continues tracking the model request with zero added acceleration. The model, lead planner and cruise control still determine when the stop clears. Once the normal release delay expires, assistance can begin on the release frame if launch conditions are met.
+
+#### Curve Braking Assist
+
+On the supported CR-V, select **Staging** under **Settings → Driving → Honda longitudinal** while parked and disengaged. The three settings below apply only to Staging with openpilot longitudinal control. They do not enable Alpha Long or change factory ACC.
+
+| Setting | Default | Behavior |
+|---|---|---|
+| Curve braking assist | Off | Supplements the model's braking when a confirmed curve requires more deceleration. |
+| Curve comfort | 2.5 m/s² | Visible when the assist is on. Choose 1.5–3.2 m/s² in 0.1 steps. Lower targets request slower turns. |
+| Stock curve slowdown | On | Independent stock offset of up to −0.5 m/s². Smart Cruise Control Vision already replaces this offset when enabled. |
+
+The [original Honda ATM controller](https://github.com/pinakiitkgp/openpilot/blob/f182881d11bee5de79203d392b9b11d344258319/openpilot/starpilot/longitudinal/curve_braking_assist.py) checks the predicted path for sustained curvature. It needs three qualifying samples among the last five distinct frames within 300 ms. Stock slowdown can act before confirmation. Once confirmed, the planner clears the stock offset even if the model is already slowing enough or the vehicle is below the comfort speed. A high lateral acceleration forecast can still block Set Speed Assist and Accel Boost without adding braking.
+
+Staging always considers the model's acceleration request with openpilot longitudinal control, so this port uses that condition in place of Honda ATM's Experimental Mode flag. Staging's lead, cruise, speed limit and Smart Cruise Control limits still apply. Actual cornering speed can differ from the comfort target.
 
 ## NRDR Standard compensation
 

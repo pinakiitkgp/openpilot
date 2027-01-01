@@ -23,6 +23,8 @@ LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 
 
 class NoCurveSpeed:
+  accel_offset = 0.0
+
   def reset(self):
     pass
 

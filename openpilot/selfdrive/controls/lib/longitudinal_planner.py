@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+import os
+from time import monotonic_ns
+
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
@@ -16,6 +19,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
+from openpilot.sunnypilot.selfdrive.controls.lib.curve_braking_assist import CurveBrakingAssist, CurveFrame, stock_curve_high_lat
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
@@ -27,6 +31,7 @@ A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 # CR-V Staging reaches Zoompilot's highway approach pace at 16 m/s instead of 14.
 CRV_STAGING_APPROACH_JERK_BP = (8., 16.)  # m/s
+REPLAY = "REPLAY" in os.environ
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
@@ -47,6 +52,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.accel_boost = AccelBoost()
     self.e2e_set_speed = E2ESetSpeedController(dt=dt, param="PbmStagingSetSpeedAssist") if staging_assist else None
     self.curve_speed = CurveSpeed(dt)
+    self.curve_braking_assist = CurveBrakingAssist(dt) if staging_assist else None
+    self.curve_braking_assist_active = False
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
@@ -56,6 +63,32 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
+
+  def _curve_target(self, sm, a_prev, v_cruise, reset_state) -> tuple[float, float]:
+    """Return the model candidate and the separate acceleration-assist inhibit offset."""
+    model, roll = sm['modelV2'], sm['vehicleParameters'].roll
+    raw_e2e = model.action.desiredAcceleration
+    cba = self.curve_braking_assist
+    if cba is not None:
+      cba_e2e, self.curve_braking_assist_active = cba.update(
+        sm, a_e2e=raw_e2e, a_prev=float(a_prev), v_cruise=v_cruise, reset_state=bool(reset_state),
+        is_e2e=self.openpilot_longitudinal, now_ns=None if REPLAY else monotonic_ns())
+      if cba.enabled or not cba.stock_curve_slowdown:
+        # Honda ATM f182881d: confirmation hands off even when the model is already braking enough.
+        frame = cba.frame_status
+        stock_allowed = cba.stock_curve_slowdown and not cba.curve_sustained and frame != CurveFrame.INVALID
+        if not stock_allowed or frame == CurveFrame.FIRST:
+          self.curve_speed.reset()
+        if stock_allowed and frame != CurveFrame.REPEAT:
+          self.curve_speed.update(model, roll)
+        stock_offset = self.curve_speed.accel_offset
+        # The high-lateral-acceleration check blocks SSA/Accel Boost without adding braking.
+        inhibit = frame == CurveFrame.INVALID or stock_curve_high_lat(model, roll)
+        return min(raw_e2e + stock_offset, cba_e2e), min(stock_offset, -0.5 if inhibit else 0.0, cba.last_delta)
+
+    # Leave Staging's existing stock and SCC Vision behavior intact at the defaults.
+    offset = self.curve_speed.update(model, roll)
+    return raw_e2e + offset, offset
 
   def update(self, sm):
     LongitudinalPlannerSP.update(self, sm)
@@ -83,6 +116,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.a_cruise = self.output_a_target
       self.accel_boost.reset()
       self.curve_speed.reset()
+      if self.curve_braking_assist is not None:
+        self.curve_braking_assist.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -118,8 +153,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
-    curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
-    output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
+    output_a_target_e2e, curve_offset = self._curve_target(sm, prev_output_a_target, v_cruise, reset_state)
     # Zoompilot keeps both filters current and uses the boosted request as soon as SSA is off.
     assist = self.e2e_set_speed
     output_a_target_e2e_boosted = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)

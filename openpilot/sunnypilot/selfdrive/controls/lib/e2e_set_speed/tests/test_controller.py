@@ -14,7 +14,7 @@ from openpilot.common.realtime import DT_MDL as DT
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.tests.helpers import FakeParams
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed import approach
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed import controller as c
-from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, Inhibit, lead_confirmed, lead_launch
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, Inhibit, lead_launch
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.tests.helpers import ENGAGED, T_IDXS, build_sm, plan_ramp
 
 V_EGO = 20.
@@ -323,17 +323,14 @@ def test_approach_follows_the_personality():
     assert approach.approach_accel(v, v + FAR, 3) == relaxed  # PBM Econ
 
 
-# Lead launch and the candidate's rise limit (zoompilot e2e_set_speed, "Launch" and "Rise"), with the confirmed lead of
-# lead_confirmed(): leadOne.radar and modelV2.leadsV3[0] agreeing.
+# Lead launch and the candidate's rise limit (zoompilot e2e_set_speed, "Launch" and "Rise").
 LEAD_D = 8.
 LEAD_V = 3.
 DRIVING_OFF = {'radar': True, 'modelProb': 0.9, 'vLead': LEAD_V, 'aLeadK': 0.3}
 
 
-def launching_sm(v_ego=1., d_rel=LEAD_D, vrel=2., extra=None, model_lead="agrees", **kwargs):
-  if model_lead == "agrees":
-    model_lead = (0.9, d_rel + c.RADAR_TO_CAMERA)
-  return build_sm(v_ego, lead=(d_rel, vrel), lead_extra={**DRIVING_OFF, **(extra or {})}, model_lead=model_lead, **kwargs)
+def launching_sm(v_ego=1., d_rel=LEAD_D, vrel=2., extra=None, **kwargs):
+  return build_sm(v_ego, lead=(d_rel, vrel), lead_extra={**DRIVING_OFF, **(extra or {})}, **kwargs)
 
 
 def test_candidate_rises_at_the_rise_limit_even_when_the_model_falls():
@@ -345,25 +342,22 @@ def test_candidate_rises_at_the_rise_limit_even_when_the_model_falls():
   assert ctl.update(sm, 0.3, 1.5, **ENGAGED) >= 0.3
 
 
-def test_lead_confirmed_needs_radar_and_the_model_to_agree():
-  sm = launching_sm()
-  assert lead_confirmed(sm, sm['radarState'].leadOne)
-  for kwargs in ({'extra': {'radar': False}}, {'model_lead': None}, {'model_lead': (0.2, LEAD_D + c.RADAR_TO_CAMERA)},
-                 {'model_lead': (0.9, LEAD_D + c.RADAR_TO_CAMERA + 5.)}):
-    sm = launching_sm(**kwargs)
-    assert not lead_confirmed(sm, sm['radarState'].leadOne), kwargs
+@pytest.mark.parametrize("model_lead", [None, (0.1, 9.5), (0.9, 20.), (0.9, 9.5)],
+                         ids=["missing", "low-confidence", "different-range", "matching"])
+def test_launch_uses_lead_one_without_rechecking_raw_vision(model_lead):
+  ctl = new_controller()
+  sm = launching_sm(v_ego=0., vrel=LEAD_V, extra={'modelProb': 0.5}, model_lead=model_lead)
+  assert run(ctl, 1, sm) == 0.  # The first active frame starts at the model request.
+  assert ctl.launch == 1.
+  assert run(ctl, 1, sm) == pytest.approx(c.LAUNCH_RISE_JERK * DT)
 
 
-def test_lead_launch_needs_a_confirmed_lead_driving_off():
-  sm = launching_sm()
-  lead = sm['radarState'].leadOne
-  assert lead_launch(lead, 1., True) == 1.
-  assert lead_launch(lead, 1., False) == 0.
-  slowing = launching_sm(extra={'aLeadK': -1.})['radarState'].leadOne
-  assert lead_launch(slowing, 1., True) == 0.
+def test_lead_launch_scales_with_departure_speed():
+  lead = launching_sm(vrel=0.65)['radarState'].leadOne
+  assert lead_launch(lead, 1.) == pytest.approx(0.5)
 
 
-def test_launch_lifts_below_walking_pace_behind_a_confirmed_lead():
+def test_launch_lifts_below_walking_pace_behind_a_departing_radar_lead():
   ctl = new_controller()
   run(ctl, 60, launching_sm(), a_cruise=1.5)
   assert ctl.launch == 1. and ctl.lift > 0.
@@ -372,15 +366,14 @@ def test_launch_lifts_below_walking_pace_behind_a_confirmed_lead():
 
 
 NO_LAUNCH = [
-  {'extra': {'radar': False}}, {'extra': {'modelProb': 0.3}}, {'extra': {'vLead': 0.5}},
+  {'extra': {'radar': False}}, {'extra': {'modelProb': 0.499}}, {'extra': {'vLead': 0.5}},
   {'vrel': 0.}, {'extra': {'aLeadK': -0.5}}, {'d_rel': 4.}, {'should_stop': True}, {'blinker': True},
-  {'model_lead': None}, {'model_lead': (float('nan'), LEAD_D + c.RADAR_TO_CAMERA)},
-  {'model_lead': (0.9, LEAD_D + c.RADAR_TO_CAMERA + 5.)},
+  {'extra': {'modelProb': float('nan')}}, {'extra': {'vLead': float('nan')}}, {'d_rel': float('inf')},
 ]
 
 
 @pytest.mark.parametrize("kwargs", NO_LAUNCH)
-def test_no_launch_without_a_confirmed_lead_or_with_a_stop_or_blinker(kwargs):
+def test_launch_needs_every_condition(kwargs):
   ctl = new_controller()
   run(ctl, 60, launching_sm(**kwargs), a_cruise=1.5)
   assert ctl.launch == 0. and ctl.lift == 0.

@@ -8,6 +8,7 @@ from opendbc.car.honda.tests.test_angleptm import interface
 from opendbc.car.honda.values import CAR
 from openpilot.cereal import log
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_MDL
 from openpilot.nrdr.tests.test_pbm_advanced import messages, planned
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
@@ -164,6 +165,41 @@ def test_staging_closing_lead(tmp_path, enabled):
     if enabled:
       assert pl.e2e_set_speed.lift == 0. and pl.output_a_target <= 0.
   assert pl.output_a_target < 0.
+
+
+@pytest.mark.parametrize("radar", [False, True])
+def test_staging_launch_respects_stop_and_uses_tracked_lead(tmp_path, radar):
+  params = Params(str(tmp_path))
+  params.put_bool(STAGING, True, block=True)
+  pl = staging(params, radar)
+  sm = open_road()
+  cs, md = sm['carState'], sm['modelV2']
+  cs.vEgo = cs.aEgo = 0.
+  cs.standstill = True
+  md.position.x = [0.06 * t**2 for t in md.position.t]
+  md.velocity.x = [0.12 * t for t in md.position.t]
+  lead = sm['radarState'].leadOne
+  lead.present, lead.radar, lead.modelProb, lead.aLeadTau = True, radar, 0.96, 1.5
+  lead.dRel = 8.
+  lead.vLead = lead.vLeadK = lead.vRel = lead.aLeadK = 0.
+  sm['controlsState'].longControlState = 'off'
+  md.action.shouldStop = True
+  pl.update(sm)
+
+  # The lead moves before the stop clears. Raw camera confidence stays at zero.
+  lead.vLead = lead.vLeadK = lead.vRel = 2.1
+  for i in range(20):
+    sm['controlsState'].longControlState = 'stopping' if pl.output_should_stop else 'pid'
+    md.action.shouldStop = i < 10
+    md.action.desiredAcceleration = 0. if md.action.shouldStop else 0.12
+    lead.dRel += lead.vRel * DT_MDL
+    pl.update(sm)
+    if md.action.shouldStop:
+      assert pl.output_should_stop
+    if pl.output_should_stop or not radar:
+      assert pl.e2e_set_speed.lift == 0.
+  assert not pl.output_should_stop
+  assert (pl.e2e_set_speed.lift > 0.) == radar
 
 
 def test_staging_lower_cruise_target_still_binds(tmp_path):

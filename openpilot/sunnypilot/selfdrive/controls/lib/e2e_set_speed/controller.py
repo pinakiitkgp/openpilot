@@ -20,7 +20,7 @@ floor is chill mode's answer, the lower of the planner's own lead MPC and cruise
 drives and follows as chill does, closing on the target speed no harder than a production ACC
 (approach.py, a step gentler on Relaxed and firmer on Aggressive). gain fades the lift out as
 the model eases off, now or over its plan (a stop, a light, a closing lead), and below walking
-pace unless a confirmed lead drives off (lead_launch), and fade as the road bends, now or ahead,
+pace unless a radar lead drives off (lead_launch), and fade as the road bends, now or ahead,
 at the current speed. The lifted candidate (a_model + lift), not the lift, rises on a comfort jerk
 (RISE_JERK, LAUNCH_RISE_JERK behind a lead driving off), from engaging on, and lets go for the model
 at once. Every slowdown is the model's: the lift only lets go of it, and a lead that brakes binds
@@ -40,7 +40,6 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import custom, log
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
-from openpilot.nrdr.features.radar.radar_camera_witness import RADAR_TO_CAMERA
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 
@@ -52,14 +51,9 @@ PARAM = "ExperimentalModeSetSpeed"
 # The lift fades in above walking pace: stop-and-go stays the model's.
 MIN_SPEED = 5.0  # m/s
 FULL_SPEED = 8.0  # m/s
-# Except behind a confirmed lead (lead_confirmed) driving off: the model starts seconds late
-# there, so the lift comes in at any speed, up to the same floor. Not while the model asks for a
-# stop or a blinker is on. zoompilot's docs/zoompilot/e2e-set-speed.md, "Launch".
-LAUNCH_PROB = 0.5  # modelProb of the lead
-# lead_confirmed: the model lead (modelV2.leadsV3[0]) must be this sure and within this range of leadOne.dRel
-CONFIRM_MODEL_PROB = 0.5
-CONFIRM_DIST_TOL_M = 2.5  # m, or CONFIRM_DIST_TOL_FRAC of the range if more
-CONFIRM_DIST_TOL_FRAC = 0.10
+# Behind a departing radar lead, Zoompilot uses leadOne's modelProb at any speed.
+# Honda can filter this value. A stop request or a turn signal blocks launch.
+LAUNCH_PROB = 0.5  # modelProb of the radar lead
 LAUNCH_V_LEAD_BP = [1.0, 2.0]  # m/s, under way
 LAUNCH_V_REL_BP = [0.3, 1.0]  # m/s, pulling away
 LAUNCH_A_LEAD_BP = [-0.3, 0.]  # m/s^2, not slowing
@@ -106,29 +100,9 @@ def planned_slowdown(v_ego: float, plan_v: np.ndarray, lead) -> float:
   return drop
 
 
-def lead_confirmed(sm, lead) -> bool:
-  """A confirmed lead: leadOne is present and came from the radar bank (leadOne.radar; on Honda Bosch-A the 0x280-0x2FF object
-  list, which is the windshield camera's), and comma vision agrees: modelV2.leadsV3[0] has prob >= CONFIRM_MODEL_PROB and its
-  range (x - RADAR_TO_CAMERA, as radard publishes the vision lead) is within max(CONFIRM_DIST_TOL_M, CONFIRM_DIST_TOL_FRAC *
-  dRel) of leadOne.dRel. zoompilot trusts a Mazda radar's flag alone; here a lead the camera list and the model disagree on is
-  not confirmed. A vision-only lead is radar=False (radard.py)."""
-  if not (lead.present and lead.radar):
-    return False
-  try:
-    model_lead = sm['modelV2'].leadsV3[0]
-    if not CONFIRM_MODEL_PROB <= model_lead.prob <= 1. or len(model_lead.x) < 1:
-      return False
-    model_d = float(model_lead.x[0]) - RADAR_TO_CAMERA
-    return bool(math.isfinite(model_d) and math.isfinite(lead.dRel) and
-                abs(model_d - lead.dRel) <= max(CONFIRM_DIST_TOL_M, CONFIRM_DIST_TOL_FRAC * lead.dRel))
-  except (KeyError, IndexError, AttributeError, TypeError, ValueError):
-    return False
-
-
-def lead_launch(lead, v_ego: float, confirmed: bool) -> float:
-  """0..1: a confirmed lead (lead_confirmed()) is driving off with room behind it. zoompilot's lead_launch, with its
-  `lead.radar` test replaced by the confirmation."""
-  if not (confirmed and lead.present and lead.radar and LAUNCH_PROB <= lead.modelProb <= 1. and
+def lead_launch(lead, v_ego: float) -> float:
+  """0..1: a lead both the radar and the model see is driving off with room behind it."""
+  if not (lead.present and lead.radar and lead.modelProb >= LAUNCH_PROB and
           all(math.isfinite(x) for x in (lead.dRel, lead.vLead, lead.vRel, lead.aLeadK))):
     return 0.
   return float(min(np.interp(lead.vLead, LAUNCH_V_LEAD_BP, [0., 1.]),
@@ -217,7 +191,7 @@ class E2ESetSpeedController:
     # off, unless the model asks for a stop or the car signals a turn
     at_speed = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
     held = at_speed >= 1. or md.action.shouldStop or cs.leftBlinker or cs.rightBlinker
-    self.launch = 0. if held else (1. - at_speed) * lead_launch(lead, v_ego, lead_confirmed(sm, lead))
+    self.launch = 0. if held else (1. - at_speed) * lead_launch(lead, v_ego)
     self.gain = min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) * (at_speed + self.launch)
     gap = max(0., self.floor - a_model)
     fade = float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.]))

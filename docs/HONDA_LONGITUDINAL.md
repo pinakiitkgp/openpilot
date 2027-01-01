@@ -71,7 +71,11 @@ Staging, Standard, MVL and Bosch-A share [Zoompilot’s approach and lift logic]
 
 For the same speed deficit, the approach is brisker at low speeds and gentler on the highway. Zoompilot’s approach parameter changes from 0.10 m/s³ at 8 m/s or below to 0.035 m/s³ at 14 m/s or above. Near the target, the remaining speed difference divided by one second also limits assistance. Above target this limit is negative. The assist itself never adds braking.
 
-PBM keeps both switches off by default and preserves saved preferences. Econ uses the Relaxed ceiling. Below 5 m/s, assistance requires a departing radar lead with matching model distance. Honda retains this extra confirmation because a radar flag alone does not establish agreement. Accel Boost stays suppressed through fade-out.
+PBM keeps both switches off by default and preserves saved preferences. Econ uses the Relaxed ceiling. Accel Boost stays suppressed through fade-out.
+
+At or below 5 m/s, Zoompilot’s launch assist requires a present `leadOne` with `radar` set and `modelProb` of at least 0.5. The lead must be pulling away with enough room. A stop request or either turn signal blocks launch. Vision-only operation, including NRDR Standard, cannot trigger this assist.
+
+Honda’s lead tracker can filter `modelProb`. Set Speed Assist uses that value directly, so it can add acceleration even when the latest camera prediction has low confidence or disagrees on distance. The planner still controls when to release a stop.
 
 Logs expose `longitudinalPlanSP.zoompilot.e2eSetSpeed`. The `boost` field is the acceleration added to the model request in m/s² before final planner limits. The report also includes `floor`, `gain`, `fade`, `planFade`, `launch` and `inhibit`.
 

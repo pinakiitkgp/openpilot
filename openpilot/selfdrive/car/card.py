@@ -18,6 +18,7 @@ from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
+from opendbc.car.honda import pbm_long
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
@@ -31,6 +32,13 @@ EventName = log.OnroadEvent.EventName
 
 # forward
 carlog.addHandler(ForwardingHandler(cloudlog))
+
+
+def make_cruise_helper(CP, CP_SP):
+  if pbm_long.zoompilot_enabled(CP):
+    from openpilot.zoompilot.cruise import ZoompilotCruiseHelper
+    return ZoompilotCruiseHelper(CP, CP_SP)
+  return VCruiseHelper(CP, CP_SP)
 
 
 def obd_callback(params: Params) -> ObdCallback:
@@ -177,7 +185,8 @@ class Car:
     self.params.put("CarParamsSPCache", cp_sp_bytes)
     self.params.put("CarParamsSPPersistent", cp_sp_bytes)
 
-    self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
+    self.v_cruise_helper = make_cruise_helper(self.CP, self.CP_SP)
+    self.cruise_arbiter = getattr(self.v_cruise_helper, "cruise_arbiter", None)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -216,6 +225,9 @@ class Car:
     if self.sm['carControl'].enabled and not self.CC_prev.enabled:
       # Use CarState w/ buttons from the step selfdrived enables on
       self.v_cruise_helper.initialize_v_cruise(self.CS_prev, self.initial_cruise_speed)
+
+    if self.cruise_arbiter is not None:
+      self.cruise_arbiter.fill_msg(CS_SP)
 
     # TODO: mirror the carState.cruiseState struct?
     CS.vCruise = float(self.v_cruise_helper.v_cruise_kph)

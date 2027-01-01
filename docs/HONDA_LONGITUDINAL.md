@@ -21,7 +21,7 @@ The radar toggle defaults off. With Alpha Long, Bosch-A requests tracks automati
 
 **This branch consumes decoded telemetry. It has no onboard XCP reader.** A live bench setup needs a separate trusted source of ATM-compatible `xcpRadar` messages. Switching on the feature alone cannot obtain these measurements. This port adds no ECU unlock, memory access, diagnostic transmissions or Panda changes. The EPS firmware version does not establish that a radar feed is available.
 
-Each controller has its own saved choices under **Settings → Driving → Honda longitudinal**. All three switches default off. Changes apply at the next start on eligible development builds with openpilot longitudinal control. Factory ACC, NRDR Standard, passive mode and release builds cannot activate the XCP policy. Enabling these options never enables Alpha Long. **Alpha Long disables Honda CMBS/AEB on this CR-V.**
+The three controllers listed below each have their own saved choices under **Settings → Driving → Honda longitudinal**. All three switches default off. Changes apply at the next start on eligible development builds with openpilot longitudinal control. Factory ACC, NRDR Standard, passive mode and release builds cannot activate the XCP policy. Enabling these options never enables Alpha Long. **Alpha Long disables Honda CMBS/AEB on this CR-V.**
 
 | Controller | Required camera-side object feed | Saved XCP settings |
 |---|---|---|
@@ -60,16 +60,16 @@ The tool compares both radar policies on `modelV2`, `carState`, `radarTracks` an
 - **Econ override** selects the fourth profile in all three NRDR modes. The steering wheel continues to select the underlying staging personality. Turn off Econ to use it again. Nominal following targets are 1.25 s for Aggressive, 1.45 s for Standard, 1.75 s for Relaxed (1.45 s with MVL Boston) and 2.25 s for Econ. PBM retains the staging Aggressive target. These targets do not guarantee clearance.
 - **ACC only** defaults off. Enabling it excludes the model's direct acceleration and stop requests. Camera detections still inform following. The driver must handle intersections, traffic lights and stop signs.
 - **Extra stopped gap** adds 0–5 m in 0.5 m increments to real lead obstacles across the prediction horizon, including while moving. Default is 0 m. **Cruise calibration** scales driver cruise speed from 95–105% before sunnypilot applies curve and speed-limit targets. Above 100% can exceed the displayed set speed. Default is 100%. Both apply to Standard and Bosch-A.
-- **Set speed assist** uses the Zoompilot controller to nudge the model’s acceleration toward the cruise target. It can reduce model slowdown. Pedal overrides and forced deceleration inhibit it. Standard, MVL and Bosch-A share one switch that defaults off and require model braking (ACC only off). Staging has its own switch that defaults on.
+- **Set speed assist** uses the Zoompilot controller to nudge the model’s acceleration toward the cruise target. It can reduce model slowdown. Standard, MVL and Bosch-A share one switch that defaults off and require model braking (ACC only off). Staging and Zoompilot have independent switches that both default on.
 - **NRDR curve speed** defaults off and applies to Standard and Bosch-A with model braking enabled. It uses predicted turn rate and vehicle roll. Smart Cruise Control vision takes priority.
 - Standard and Bosch-A use Human Following when fresh, aligned camera and lead data qualify. Otherwise the planner extrapolates the measured lead. The donor [replay notes](../openpilot/nrdr/features/longitudinal/bosch_a/human_following.py) report two responses 1.05 s and 0.35 s later than stock ACC. Those results concern donor logs. Timing on this CR-V is unknown.
 - MVL and Bosch-A persist separate learned factors every minute. Both freeze learning on pedal override. The Bosch-A brake compensation includes Civic-derived coefficients that require independent CR-V validation. All three modes inhibit positive gas while stopping and preserve staging's forward-collision warning probability criterion.
 
 ## Zoompilot Set Speed Assist
 
-Staging, Standard, MVL and Bosch-A share [Zoompilot’s approach and lift logic](https://github.com/zoompilot/zoompilot/tree/794133263d3970635501d1dddc547385960d9ff7/openpilot/sunnypilot/selfdrive/controls/lib/e2e_set_speed). Each planner keeps its own cruise, lead and stopping limits. The assist can raise the model’s acceleration request toward those limits. It can also reduce a model-requested slowdown.
+All five planners share [Zoompilot’s approach and lift logic](https://github.com/zoompilot/zoompilot/tree/794133263d3970635501d1dddc547385960d9ff7/openpilot/sunnypilot/selfdrive/controls/lib/e2e_set_speed). Each planner keeps its own cruise, lead and stopping limits. The assist can raise the model’s acceleration request toward those limits. It can also reduce a model-requested slowdown.
 
-For the same speed deficit, the approach is brisker at low speeds and gentler on the highway. The approach parameter starts at 0.10 m/s³ up to 8 m/s. It tapers to 0.035 m/s³ at 16 m/s for CR-V Staging and at Zoompilot’s original 14 m/s for Standard, MVL and Bosch-A. Near the target, the remaining speed difference divided by one second also limits assistance. Above target this limit is negative. The assist itself never adds braking.
+For the same speed deficit, the approach is brisker at low speeds and gentler on the highway. The approach parameter starts at 0.10 m/s³ up to 8 m/s. It tapers to 0.035 m/s³ at 16 m/s for CR-V Staging and at the original 14 m/s for Zoompilot, Standard, MVL and Bosch-A. Near the target, the remaining speed difference divided by one second also limits assistance. Above target this limit is negative. The assist itself never adds braking.
 
 PBM preserves saved preferences, including a previously saved off setting for Staging. Econ uses the Relaxed ceiling.
 
@@ -78,6 +78,18 @@ At or below 5 m/s, Zoompilot’s launch assist requires a present `leadOne` with
 Honda’s lead tracker can filter `modelProb`. Set Speed Assist uses that value directly, so it can add acceleration even when the latest camera prediction has low confidence or disagrees on distance. The planner still controls when to release a stop.
 
 Logs expose `longitudinalPlanSP.zoompilot.e2eSetSpeed`. The `boost` field is the acceleration added to the model request in m/s² before final planner limits. The report also includes `floor`, `gain`, `fade`, `planFade`, `launch` and `inhibit`.
+
+### Zoompilot planner
+
+Select **Controller → Zoompilot** to run [Zoompilot develop at 79413326](https://github.com/zoompilot/zoompilot/tree/794133263d3970635501d1dddc547385960d9ff7) on the supported CR-V. Return to **Staging** for the PBM calibration. Each selection takes effect at the next start. The independent **Set speed assist** switch defaults on. Switching it off restores Zoompilot’s Accel Boost while keeping its planner.
+
+- **Curve speed** selects Gentle, Normal (default) or Sporty for Zoompilot's Vision and Map Smart Cruise Control. These profiles scale the lateral acceleration ceiling. The existing Vision and Map switches determine which sources are enabled. A curve target can request up to 1.2 m/s² of deceleration through the cruise candidate. The lead planner and model can still request more braking.
+- **Speed Limit Assist** uses the existing mode setting. When enabled, Zoompilot handles the CR-V’s cruise button confirmations and publishes its speed cap to the planner. A press used to confirm a limit can be consumed by the prompt. Honda uses the map speed limit source in this planner.
+- **Receive radar** remains optional. Zoompilot uses the existing vehicle and radar messages. PBM XCP, NRDR tuning, ACC only and Econ settings do not apply. Upstream has no Honda stock-gap table, so personality determines the gap. The CR-V keeps its existing gas, brake, steering and disengagement paths.
+
+Zoompilot calculates the assist before the stop-hold decision. A departing lead can contribute to the planned acceleration while the car is still held. The stop request still controls release. Zoompilot resets assistance from the longitudinal control state and uses its own curve fade. Staging adds separate checks for pedals, overrides and the curve slowdown offset. A positive plan value during a hold or override does not establish a gas command.
+
+The [port notes](../openpilot/zoompilot/README.md) describe how to check the integration offline.
 
 ### Staging settings
 

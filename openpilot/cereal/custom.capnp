@@ -315,13 +315,101 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   }
 }
 
-# Set Speed Assist subset of zoompilot/zoompilot 79413326. Keep retired ordinals for log compatibility.
+# Zoompilot 79413326 longitudinal telemetry. Preserve upstream field numbers.
 struct LongitudinalPlanZP @0xc3b0556e1118c2db {
   e2eSetSpeed @0 :E2ESetSpeed;
+  leadForecast @1 :LeadForecast;
+  e2eLeadGap @2 :E2ELeadGap;  # retired 2026-10-27, folded into e2eSetSpeed; older logs only
+  # lowest planned speed on the model horizon, m/s (smart cruise control vision); 0 = no
+  # lookahead (feature off, long disabled, or no model), 255 caps "nothing binding ahead"
+  sccVAheadMin @3 :Float32;
+  # stock_gap: the follow time handed to the solver from the stock cruise's distance setting, s (0 = the
+  # personality's), and the m of STOP_DISTANCE given back behind leads radar and camera agree on
+  stockGapTFollow @4 :Float32;
+  stockGapRoom @5 :Float32;
+  # radar_stop: the m under STOP_DISTANCE leadOne has earned
+  radarStopRoom @6 :Float32;
+  rollIn @7 :RollIn;
 
+  # roll_in: the lead MPC as the floor under the model's request for the last metres behind a stopped lead
+  struct RollIn {
+    authority @0 :Float32;  # 0..1; what it would take while roll_in.ENGAGED is off
+    release @1 :Release;    # why the model has the stop back
+    planGap @2 :Float32;    # m between the lead and where the model's plan stops, 0 = not rolling in
+
+    enum Release {
+      none @0;
+      modelBrake @1;   # the model's acceleration fell in a step
+      stopPoint @2;    # the model's planned stop pulled back from the lead
+      standstill @3;   # the car is down to a standstill
+    }
+  }
+
+  # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the
+  # lead MPC too): what it added to the model's acceleration behind a lead and, when nothing, why.
+  struct E2ELeadGap {
+    authority @0 :Float32;     # 0..1, rate-limited
+    gain @1 :Float32;          # 0..1 from the model's own acceleration
+    weight @2 :Float32;        # 0..1 from the gap excess and ego speed
+    gapExcess @3 :Float32;     # m beyond long_mpc's gap for this personality
+    boost @4 :Float32;         # m/s^2 added to the model's acceleration
+    inhibit @5 :Inhibit;
+
+    enum Inhibit {
+      disabled @0;      # the ExperimentalModeLeadGap toggle is off (and logs from before it)
+      none @1;
+      inactive @2;      # not e2e, or long control reset
+      decActive @3;     # retired 2026-10, older logs only
+      invalid @4;
+      hold @5;          # a trip cleared less than the hold time ago
+      fcw @6;
+      hardBrake @7;
+      forceDecel @8;
+      stop @9;
+      driver @10;       # gas or brake pressed
+      modelBraking @11;
+      planSlowing @12;
+      lateral @13;
+      coast @14;        # allow_throttle false
+      laneChange @15;
+      lowSpeed @16;
+      noLead @17;
+      leadUncertain @18;
+      leadSlow @19;
+      leadBraking @20;  # braking now, or its forecast slows
+      leadChanged @21;  # the lead jumped: cut-in, swap, new car
+    }
+  }
+
+  # The model's lead forecast as the long MPC obstacle: how much of each lead the MPC took from the
+  # forecast, and the trajectory it got. Not written since 2026-12-02 (upstream's model lead fusion,
+  # openpilot#39445, replaced it); kept for older logs.
+  struct LeadForecast {
+    leadOne @0 :Lead;
+    leadTwo @1 :Lead;
+
+    struct Lead {
+      weight @0 :Float32;      # 0 upstream extrapolation .. 1 forecast, rate-limited
+      inhibit @1 :Inhibit;
+      x @2 :List(Float32);     # m, the MPC's lead position at its T_IDXS
+      v @3 :List(Float32);     # m/s
+    }
+
+    enum Inhibit {
+      disabled @0;      # the LeadForecast toggle is off (and logs from before it)
+      none @1;
+      noLead @2;
+      radar @3;         # a radar track with LeadForecastRadar off: keeps upstream's extrapolation
+      invalid @4;
+      mismatch @5;      # radarState's lead is not the model's lead (radar: off the track's range or speed)
+    }
+  }
+
+  # Experimental mode's Set Speed Assist (sunnypilot/selfdrive/controls/lib/e2e_set_speed):
+  # what it added to the model's acceleration and, when nothing, why.
   struct E2ESetSpeed {
     authority @0 :Float32;     # retired 2026-10-27; 1, or 0 while a hazard held the boost off
-    gain @1 :Float32;          # 0..1 from model acceleration, planned slowdown and speed
+    gain @1 :Float32;          # 0..1 from the model's own acceleration and throttle probability, and speed
     floor @2 :Float32;         # m/s^2 the lift pulls toward: chill's answer, min(lead MPC, cruise)
     boost @3 :Float32;         # m/s^2 added to the model's acceleration, never negative since 2026-10-27
     inhibit @4 :Inhibit;
@@ -495,10 +583,32 @@ struct CarStateSP @0xb86e6369214c01c8 {
   speedLimit @0 :Float32;
   radarPointStatus @1 :List(RadarPointStatus);
   radarTracksMonoTime @2 :UInt64;
+  zoompilot @3 :CarStateZP;
 
   struct RadarPointStatus {
     trackId @0 :UInt64;
     objectStatus @1 :UInt8;
+  }
+}
+
+struct CarStateZP @0xc879af11c43cb400 {
+  cruiseSession @0 :CruiseSession;
+  struct CruiseSession {
+    state @0 :LongitudinalPlanSP.SpeedLimit.AssistState;
+    # plan cap in m/s: the session target while active, the frozen hold while
+    # prompting, V_CRUISE_UNSET (255) otherwise
+    vCap @1 :Float32;
+    lastIntent @2 :CruiseIntent;
+    announceCounter @3 :UInt32;     # bumps when an activation must raise the alert
+
+    enum CruiseIntent {
+      none @0;
+      increment @1;
+      decrement @2;
+      confirm @3;
+      decline @4;
+      dismiss @5;
+    }
   }
 }
 

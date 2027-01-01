@@ -283,7 +283,8 @@ def test_crv_staging_recovers_from_30_to_35_mph(tmp_path):
 ])
 def test_zoompilot_approach_and_log_across_planners(tmp_path, mode, speed, upstream_jerk, staging_jerk):
   params = Params(str(tmp_path))
-  params.put_bool(STAGING if mode == pbm_long.Mode.STAGING else PARAM, True, block=True)
+  key = {pbm_long.Mode.STAGING: STAGING, pbm_long.Mode.ZOOMPILOT: "PbmZoompilotSetSpeedAssist"}.get(mode, PARAM)
+  params.put_bool(key, True, block=True)
   pl = staging(params) if mode == pbm_long.Mode.STAGING else planned(mode)
   pl.e2e_set_speed.params = params
   sm = open_road()
@@ -321,6 +322,9 @@ def test_zoompilot_approach_and_log_across_planners(tmp_path, mode, speed, upstr
     assert report.floor == pytest.approx(expected, abs=1e-5)
 
   sm['carState'].brakePressed = True
+  if mode == pbm_long.Mode.ZOOMPILOT:
+    # Zoompilot reads disengagement via longControlState, without PBM's separate pedal reset.
+    sm['controlsState'].longControlState = 'off'
   pl.update(sm)
   pl.publish_longitudinal_plan_sp(sm, pm)
   report = pm.send.call_args.args[1].longitudinalPlanSP.zoompilot.e2eSetSpeed

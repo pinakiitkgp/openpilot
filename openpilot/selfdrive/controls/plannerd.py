@@ -13,6 +13,9 @@ import openpilot.cereal.messaging as messaging
 
 
 def make_longitudinal_planner(CP, CP_SP):
+  if pbm_long.zoompilot_enabled(CP):
+    from openpilot.zoompilot.longitudinal_planner import LongitudinalPlanner as ZoompilotPlanner
+    return ZoompilotPlanner(CP, CP_SP)
   if pbm_long.enabled(CP):
     from openpilot.nrdr.features.longitudinal.policy import mvl_longitudinal_enabled
     if mvl_longitudinal_enabled(CP):

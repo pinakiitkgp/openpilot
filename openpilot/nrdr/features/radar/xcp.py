@@ -24,7 +24,7 @@ class XcpSettings:
 
 def settings(cp, params) -> XcpSettings | None:
   """The active vehicle configuration is authoritative, even with preferences from an earlier drive."""
-  if not pbm_long.eligible(cp) or cp.radarUnavailable or params.get_bool("IsReleaseBranch"):
+  if not pbm_long.eligible(cp) or pbm_long.zoompilot_enabled(cp) or cp.radarUnavailable or params.get_bool("IsReleaseBranch"):
     return None
   mode = Mode.STAGING
   if pbm_long.enabled(cp):

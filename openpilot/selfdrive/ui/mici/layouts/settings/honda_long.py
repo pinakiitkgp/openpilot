@@ -11,7 +11,8 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 
 DESCRIPTION = ("Experimental CR-V controls. Changes apply next start. Factory ACC stays in charge unless you separately " +
                "enable Alpha Long, which disables Honda emergency braking.")
-MODES = {Mode.STAGING: "staging", Mode.STANDARD: "NRDR standard", Mode.MVL: "MVL", Mode.BOSCH_A: "Bosch-A"}
+MODES = {Mode.STAGING: "staging", Mode.STANDARD: "NRDR standard", Mode.MVL: "MVL", Mode.BOSCH_A: "Bosch-A", Mode.ZOOMPILOT: "Zoompilot"}
+NRDR_MODES = (Mode.STANDARD, Mode.MVL, Mode.BOSCH_A)
 GAPS = {cm: f"+{cm / 100:g} m" for cm in range(0, 501, 50)}
 SCALES = {pct: f"{pct}%" for pct in range(95, 106)}
 
@@ -55,9 +56,9 @@ class HondaLongLayout(NavScroller):
       return button
 
     mode = picker("controller", "PbmLongMode", MODES,
-                  DESCRIPTION + " Standard uses vision. MVL learns gas response. Bosch-A requires radar.")
+                  DESCRIPTION + " Zoompilot uses its own planner and Honda actuation. Bosch-A requires radar.")
     radar = BigParamControl("receive radar", "PbmRadar", description=(
-      "Read camera-side Bosch-A tracks with factory ACC, staging or MVL. With Alpha Long, NRDR standard always uses vision " +
+      "Read camera-side Bosch-A tracks with factory ACC, staging, Zoompilot or MVL. With Alpha Long, NRDR standard always uses vision " +
       "and Bosch-A always requires radar. Missing frames may prevent engagement."))
     telemetry = []
     for choice, key in XCP_KEYS.items():
@@ -137,6 +138,13 @@ class HondaLongLayout(NavScroller):
       "On by default in Staging. Use Zoompilot Set Speed Assist in place of Accel Boost to approach the cruise target. " +
       "This can reduce model slowdown. Requires openpilot longitudinal control."))
     staging_assist.set_visible(lambda: selected_mode() == Mode.STAGING)
+    zoom_assist = BigParamControl("set speed assist", "PbmZoompilotSetSpeedAssist", description=(
+      "On by default in Zoompilot. Uses the upstream approach and launch settings. Can reduce model slowdown. " +
+      "Off restores Accel Boost. Independent of Staging and NRDR."))
+    zoom_profile = picker("curve speed", "CurveSpeedProfile", {0: "gentle", 1: "normal", 2: "sporty"},
+                          "Zoompilot curve speed for Vision and Map Smart Cruise Control when enabled. Normal is the default.")
+    for button in (zoom_assist, zoom_profile):
+      button.set_visible(lambda: selected_mode() == Mode.ZOOMPILOT)
     assist = BigParamControl("set speed assist", "ExperimentalModeSetSpeed", description=(
       "Use Zoompilot Set Speed Assist to approach the cruise target. This can reduce model slowdown. Requires model braking."))
     curve = BigParamControl("NRDR curve speed", "PbmCurve", description=(
@@ -144,16 +152,16 @@ class HondaLongLayout(NavScroller):
     gap = picker("extra stopped gap", "PbmStandstillGapCm", GAPS, "Extra distance behind a stopped lead. The actual gap can vary.")
     scale = picker("cruise calibration", "PbmCruiseScale", SCALES,
                    "Adjust the requested cruise speed. Above 100% can exceed the displayed set speed. Default is 100%.")
-    buttons = [mode, radar, *telemetry, fork, centering, offset, authority, pause, learn, *adaptive, econ, acc, staging_assist, assist,
-               *boosts, curve, gap, scale, advanced, reset_fork, *resets]
+    buttons = [mode, radar, *telemetry, fork, centering, offset, authority, pause, learn, *adaptive, econ, acc, staging_assist, zoom_assist, zoom_profile,
+               assist, *boosts, curve, gap, scale, advanced, reset_fork, *resets]
     for button in buttons:
       button.set_enabled(editable)
     for button in (econ, acc):
-      button.set_visible(lambda: ui_state.params.get("PbmLongMode", return_default=True) != Mode.STAGING)
+      button.set_visible(lambda: selected_mode() in NRDR_MODES)
     for button in (gap, scale):
       button.set_visible(self.standard_or_bosch)
     curve.set_visible(lambda: self.standard_or_bosch() and not ui_state.params.get_bool("PbmAccOnly"))
-    assist.set_visible(lambda: selected_mode() != Mode.STAGING and not ui_state.params.get_bool("PbmAccOnly"))
+    assist.set_visible(lambda: selected_mode() in NRDR_MODES and not ui_state.params.get_bool("PbmAccOnly"))
     self._scroller.add_widgets(buttons)
     self.refresh()
 

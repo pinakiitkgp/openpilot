@@ -43,10 +43,10 @@ def test_factory_acc_never_takes_longitudinal_ownership(mode, radar):
 def test_defaults_and_unsupported_cars(tmp_path):
   settings = {key: value for row in initialize_params(Params(str(tmp_path))) for key, value in row.items()}
   assert settings["PbmLongMode"] == 0 and not settings["PbmRadar"] and not settings["PbmAccOnly"]
-  for choice in (0, 4, -1, "3", True):
+  for choice in (0, 5, -1, "3", True):
     cp = interface(long=True).CP
     pbm_long.configure(cp, {"PbmLongMode": choice})
-    assert not pbm_long.enabled(cp) and cp.radarUnavailable
+    assert not pbm_long.enabled(cp) and not pbm_long.zoompilot_enabled(cp) and cp.radarUnavailable
   cp = interface(car=CAR.HONDA_CIVIC_BOSCH, long=True).CP
   before = cp.to_dict()
   pbm_long.configure(cp, {"PbmLongMode": 3, "PbmRadar": True})

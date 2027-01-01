@@ -9,6 +9,7 @@ class Mode(IntEnum):
   STANDARD = 1
   MVL = 2
   BOSCH_A = 3
+  ZOOMPILOT = 4
 
 
 def supported(cp):
@@ -20,7 +21,8 @@ def supported(cp):
 def configure(cp, params):
   if not supported(cp):
     return
-  cp.flags &= ~int(HondaFlags.PBM_LONG | HondaFlags.MVL_LONGITUDINAL | HondaFlags.PBM_ECON | HondaFlags.PBM_CURVE | HondaFlags.PBM_ACC_ONLY)
+  cp.flags &= ~int(HondaFlags.PBM_LONG | HondaFlags.MVL_LONGITUDINAL | HondaFlags.PBM_ECON | HondaFlags.PBM_CURVE |
+                    HondaFlags.PBM_ACC_ONLY | HondaFlags.PBM_ZOOMPILOT)
   mode = params.get("PbmLongMode", 0)
   if type(mode) is not int or mode not in tuple(Mode):
     mode = Mode.STAGING
@@ -28,6 +30,10 @@ def configure(cp, params):
   cp.radarUnavailable = not (params.get("PbmRadar") is True or
                              (cp.openpilotLongitudinalControl and mode == Mode.BOSCH_A))
   if not cp.openpilotLongitudinalControl or mode == Mode.STAGING:
+    return
+  if mode == Mode.ZOOMPILOT:
+    # Planner only. Keep the Honda delay and actuator path, including the normal disengagement gates.
+    cp.flags |= HondaFlags.PBM_ZOOMPILOT.value
     return
   cp.longitudinalActuatorDelay = 0.25
   cp.flags |= HondaFlags.PBM_LONG.value
@@ -49,6 +55,11 @@ def eligible(cp):
 
 def enabled(cp):
   return eligible(cp) and bool(cp.flags & HondaFlags.PBM_LONG)
+
+
+def zoompilot_enabled(cp):
+  # The supported Alpha Long CR-V owns the cruise setpoint. No stock ACC button control here.
+  return eligible(cp) and not cp.pcmCruise and not enabled(cp) and bool(cp.flags & HondaFlags.PBM_ZOOMPILOT)
 
 
 def standard_enabled(cp):

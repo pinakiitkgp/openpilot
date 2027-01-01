@@ -98,6 +98,7 @@ class HondaFlags(IntFlag):
   PBM_ECON = 1 << 21
   PBM_CURVE = 1 << 22
   PBM_ACC_ONLY = 1 << 23
+  PBM_ZOOMPILOT = 1 << 24
 
 
 # Car button codes

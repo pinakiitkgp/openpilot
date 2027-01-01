@@ -118,6 +118,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
+    # Zoompilot keeps both filters current and uses the boosted request as soon as SSA is off.
+    assist = self.e2e_set_speed
+    output_a_target_e2e_boosted = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    if assist is None or not assist.enabled:
+      output_a_target_e2e = output_a_target_e2e_boosted
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     previous_cruise = self.a_cruise
@@ -126,7 +131,6 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     # Advance StopHold once before SSA so it sees the release on the current frame.
     self.output_should_stop = output_should_stop_mpc or cruise_should_stop or output_should_stop_e2e
-    assist = self.e2e_set_speed
     if assist is not None:
       # Use Zoompilot's approach limit and the previous cruise request, after Staging's speed and curve limits.
       approach = approach_accel(v_ego, v_cruise, getattr(personality, "raw", personality))
@@ -137,12 +141,6 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                  not sm.all_checks(['modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState', 'vehicleParameters']))
       output_a_target_e2e = assist.update(sm, output_a_target_e2e, floor, True, inhibit, sm['controlsState'].curvature * v_ego ** 2,
                                           stop_hold=self.output_should_stop)
-
-    # Preserve Staging's normal boost unless assist owns the model request, including during fade-out.
-    if assist is not None and (assist.enabled or assist.lift > 0.):
-      self.accel_boost.reset()
-    else:
-      output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
 
     candidates = [(output_a_target_mpc, self.mpc.source),
                   (self.a_cruise, LongitudinalPlanSource.cruise),

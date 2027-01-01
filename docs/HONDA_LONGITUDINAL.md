@@ -71,7 +71,7 @@ Staging, Standard, MVL and Bosch-A share [Zoompilot’s approach and lift logic]
 
 For the same speed deficit, the approach is brisker at low speeds and gentler on the highway. Zoompilot’s approach parameter changes from 0.10 m/s³ at 8 m/s or below to 0.035 m/s³ at 14 m/s or above. Near the target, the remaining speed difference divided by one second also limits assistance. Above target this limit is negative. The assist itself never adds braking.
 
-PBM preserves saved preferences, including a previously saved off setting for Staging. Econ uses the Relaxed ceiling. Accel Boost stays suppressed through fade-out.
+PBM preserves saved preferences, including a previously saved off setting for Staging. Econ uses the Relaxed ceiling.
 
 At or below 5 m/s, Zoompilot’s launch assist requires a present `leadOne` with `radar` set and `modelProb` of at least 0.5. The lead must be pulling away with enough room. A stop request or either turn signal blocks launch. Vision-only operation, including NRDR Standard, cannot trigger this assist.
 
@@ -83,7 +83,9 @@ Logs expose `longitudinalPlanSP.zoompilot.e2eSetSpeed`. The `boost` field is the
 
 Choose **Settings → Driving → Honda longitudinal → Controller → Staging** while offroad to check **Set speed assist**. This switch only affects the supported CR-V with openpilot longitudinal control. It leaves Honda factory ACC, radar selection and the other controllers’ preferences unchanged. A saved NRDR **ACC only** preference has no effect on Staging.
 
-Staging takes the cruise target after Smart Cruise Control and Speed Limit Assist, then limits assistance using the lead planner, previous cruise acceleration and personality-dependent approach rate. Staging still selects the lowest requested acceleration from lead, cruise and model. A curve slowdown from Staging, a forward collision warning or invalid inputs inhibit assistance. Turning the switch off restores Staging’s built-in Accel Boost once the assist fades out.
+Staging takes the cruise target after Smart Cruise Control and Speed Limit Assist, then limits assistance using the lead planner, previous cruise acceleration and personality-dependent approach rate. Staging still selects the lowest requested acceleration from lead, cruise and model. A curve slowdown from Staging, a forward collision warning or invalid inputs inhibit assistance.
+
+Staging updates the Accel Boost filters every frame. While Set Speed Assist is on, the planner ignores the boosted acceleration request. On the first frame that reads the switch as off, the planner uses the boosted request even if the previous Set Speed Assist contribution is still fading. Disengagement resets the filters.
 
 During stop hold, Set Speed Assist continues tracking the model request with zero added acceleration. The model, lead planner and cruise control still determine when the stop clears. Once the normal release delay expires, assistance can begin on the release frame if launch conditions are met.
 

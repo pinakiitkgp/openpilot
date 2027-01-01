@@ -11,6 +11,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.nrdr.tests.test_pbm_advanced import messages, planned
 from openpilot.selfdrive.car.helpers import convert_to_capnp
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.plannerd import make_longitudinal_planner
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, Inhibit, LAUNCH_RISE_JERK, PARAM
@@ -77,7 +78,7 @@ def test_no_assist_for_factory_acc_or_other_cars(car, long):
 
 
 @pytest.mark.parametrize("radar", [False, True])
-def test_staging_default_assist_replaces_boost_through_fade_out(tmp_path, radar):
+def test_staging_keeps_boost_filters_current_and_switches_on_refresh(tmp_path, radar):
   params = Params(str(tmp_path))
   assert params.get_default_value(STAGING) is True
   assert params.get_default_value(PARAM) is False
@@ -85,24 +86,36 @@ def test_staging_default_assist_replaces_boost_through_fade_out(tmp_path, radar)
   pl = staging(params, radar)
   sm = open_road()
   assist = pl.e2e_set_speed
-  with patch.object(pl.accel_boost, 'update', wraps=pl.accel_boost.update) as boost:
-    for _ in range(50):
-      previous = pl.a_cruise
-      pl.update(sm)
-      assert assist.floor <= previous
-      assert pl.output_a_target <= pl.a_cruise
-    assert pl.output_a_target == pytest.approx(assist.lift)
-    assert assist.lift > .3
-    params.put_bool(STAGING, False, block=True)
-    assist.frame = -1
+  reference = AccelBoost()
+  for i in range(assist.params_frames):
+    # Change the plan so both filters need the history preceding the switch.
+    speed = 11. if 10 <= i < 20 else 14.
+    sm['modelV2'].position.x = [speed * t for t in sm['modelV2'].position.t]
+    reference.update(sm, 0., 0.)
+    previous = pl.a_cruise
     pl.update(sm)
-    assert not assist.enabled and assist.lift > 0.
-    boost.assert_not_called()
-    for _ in range(20):
-      pl.update(sm)
-      if assist.lift > 0.:
-        boost.assert_not_called()
-    assert assist.lift == 0. and boost.called
+    assert pl.accel_boost.plan_ahead_filter.x == pytest.approx(reference.plan_ahead_filter.x)
+    assert pl.accel_boost.bias_filter.x == pytest.approx(reference.bias_filter.x)
+    assert assist.floor <= previous
+    assert pl.output_a_target <= pl.a_cruise
+    assert pl.output_a_target == pytest.approx(assist.lift)
+  assert assist.lift > .3 and reference.bias_filter.x > .1
+
+  # Zoompilot uses the boosted model request on the first off frame, during SSA fade-out.
+  params.put_bool(STAGING, False, block=True)
+  for i in range(assist.params_frames):
+    boosted = reference.update(sm, 0., 0.)
+    pl.update(sm)
+    assert not assist.enabled
+    if i == 0:
+      assert assist.lift > 0.
+    assert pl.output_a_target == pytest.approx(boosted + assist.lift)
+  assert assist.lift == 0.
+
+  params.put_bool(STAGING, True, block=True)
+  pl.update(sm)
+  assert assist.enabled and pl.accel_boost.bias_filter.x > .1
+  assert pl.output_a_target == pytest.approx(assist.lift)
 
 
 @pytest.mark.parametrize("event", ["stop", "brake", "gas", "override", "off", "inactive", "forced", "invalid", "curve", "timeout"])
@@ -135,9 +148,10 @@ def test_staging_inhibit_clears_lift(tmp_path, event):
   elif event == "timeout":
     sm['carState'].canTimeout = True
   pl.update(sm)
-  assert pl.e2e_set_speed.lift == pl.accel_boost.bias_filter.x == 0.
+  assert pl.e2e_set_speed.lift == 0.
   assert pl.output_a_target <= 0.
   if event == "curve":
+    assert pl.accel_boost.bias_filter.x == 0.
     assert pl.output_a_target < 0.
   if event == "stop":
     assert pl.output_should_stop

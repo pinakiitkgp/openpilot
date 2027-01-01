@@ -14,6 +14,7 @@ With factory ACC, Honda retains acceleration and braking in every mode. **Receiv
 | NRDR standard | Vision only | NRDR planning and dedicated Honda gas, coast and brake commands with speed and grade compensation |
 | MVL | Optional | MVL lead planning, gas and road-load learning, grade compensation, low-speed brake correction and acceleration ramp |
 | Bosch-A | Required | NRDR planning with fused tracks, turn-off coasting, stop-and-go gap handling, learned road load, brake onset and release shaping |
+| Zoompilot | Optional | Zoompilot curve and speed limit planning, CR-V Set Speed Assist calibration and the existing Honda actuator path |
 
 The radar toggle defaults off. With Alpha Long, Bosch-A requests tracks automatically and Standard ignores the toggle. A healthy stream with no objects can still produce a vision lead. A missing or faulty stream can block engagement or disengage assistance. For the original Staging behavior, select Staging and turn off both Receive radar and Set speed assist. Restoring factory ACC also requires disabling Alpha Long separately.
 
@@ -69,7 +70,7 @@ The tool compares both radar policies on `modelV2`, `carState`, `radarTracks` an
 
 All five planners share [Zoompilot’s approach and lift logic](https://github.com/zoompilot/zoompilot/tree/794133263d3970635501d1dddc547385960d9ff7/openpilot/sunnypilot/selfdrive/controls/lib/e2e_set_speed). Each planner keeps its own cruise, lead and stopping limits. The assist can raise the model’s acceleration request toward those limits. It can also reduce a model-requested slowdown.
 
-For the same speed deficit, the approach is brisker at low speeds and gentler on the highway. The approach parameter starts at 0.10 m/s³ up to 8 m/s. It tapers to 0.035 m/s³ at 16 m/s for CR-V Staging and at the original 14 m/s for Zoompilot, Standard, MVL and Bosch-A. Near the target, the remaining speed difference divided by one second also limits assistance. Above target this limit is negative. The assist itself never adds braking.
+For the same speed deficit, the approach is brisker at low speeds and gentler on the highway. The approach parameter starts at 0.10 m/s³ up to 8 m/s. It tapers to 0.035 m/s³ at 16 m/s for CR-V Staging and Zoompilot. Standard, MVL and Bosch-A retain the original 14 m/s breakpoint. Near the target, the remaining speed difference divided by one second also limits assistance. Above target this limit is negative. The assist itself never adds braking.
 
 PBM preserves saved preferences, including a previously saved off setting for Staging. Econ uses the Relaxed ceiling.
 
@@ -81,13 +82,21 @@ Logs expose `longitudinalPlanSP.zoompilot.e2eSetSpeed`. The `boost` field is the
 
 ### Zoompilot planner
 
-Select **Controller → Zoompilot** to run [Zoompilot develop at 79413326](https://github.com/zoompilot/zoompilot/tree/794133263d3970635501d1dddc547385960d9ff7) on the supported CR-V. Return to **Staging** for the PBM calibration. Each selection takes effect at the next start. The independent **Set speed assist** switch defaults on. Switching it off restores Zoompilot’s Accel Boost while keeping its planner.
+Select **Controller → Zoompilot** to run [Zoompilot develop at 79413326](https://github.com/zoompilot/zoompilot/tree/794133263d3970635501d1dddc547385960d9ff7) on the supported CR-V. Each selection takes effect at the next start. The independent **Set speed assist** switch defaults on. Switching it off restores Zoompilot’s Accel Boost while keeping its planner.
 
 - **Curve speed** selects Gentle, Normal (default) or Sporty for Zoompilot's Vision and Map Smart Cruise Control. These profiles scale the lateral acceleration ceiling. The existing Vision and Map switches determine which sources are enabled. A curve target can request up to 1.2 m/s² of deceleration through the cruise candidate. The lead planner and model can still request more braking.
 - **Speed Limit Assist** uses the existing mode setting. When enabled, Zoompilot handles the CR-V’s cruise button confirmations and publishes its speed cap to the planner. A press used to confirm a limit can be consumed by the prompt. Honda uses the map speed limit source in this planner.
 - **Receive radar** remains optional. Zoompilot uses the existing vehicle and radar messages. PBM XCP, NRDR tuning, ACC only and Econ settings do not apply. Upstream has no Honda stock-gap table, so personality determines the gap. The CR-V keeps its existing gas, brake, steering and disengagement paths.
 
 Zoompilot calculates the assist before the stop-hold decision. A departing lead can contribute to the planned acceleration while the car is still held. The stop request still controls release. Zoompilot resets assistance from the longitudinal control state and uses its own curve fade. Staging adds separate checks for pedals, overrides and the curve slowdown offset. A positive plan value during a hold or override does not establish a gas command.
+
+The only CR-V adjustment to Zoompilot’s planning calibration is the upper Set Speed Assist approach breakpoint. At 14 m/s with 2 m/s left to gain, the approach limit increases from 0.37 to 0.45 m/s². The actual request still depends on the model, cruise and lead limits. This can also increase the request behind a moving lead. The change has no effect with assistance off and its lift fully faded.
+
+Offline replay used 257,624 active frames from 14 of 16 CR-V drives recorded on Honda ATM Angle Testing. With the Standard personality, Vision curve control on Normal and map control off, five drives provided 933 clear-road frames between 8 and 16 m/s with a stable set speed and a shortfall of 0.5–5 m/s. Mean absolute difference between the planner request and the following second’s recorded acceleration fell from 0.140 to 0.117 m/s² on those frames. This measures agreement with the recording on the calibration sample. The recorded vehicle motion stays fixed during replay.
+
+The replay compared upper breakpoints from 14 through 18 m/s. With equal weight for each of the 24 continuous sample windows, the average error was 0.098 m/s² at 14, 0.092 at 15, 0.097 at 16, 0.101 at 17 and 0.106 at 18. The 16 m/s setting gave the lowest frame-weighted error among the settings that also improved the window average. Across the full replay it increased the request by up to 0.059 m/s² while closing on the primary lead. Stop decisions and lead launch activation were unchanged.
+
+In a simulated 30 to 35 mph recovery with a neutral model and a 0.9 s actuator time constant, the car reached 34 mph 0.70 s sooner. Peak overshoot increased from 0.12 to 0.15 mph. Recorded braking response varied by speed and road curvature, so curve timing and deceleration limits retain their upstream values. These checks do not establish on-road performance.
 
 The [port notes](../openpilot/zoompilot/README.md) describe how to check the integration offline.
 

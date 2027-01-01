@@ -36,6 +36,8 @@ from openpilot.sunnypilot.models.helpers import get_active_bundle
 LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 SCC_SOURCES = (LongitudinalPlanSource.sccVision, LongitudinalPlanSource.sccMap)
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+# Bosch CR-V only. Preserve the upstream town and highway rates, taper between 8 and 16 m/s.
+CRV_APPROACH_JERK_BP = (8., 16.)
 
 
 class NoCurveSpeed:
@@ -172,8 +174,8 @@ class LongitudinalPlannerSP:
     # frame's after the e2e candidate), capped at the approach pace
     a_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                 action_t=self.CP.longitudinalActuatorDelay + DT_MDL)
-    a_chill = min(float(a_mpc), self.a_cruise, approach_accel(self.v_ego, self.output_v_target,
-                                                                sm['selfdriveState'].personality.raw))
+    a_chill = min(float(a_mpc), self.a_cruise,
+                  approach_accel(self.v_ego, self.output_v_target, sm['selfdriveState'].personality.raw, jerk_bp=CRV_APPROACH_JERK_BP))
     a_e2e = self.e2e_set_speed.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel)
     if not is_e2e:
       return ACCEL_MAX, False

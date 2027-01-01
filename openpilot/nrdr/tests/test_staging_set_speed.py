@@ -251,11 +251,13 @@ def test_crv_staging_keeps_gap_limit_and_personality_ceiling(personality):
     assert approach_accel(14., 14. + gap, personality, jerk_bp=CRV_STAGING_APPROACH_JERK_BP) == upstream
 
 
-def test_crv_staging_recovers_from_30_to_35_mph(tmp_path):
+@pytest.mark.parametrize("mode,key", [(pbm_long.Mode.STAGING, STAGING), (pbm_long.Mode.ZOOMPILOT, "PbmZoompilotSetSpeedAssist")])
+def test_crv_recovers_from_30_to_35_mph(tmp_path, mode, key):
   # Exercise the calibrated range with a neutral model and a simple first-order actuator.
   params = Params(str(tmp_path))
-  params.put_bool(STAGING, True, block=True)
-  pl = staging(params)
+  params.put_bool(key, True, block=True)
+  pl = planned(mode)
+  pl.e2e_set_speed.params = params
   sm = open_road()
   cs, md = sm['carState'], sm['modelV2']
   target = 35. * CV.MPH_TO_MS
@@ -278,10 +280,10 @@ def test_crv_staging_recovers_from_30_to_35_mph(tmp_path):
 
 
 @pytest.mark.parametrize("mode", list(pbm_long.Mode))
-@pytest.mark.parametrize("speed,upstream_jerk,staging_jerk", [
+@pytest.mark.parametrize("speed,upstream_jerk,crv_jerk", [
   (8., .1, .1), (11., .0675, .075625), (14., .035, .05125), (15., .035, .043125), (16., .035, .035), (20., .035, .035),
 ])
-def test_zoompilot_approach_and_log_across_planners(tmp_path, mode, speed, upstream_jerk, staging_jerk):
+def test_zoompilot_approach_and_log_across_planners(tmp_path, mode, speed, upstream_jerk, crv_jerk):
   params = Params(str(tmp_path))
   key = {pbm_long.Mode.STAGING: STAGING, pbm_long.Mode.ZOOMPILOT: "PbmZoompilotSetSpeedAssist"}.get(mode, PARAM)
   params.put_bool(key, True, block=True)
@@ -296,7 +298,7 @@ def test_zoompilot_approach_and_log_across_planners(tmp_path, mode, speed, upstr
   pl.update(sm)
   assert pl.e2e_set_speed.enabled and pl.e2e_set_speed.frame == 0
   sm['controlsState'].longControlState = 'pid'
-  jerk = staging_jerk if mode == pbm_long.Mode.STAGING else upstream_jerk
+  jerk = crv_jerk if mode in (pbm_long.Mode.STAGING, pbm_long.Mode.ZOOMPILOT) else upstream_jerk
   pace = (2. * jerk) ** .5  # 1 m/s short of the target, clear road, model requesting zero
   peak = 0.
   for _ in range(80):

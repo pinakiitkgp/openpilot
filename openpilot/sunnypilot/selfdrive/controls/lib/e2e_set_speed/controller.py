@@ -151,7 +151,7 @@ class E2ESetSpeedController:
     msg.inhibit = self.inhibit
 
   def update(self, sm: messaging.SubMaster, a_model: float, a_chill: float, is_e2e: bool, reset_state: bool,
-             steer_lat_accel: float = 0.) -> float:
+             steer_lat_accel: float = 0., *, stop_hold: bool = False) -> float:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle."""
@@ -211,6 +211,7 @@ class E2ESetSpeedController:
     # Normally the lift eases off at LIFT_FALL. When the model starts to brake the gain drops, and
     # the lift may drop with it in one frame, so at gain 0 the model's braking is not delayed.
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
-    self.lift = max(min(target, rise), self.lift - fall)
+    # Track the model through Staging's stop hold without accumulating lift for release.
+    self.lift = 0. if stop_hold else max(min(target, rise), self.lift - fall)
     self.e2e = a_model + self.lift
     return self.e2e

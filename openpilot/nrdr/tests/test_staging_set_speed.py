@@ -13,7 +13,7 @@ from openpilot.nrdr.tests.test_pbm_advanced import messages, planned
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.plannerd import make_longitudinal_planner
-from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, PARAM
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, Inhibit, LAUNCH_RISE_JERK, PARAM
 
 STAGING = "PbmStagingSetSpeedAssist"
 
@@ -40,9 +40,9 @@ def open_road():
 
 
 @pytest.mark.parametrize("radar", [False, True])
-def test_staging_default_is_original_boost_and_switches_are_independent(tmp_path, radar):
+def test_staging_opt_out_restores_original_boost_and_switches_are_independent(tmp_path, radar):
   params = Params(str(tmp_path))
-  assert not params.get_bool(STAGING)
+  params.put_bool(STAGING, False, block=True)
   params.put_bool(PARAM, True, block=True)
   pl = staging(params, radar)
   ci = interface(long=True)
@@ -77,9 +77,11 @@ def test_no_assist_for_factory_acc_or_other_cars(car, long):
 
 
 @pytest.mark.parametrize("radar", [False, True])
-def test_staging_assist_replaces_boost_through_fade_out(tmp_path, radar):
+def test_staging_default_assist_replaces_boost_through_fade_out(tmp_path, radar):
   params = Params(str(tmp_path))
-  params.put_bool(STAGING, True, block=True)
+  assert params.get_default_value(STAGING) is True
+  assert params.get_default_value(PARAM) is False
+  params.put_bool(STAGING, params.get_default_value(STAGING), block=True)
   pl = staging(params, radar)
   sm = open_road()
   assist = pl.e2e_set_speed
@@ -139,9 +141,11 @@ def test_staging_inhibit_clears_lift(tmp_path, event):
     assert pl.output_a_target < 0.
   if event == "stop":
     assert pl.output_should_stop
+    assert pl.e2e_set_speed.inhibit == Inhibit.none
     sm['modelV2'].action.shouldStop = False
     pl.update(sm)
     assert pl.output_should_stop and pl.e2e_set_speed.lift == 0.
+    assert pl.e2e_set_speed.inhibit == Inhibit.none
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -189,15 +193,20 @@ def test_staging_launch_respects_stop_and_uses_tracked_lead(tmp_path, radar):
   # The lead moves before the stop clears. Raw camera confidence stays at zero.
   lead.vLead = lead.vLeadK = lead.vRel = 2.1
   for i in range(20):
-    sm['controlsState'].longControlState = 'stopping' if pl.output_should_stop else 'pid'
+    was_stopped = pl.output_should_stop
+    sm['controlsState'].longControlState = 'stopping' if was_stopped else 'pid'
     md.action.shouldStop = i < 10
     md.action.desiredAcceleration = 0. if md.action.shouldStop else 0.12
     lead.dRel += lead.vRel * DT_MDL
     pl.update(sm)
     if md.action.shouldStop:
       assert pl.output_should_stop
+    assert pl.e2e_set_speed.inhibit == Inhibit.none
     if pl.output_should_stop or not radar:
       assert pl.e2e_set_speed.lift == 0.
+      assert pl.e2e_set_speed.e2e == md.action.desiredAcceleration
+    elif was_stopped:
+      assert pl.e2e_set_speed.lift == pytest.approx(LAUNCH_RISE_JERK * DT_MDL)
   assert not pl.output_should_stop
   assert (pl.e2e_set_speed.lift > 0.) == radar
 

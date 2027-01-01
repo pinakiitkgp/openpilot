@@ -261,7 +261,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"PbmEcon", {PERSISTENT, BOOL, "0"}},
     {"PbmAccOnly", {PERSISTENT, BOOL, "0"}},
     {"ExperimentalModeSetSpeed", {PERSISTENT, BOOL, "0"}},
-    {"PbmStagingSetSpeedAssist", {PERSISTENT, BOOL, "0"}},
+    {"PbmStagingSetSpeedAssist", {PERSISTENT, BOOL, "1"}},
     {"PbmCurve", {PERSISTENT, BOOL, "0"}},
     {"PbmStandstillGapCm", {PERSISTENT, INT, "0"}},
     {"PbmCruiseScale", {PERSISTENT, INT, "100"}},

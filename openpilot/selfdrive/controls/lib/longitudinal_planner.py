@@ -124,17 +124,19 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
+    # Advance StopHold once before SSA so it sees the release on the current frame.
+    self.output_should_stop = output_should_stop_mpc or cruise_should_stop or output_should_stop_e2e
     assist = self.e2e_set_speed
     if assist is not None:
       # Use Zoompilot's approach limit and the previous cruise request, after Staging's speed and curve limits.
       approach = approach_accel(v_ego, v_cruise, getattr(personality, "raw", personality))
       floor = min(float(output_a_target_mpc), float(previous_cruise), approach)
       cs, cc = sm['carState'], sm['carControl']
-      inhibit = (reset_state or self.output_should_stop or output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or
-                 sm['controlsState'].forceDecel or not sm['selfdriveState'].enabled or not cc.longActive or cc.cruiseControl.override or
+      inhibit = (reset_state or sm['controlsState'].forceDecel or not sm['selfdriveState'].enabled or not cc.longActive or cc.cruiseControl.override or
                  cs.gasPressed or cs.brakePressed or not cs.canValid or cs.canTimeout or curve_offset != 0. or self.fcw or
                  not sm.all_checks(['modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState', 'vehicleParameters']))
-      output_a_target_e2e = assist.update(sm, output_a_target_e2e, floor, True, inhibit, sm['controlsState'].curvature * v_ego ** 2)
+      output_a_target_e2e = assist.update(sm, output_a_target_e2e, floor, True, inhibit, sm['controlsState'].curvature * v_ego ** 2,
+                                          stop_hold=self.output_should_stop)
 
     # Preserve Staging's normal boost unless assist owns the model request, including during fade-out.
     if assist is not None and (assist.enabled or assist.lift > 0.):
@@ -142,12 +144,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     else:
       output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
 
-    candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
-                  (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
-                  (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
+    candidates = [(output_a_target_mpc, self.mpc.source),
+                  (self.a_cruise, LongitudinalPlanSource.cruise),
+                  (output_a_target_e2e, LongitudinalPlanSource.e2e)]
 
-    output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
-    self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
+    output_a_target, self.mpc.source = min(candidates, key=lambda c: c[0])
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0

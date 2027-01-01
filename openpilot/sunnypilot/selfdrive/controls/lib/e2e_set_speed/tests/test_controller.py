@@ -20,7 +20,6 @@ from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.tests.helpers imp
 V_EGO = 20.
 STANDARD = log.LongitudinalPersonality.standard
 A_CRUISE = 0.5  # the planner's cruise candidate
-RISE = c.RISE_JERK  # the lifted candidate's rise limit
 SETTLE_FRAMES = round(2. / (c.RISE_JERK * DT)) + 10
 
 
@@ -65,14 +64,41 @@ def test_idle_resets_at_once(kwargs):
   assert (ctl.inhibit, ctl.lift) == (Inhibit.inactive, 0.)
 
 
-def test_lifts_from_engaging_at_the_rise_limit():
+CRUISE_JERK = 1.  # m/s^3, about upstream's at V_EGO
+
+
+@pytest.mark.parametrize("floor", [
+  lambda t: 1.5,                         # steady
+  lambda t: min(CRUISE_JERK * t, 0.8),   # as on engaging: the planner seeds its cruise candidate at the
+])                                       # car's acceleration, so the floor starts closed and opens fast
+def test_lifted_candidate_rises_on_the_jerk(floor):
+  # from the model's on the first frame, at RISE_JERK whatever the floor does, up to the floor
   ctl = new_controller()
-  lifts = [run(ctl, 1, build_sm(V_EGO), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
-  assert lifts[0] == 0.  # engaging starts from the model's candidate, then rises at RISE_JERK
-  assert lifts[1] == pytest.approx(RISE * DT)
-  assert max(np.diff([0.] + lifts)) <= RISE * DT + 1e-9
-  assert lifts[-1] == pytest.approx(1.5)
+  sm = build_sm(V_EGO)
+  out = [run(ctl, 1, sm, a_cruise=floor(i * DT)) for i in range(SETTLE_FRAMES)]
+  assert out[0] == 0.
+  assert max(np.diff(out)) <= c.RISE_JERK * DT + 1e-9
+  second = round(1. / DT)
+  assert out[second] == pytest.approx(c.RISE_JERK * second * DT, abs=2 * c.RISE_JERK * DT)
+  assert out[-1] == pytest.approx(floor(SETTLE_FRAMES * DT))
   assert ctl.inhibit == Inhibit.none
+
+
+def test_lift_takes_up_the_models_wander():
+  # the model eases off inside the gain's band: the lift fills in at once and the candidate holds
+  ctl = settled()
+  assert run(ctl, 1, build_sm(V_EGO), a_model=c.GAIN_BP[1]) == pytest.approx(A_CRUISE)
+  assert ctl.lift == pytest.approx(A_CRUISE - c.GAIN_BP[1])
+
+
+def test_models_own_acceleration_is_never_held_back():
+  # the model pulling harder than RISE_JERK: the candidate is the model's, the lift gives way to it
+  ctl = new_controller()
+  lifts = []
+  for a_model in np.arange(0., 1.5, CRUISE_JERK * DT):
+    assert run(ctl, 1, build_sm(V_EGO), a_model=a_model, a_cruise=1.5) >= a_model
+    lifts.append(ctl.lift)
+  assert max(lifts) <= c.RISE_JERK * DT + 1e-9
 
 
 def test_floor_is_the_cruise_candidate():
@@ -196,6 +222,26 @@ def test_a_bend_ahead_fades_the_lift(lat, fade):
   assert ctl.lift == pytest.approx(fade * A_CRUISE)
 
 
+@pytest.mark.parametrize("a_cruise", [0.5, 1.5])
+def test_bend_flicker_moves_the_lift_on_the_jerk_budget(a_cruise):
+  # the path's bend over 10 s flickering frame to frame across the fade's band: the lift follows on
+  # the fade's budget, not at the frame rate
+  ctl = settled(a_cruise=a_cruise)
+  lifts = [ctl.lift]
+  for i in range(200):
+    lat = 0.9 if i % 2 else 0.7
+    lifts.append(run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(lat)), a_cruise=a_cruise))
+  assert max(np.abs(np.diff(lifts))) <= c.FADE_JERK * DT + 1e-9
+  assert 0.25 * a_cruise - 1e-9 <= ctl.lift <= 0.75 * a_cruise + 1e-9  # inside the flicker's fades, 0.25-0.75
+
+
+def test_bend_ahead_eases_the_lift_off_on_the_jerk_budget():
+  ctl = settled(a_cruise=1.5)
+  lifts = [run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(1.2)), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
+  assert lifts[0] == pytest.approx(1.5 - c.FADE_JERK * DT)
+  assert lifts[-1] == 0.
+
+
 def test_lane_change_drops_the_lift():
   ctl = settled()
   run(ctl, 1, build_sm(V_EGO, lane_change=True))
@@ -220,7 +266,7 @@ def test_invalid_model_passes_through():
   assert ctl.inhibit == Inhibit.invalid
 
 
-FAR = 40.  # m/s under the target: the root is past every ceiling
+FAR = 80.  # m/s under the target: the root is past every ceiling
 
 
 def test_approach_closes_small_gaps_gently():
@@ -232,20 +278,35 @@ def test_approach_closes_small_gaps_gently():
 
 @pytest.mark.parametrize("v", [5., 15., 25.])
 def test_approach_is_continuous_at_the_target(v):
-  # no step where the car reaches the target: the pace falls smoothly to 0 and stays there
+  # no step where the car reaches the target: the pace falls smoothly through 0
   step = 1e-3
   gaps = np.linspace(-1., 10., 11001)
   paces = np.array([approach.approach_accel(v - g, v, STANDARD) for g in gaps])
   assert all(np.diff(paces) >= 0.)
-  assert max(np.diff(paces)) <= np.sqrt(2 * approach.APPROACH_JERK * step) + 1e-9  # the root's steepest step, off the target
-  assert paces[gaps <= 0.].max() == 0.
+  assert max(np.diff(paces)) <= np.sqrt(2 * approach.APPROACH_JERK_V[0] * step) + 1e-9  # the root's steepest step, off the target
+  assert approach.approach_accel(v, v, STANDARD) == 0.
+
+
+@pytest.mark.parametrize("gap", [0.01, 0.05])
+def test_approach_settles_on_the_gap_near_the_target(gap):
+  # inside 2 * jerk the pace is the gap at 1 /s, under the root, so the floor eases in by itself
+  for v in approach.APPROACH_BP:
+    assert approach.approach_accel(v - gap, v, STANDARD) == pytest.approx(gap)
+  assert approach.approach_accel(V_EGO - 0.2, V_EGO, STANDARD) == pytest.approx(np.sqrt(2 * approach.APPROACH_JERK_V[-1] * 0.2))
+
+
+def test_approach_is_brisker_in_town():
+  # the same shortfall asks more pulling away from a stop than at highway speed, under both ceilings
+  town, highway = (approach.approach_accel(v, v + 5., STANDARD) for v in (8., 20.))
+  assert highway < 0.6 < town < approach.approach_ceiling(8., STANDARD)
 
 
 @pytest.mark.parametrize("over", [0., 0.5, 5.])
-def test_approach_asks_nothing_at_or_over_the_target(over):
+def test_approach_pulls_back_over_the_target(over):
+  # over the target the pace is the gap, pulling back toward it however the cruise candidate lags
   for personality in (log.LongitudinalPersonality.relaxed, STANDARD, log.LongitudinalPersonality.aggressive):
     for v in approach.APPROACH_BP:
-      assert approach.approach_accel(v + over, v, personality) == 0.
+      assert approach.approach_accel(v + over, v, personality) == pytest.approx(-over)
 
 
 def test_approach_follows_the_personality():
@@ -259,6 +320,7 @@ def test_approach_follows_the_personality():
   for v in approach.APPROACH_BP:
     relaxed, standard, aggressive = (approach.approach_accel(v, v + FAR, p) for p in (relaxed_p, standard_p, aggressive_p))
     assert relaxed == pytest.approx(standard - 0.15) and aggressive == pytest.approx(standard + 0.15)
+    assert approach.approach_accel(v, v + FAR, 3) == relaxed  # PBM Econ
 
 
 # Lead launch and the candidate's rise limit (zoompilot e2e_set_speed, "Launch" and "Rise"), with the confirmed lead of
@@ -278,7 +340,7 @@ def test_candidate_rises_at_the_rise_limit_even_when_the_model_falls():
   ctl = new_controller()
   sm = build_sm(V_EGO)
   outs = [ctl.update(sm, 0., 1.5, **ENGAGED) for _ in range(SETTLE_FRAMES)]
-  assert max(np.diff(outs)) <= RISE * DT + 1e-9
+  assert max(np.diff(outs)) <= c.RISE_JERK * DT + 1e-9
   # the model's own rise passes through: only the lift is held back
   assert ctl.update(sm, 0.3, 1.5, **ENGAGED) >= 0.3
 
@@ -306,11 +368,37 @@ def test_launch_lifts_below_walking_pace_behind_a_confirmed_lead():
   run(ctl, 60, launching_sm(), a_cruise=1.5)
   assert ctl.launch == 1. and ctl.lift > 0.
   # the rise there is LAUNCH_RISE_JERK, faster than RISE_JERK
-  assert ctl.lift > RISE * 60 * DT
+  assert ctl.lift > c.RISE_JERK * 60 * DT
 
 
-@pytest.mark.parametrize("kwargs", [{'extra': {'radar': False}}, {'model_lead': None}, {'should_stop': True}, {'blinker': True}])
+NO_LAUNCH = [
+  {'extra': {'radar': False}}, {'extra': {'modelProb': 0.3}}, {'extra': {'vLead': 0.5}},
+  {'vrel': 0.}, {'extra': {'aLeadK': -0.5}}, {'d_rel': 4.}, {'should_stop': True}, {'blinker': True},
+  {'model_lead': None}, {'model_lead': (float('nan'), LEAD_D + c.RADAR_TO_CAMERA)},
+  {'model_lead': (0.9, LEAD_D + c.RADAR_TO_CAMERA + 5.)},
+]
+
+
+@pytest.mark.parametrize("kwargs", NO_LAUNCH)
 def test_no_launch_without_a_confirmed_lead_or_with_a_stop_or_blinker(kwargs):
   ctl = new_controller()
   run(ctl, 60, launching_sm(**kwargs), a_cruise=1.5)
   assert ctl.launch == 0. and ctl.lift == 0.
+
+
+@pytest.mark.parametrize("change, a_model", [(change, 0.) for change in NO_LAUNCH] + [(None, 0.), ({}, -0.5)])
+def test_launch_lift_lets_go_at_once(change, a_model):
+  ctl = new_controller()
+  out = [run(ctl, 1, launching_sm()) for _ in range(25)]
+  assert max(np.diff(out)) <= c.LAUNCH_RISE_JERK * DT + 1e-9
+  assert out[-1] == pytest.approx(A_CRUISE)
+  sm = build_sm(1.) if change is None else launching_sm(**change)
+  assert run(ctl, 1, sm, a_model=a_model) == a_model
+
+
+def test_departing_lead_does_not_change_the_rise_at_speed():
+  ctl = new_controller()
+  sm = launching_sm(v_ego=V_EGO, d_rel=40., extra={'vLead': V_EGO + 2.})
+  out = [0.] + [run(ctl, 1, sm) for _ in range(50)]
+  assert max(np.diff(out)) <= c.RISE_JERK * DT + 1e-9
+  assert ctl.launch == 0.

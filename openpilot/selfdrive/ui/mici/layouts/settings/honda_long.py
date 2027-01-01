@@ -134,11 +134,11 @@ class HondaLongLayout(NavScroller):
       "Excludes the driving model’s acceleration and stop requests. You must brake for traffic lights and stop signs. " +
       "Vehicle following still uses camera detections."))
     staging_assist = BigParamControl("set speed assist", "PbmStagingSetSpeedAssist", description=(
-      "Staging only. Use NRDR Set Speed Assist in place of Accel Boost to approach the cruise target. " +
+      "Staging only. Use Zoompilot Set Speed Assist in place of Accel Boost to approach the cruise target. " +
       "This can reduce model slowdown. Requires openpilot longitudinal control."))
     staging_assist.set_visible(lambda: selected_mode() == Mode.STAGING)
     assist = BigParamControl("set speed assist", "ExperimentalModeSetSpeed", description=(
-      "Nudge model acceleration toward the cruise target. This can reduce model slowdown. Requires model braking."))
+      "Use Zoompilot Set Speed Assist to approach the cruise target. This can reduce model slowdown. Requires model braking."))
     curve = BigParamControl("NRDR curve speed", "PbmCurve", description=(
       "Use NRDR curve slowdown with model braking. Smart Cruise Control vision takes priority."))
     gap = picker("extra stopped gap", "PbmStandstillGapCm", GAPS, "Extra distance behind a stopped lead. The actual gap can vary.")

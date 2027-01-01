@@ -11,6 +11,7 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
@@ -41,6 +42,7 @@ class LongitudinalPlannerSP:
     self.generation = int(model_bundle.generation) if (model_bundle := get_active_bundle()) else None
     self.source = LongitudinalPlanSource.cruise
     self.e2e_alerts_helper = E2EAlertsHelper()
+    self.e2e_set_speed: E2ESetSpeedController | None = None
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
 
     self.output_v_target = 0.
@@ -93,6 +95,8 @@ class LongitudinalPlannerSP:
       self.curve_speed = NoCurveSpeed() if scc_curves else CurveSpeed(self.dt)
 
   def update(self, sm: messaging.SubMaster) -> None:
+    if self.e2e_set_speed is not None:
+      self.e2e_set_speed.refresh()
     self._update_curve_speed()
 
     self.events_sp.clear()
@@ -151,5 +155,8 @@ class LongitudinalPlannerSP:
     e2eAlerts = longitudinalPlanSP.e2eAlerts
     e2eAlerts.greenLightAlert = self.e2e_alerts_helper.green_light_alert
     e2eAlerts.leadDepartAlert = self.e2e_alerts_helper.lead_depart_alert
+
+    if self.e2e_set_speed is not None:
+      self.e2e_set_speed.fill(longitudinalPlanSP.zoompilot.e2eSetSpeed)
 
     pm.send('longitudinalPlanSP', plan_sp_send)

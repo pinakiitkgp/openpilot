@@ -60,16 +60,26 @@ The tool compares both radar policies on `modelV2`, `carState`, `radarTracks` an
 - **Econ override** selects the fourth profile in all three NRDR modes. The steering wheel continues to select the underlying staging personality. Turn off Econ to use it again. Nominal following targets are 1.25 s for Aggressive, 1.45 s for Standard, 1.75 s for Relaxed (1.45 s with MVL Boston) and 2.25 s for Econ. PBM retains the staging Aggressive target. These targets do not guarantee clearance.
 - **ACC only** defaults off. Enabling it excludes the model's direct acceleration and stop requests. Camera detections still inform following. The driver must handle intersections, traffic lights and stop signs.
 - **Extra stopped gap** adds 0–5 m in 0.5 m increments to real lead obstacles across the prediction horizon, including while moving. Default is 0 m. **Cruise calibration** scales driver cruise speed from 95–105% before sunnypilot applies curve and speed-limit targets. Above 100% can exceed the displayed set speed. Default is 100%. Both apply to Standard and Bosch-A.
-- **Set speed assist** uses the NRDR controller to nudge the model’s acceleration toward the cruise target. It can reduce model slowdown. Stops, pedal overrides and forced deceleration inhibit it. Accel Boost stays off while assist is enabled or fading out. Standard, MVL and Bosch-A share one switch and require model braking (ACC only off). Staging has its own switch. Both settings default off.
+- **Set speed assist** uses the Zoompilot controller to nudge the model’s acceleration toward the cruise target. It can reduce model slowdown. Stops, pedal overrides and forced deceleration inhibit it. Accel Boost stays off while assist is enabled or fading out. Standard, MVL and Bosch-A share one switch and require model braking (ACC only off). Staging has its own switch. Both settings default off.
 - **NRDR curve speed** defaults off and applies to Standard and Bosch-A with model braking enabled. It uses predicted turn rate and vehicle roll. Smart Cruise Control vision takes priority.
 - Standard and Bosch-A use Human Following when fresh, aligned camera and lead data qualify. Otherwise the planner extrapolates the measured lead. The donor [replay notes](../openpilot/nrdr/features/longitudinal/bosch_a/human_following.py) report two responses 1.05 s and 0.35 s later than stock ACC. Those results concern donor logs. Timing on this CR-V is unknown.
 - MVL and Bosch-A persist separate learned factors every minute. Both freeze learning on pedal override. The Bosch-A brake compensation includes Civic-derived coefficients that require independent CR-V validation. All three modes inhibit positive gas while stopping and preserve staging's forward-collision warning probability criterion.
 
-## Staging with Set Speed Assist
+## Zoompilot Set Speed Assist
+
+Staging, Standard, MVL and Bosch-A share [Zoompilot’s approach and lift logic](https://github.com/zoompilot/zoompilot/tree/794133263d3970635501d1dddc547385960d9ff7/openpilot/sunnypilot/selfdrive/controls/lib/e2e_set_speed). Each planner keeps its own cruise, lead and stopping limits. The assist can raise the model’s acceleration request toward those limits. It can also reduce a model-requested slowdown.
+
+For the same speed deficit, the approach is brisker at low speeds and gentler on the highway. Zoompilot’s approach parameter changes from 0.10 m/s³ at 8 m/s or below to 0.035 m/s³ at 14 m/s or above. Near the target, the remaining speed difference divided by one second also limits assistance. Above target this limit is negative. The assist itself never adds braking.
+
+PBM keeps both switches off by default and preserves saved preferences. Econ uses the Relaxed ceiling. Below 5 m/s, assistance requires a departing radar lead with matching model distance. Honda retains this extra confirmation because a radar flag alone does not establish agreement. Accel Boost stays suppressed through fade-out.
+
+Logs expose `longitudinalPlanSP.zoompilot.e2eSetSpeed`. The `boost` field is the acceleration added to the model request in m/s² before final planner limits. The report also includes `floor`, `gain`, `fade`, `planFade`, `launch` and `inhibit`.
+
+### Staging settings
 
 Choose **Settings → Driving → Honda longitudinal → Controller → Staging** while offroad, then enable **Set speed assist**. This switch only affects the supported CR-V with openpilot longitudinal control. It leaves Honda factory ACC, radar selection and the other controllers’ preferences unchanged. A saved NRDR **ACC only** preference has no effect on Staging.
 
-Staging uses the same assist algorithm as Bosch-A. It takes the cruise target after Smart Cruise Control and Speed Limit Assist, then limits assistance using the lead planner, previous cruise acceleration and personality-dependent approach rate. Staging still selects the lowest requested acceleration from lead, cruise and model. A curve slowdown from Staging, a held stop, a forward collision warning or invalid inputs inhibit assistance. Turning the switch off restores Staging’s built-in Accel Boost once the assist fades out.
+Staging takes the cruise target after Smart Cruise Control and Speed Limit Assist, then limits assistance using the lead planner, previous cruise acceleration and personality-dependent approach rate. Staging still selects the lowest requested acceleration from lead, cruise and model. A curve slowdown from Staging, a held stop, a forward collision warning or invalid inputs inhibit assistance. Turning the switch off restores Staging’s built-in Accel Boost once the assist fades out.
 
 ## NRDR Standard compensation
 

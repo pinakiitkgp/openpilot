@@ -171,7 +171,7 @@ class MvlLongitudinalPlanner(StagingPlanner):
     if self.fork:
       inactive = inactive or curve_offset != 0. or self.output_should_stop or model is None or self.fcw
     override = sm['carControl'].cruiseControl.override or sm['carState'].gasPressed or not sm['carControl'].longActive
-    # NRDR uses last frame's cruise candidate for assist. Never stack assist with either boost.
+    # Zoompilot uses last frame's cruise candidate for assist. Never stack assist with either boost.
     floor = min(float(output_a_target_mpc), float(previous_cruise), approach_accel(v_ego, v_cruise, personality))
     output_a_target_e2e = self.e2e_set_speed.update(
       sm, output_a_target_e2e, floor, is_e2e, inactive or override, sm['controlsState'].curvature * v_ego ** 2)

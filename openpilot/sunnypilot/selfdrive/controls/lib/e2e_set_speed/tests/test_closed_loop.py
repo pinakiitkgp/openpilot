@@ -15,22 +15,11 @@ import pytest
 from openpilot.cereal import log as cereal_log
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL as DT
-from opendbc.car.interfaces import ACCEL_MAX
+from openpilot.selfdrive.controls.lib.longitudinal_planner import get_cruise_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.tests.helpers import FakeParams
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel, approach_ceiling
-from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import LIFT_FALL, E2ESetSpeedController, op_long_cruise_jerk
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import LIFT_FALL, RISE_JERK, E2ESetSpeedController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.tests.helpers import ENGAGED, build_sm, plan_ramp
-
-A_CRUISE_MIN = -1.2  # nrdr's selfdrive/controls/lib/longitudinal_planner.py (zoompilot: -0.5)
-
-
-def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt):
-  """nrdr's e2e-mode cruise candidate, mirrored: importing the planner pulls in the native MPC solver, which these
-  pure-controller tests must not need. (zoompilot's also takes the previous target; nrdr's has no such input.)"""
-  target = float(np.clip(v_cruise - v_ego, A_CRUISE_MIN, ACCEL_MAX))
-  jerk = op_long_cruise_jerk(v_ego)
-  return float(np.clip(target, a_cruise_prev - jerk * dt, a_cruise_prev + jerk * dt))
-
 
 V_PREF = 20.  # m/s, the model's own pace
 V_CRUISE = V_PREF + 6 * CV.MPH_TO_MS  # set 6 mph above it, the median gap in the logs
@@ -42,7 +31,7 @@ WANDER = ((0.065, 7.), (0.065, 13.), (0.065, 29.))  # (m/s^2, period s)
 
 
 def simulate(enabled, seconds=60., tau=50., brake_at=None, coast_at=None, plan_drop=4., v0=V_PREF, wander=False):
-  """Rows of (t, v_ego, a_model, e2e candidate). brake_at: the model brakes at -0.5 from then on.
+  """Rows of (t, v_ego, a_model, e2e candidate, planner output). brake_at: the model brakes at -0.5 from then on.
   coast_at: from then on the model eases off gently, inside the gain's band, toward a stop its plan
   shows plan_drop m/s under the current speed at the end of the horizon. wander: add WANDER."""
   ctl = E2ESetSpeedController(params=FakeParams(ExperimentalModeSetSpeed=enabled), dt=DT)
@@ -69,18 +58,6 @@ def simulate(enabled, seconds=60., tau=50., brake_at=None, coast_at=None, plan_d
   return np.asarray(log)
 
 
-def chill_peak(seconds=60.):
-  """Top speed of the cruise candidate alone, from the model's pace."""
-  v, a_act, a_cruise = V_PREF, 0., 0.
-  peak = v
-  for _ in range(int(seconds / DT)):
-    a_cruise = get_cruise_accel(V_CRUISE, v, a_cruise, a_cruise, DT)
-    a_act += DT / ACTUATOR_TAU * (a_cruise - a_act)
-    v += a_act * DT
-    peak = max(peak, v)
-  return peak
-
-
 def deficit_mph(log, after):
   return (V_CRUISE - log[log[:, 0] >= after, 1]).max() * CV.MS_TO_MPH
 
@@ -94,17 +71,18 @@ def test_reaches_set_speed(tau, deficit):
   log = simulate(True, tau=tau)
   assert deficit_mph(log, after=40.) < deficit
   assert deficit_mph(log, after=40.) < 0.6 * deficit_mph(simulate(False, tau=tau), after=40.)
-  # no further past the set speed than chill mode's own cruise goes through the same lag
-  assert log[:, 1].max() <= chill_peak() + 1e-3
+  # arrives without passing the set speed: the approach pace runs to the gap's 1 s line, not the
+  # cruise candidate, which overshoots 0.9 m/s through the same lag since upstream's 1 s filter
+  assert log[:, 1].max() - V_CRUISE < 0.02  # 0.033 without the gap line
 
 
 def test_added_jerk_bounded():
   # the model never brakes in this run, so the lift never takes the gain's faster drop
   log = simulate(True)
   lift = log[:, 3] - log[:, 2]
-  jerk = np.diff(lift) / DT
-  assert -LIFT_FALL - 1e-6 <= jerk.min() and jerk.max() <= op_long_cruise_jerk(0.) + 1e-6
-  assert lift.min() >= 0.
+  assert -LIFT_FALL - 1e-6 <= (np.diff(lift) / DT).min() and lift.min() >= 0.
+  # the model's acceleration only falls as the car gains speed, so every rise is the lift's
+  assert (np.diff(log[:, 3]) / DT).max() <= RISE_JERK + 1e-6
 
 
 def test_yields_to_a_slowdown_within_half_a_second():
@@ -148,9 +126,10 @@ def test_holds_the_set_speed_without_oscillating(wander):
 
 
 def test_closes_a_shortfall_without_overshoot():
-  # 5 m/s under the set speed: within 0.2 m/s in about 10 s, never past it, no harder than the ceiling
+  # 5 m/s under the set speed: within 0.2 m/s in about 15 s, as stock ACC paces it, never past it,
+  # no harder than the ceiling
   log = simulate(True, seconds=40., v0=V_CRUISE - 5.)
   within = log[np.abs(V_CRUISE - log[:, 1]) < 0.2, 0]
-  assert within[0] < 13.
-  assert log[:, 1].max() - V_CRUISE < 0.05
+  assert within[0] < 16.
+  assert log[:, 1].max() - V_CRUISE < 0.02  # 0.033 without the gap line
   assert log[:, 4].max() <= approach_ceiling(V_CRUISE - 5., STANDARD) + 1e-6

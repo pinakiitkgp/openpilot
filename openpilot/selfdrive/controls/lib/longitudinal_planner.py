@@ -126,7 +126,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     assist = self.e2e_set_speed
     if assist is not None:
-      # Use the NRDR approach limit and previous cruise request, after Staging's speed and curve limits.
+      # Use Zoompilot's approach limit and the previous cruise request, after Staging's speed and curve limits.
       approach = approach_accel(v_ego, v_cruise, getattr(personality, "raw", personality))
       floor = min(float(output_a_target_mpc), float(previous_cruise), approach)
       cs, cc = sm['carState'], sm['carControl']

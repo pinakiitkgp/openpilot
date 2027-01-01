@@ -1,11 +1,12 @@
-"""CR-V Staging integration with the shared NRDR Set Speed Assist controller and native MPC."""
-from unittest.mock import patch
+"""CR-V Staging integration with the shared Zoompilot Set Speed Assist controller and native MPC."""
+from unittest.mock import Mock, patch
 
 import pytest
 
 from opendbc.car.honda import pbm_long
 from opendbc.car.honda.tests.test_angleptm import interface
 from opendbc.car.honda.values import CAR
+from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.nrdr.tests.test_pbm_advanced import messages, planned
 from openpilot.selfdrive.car.helpers import convert_to_capnp
@@ -178,3 +179,50 @@ def test_staging_lower_cruise_target_still_binds(tmp_path):
       pl.update(sm)
     assert pl.e2e_set_speed.floor <= 0.
     assert pl.output_a_target <= pl.a_cruise < 0.
+
+
+@pytest.mark.parametrize("mode", list(pbm_long.Mode))
+@pytest.mark.parametrize("speed,jerk", [(8., .1), (11., .0675), (20., .035)])
+def test_zoompilot_approach_and_log_across_planners(tmp_path, mode, speed, jerk):
+  params = Params(str(tmp_path))
+  params.put_bool(STAGING if mode == pbm_long.Mode.STAGING else PARAM, True, block=True)
+  pl = staging(params) if mode == pbm_long.Mode.STAGING else planned(mode)
+  pl.e2e_set_speed.params = params
+  sm = open_road()
+  sm['carState'].vEgo = speed
+  sm['carState'].vCruise = sm['carState'].vCruiseCluster = (speed + 1.) * 3.6
+  sm['modelV2'].velocity.x = [speed] * 33
+  sm['modelV2'].position.x = [speed * t for t in sm['modelV2'].position.t]
+  sm['controlsState'].longControlState = 'off'
+  pl.update(sm)
+  assert pl.e2e_set_speed.enabled and pl.e2e_set_speed.frame == 0
+  sm['controlsState'].longControlState = 'pid'
+  pace = (2. * jerk) ** .5  # 1 m/s short of the target, clear road, model requesting zero
+  peak = 0.
+  for _ in range(80):
+    previous = pl.a_cruise
+    pl.update(sm)
+    # Staging's filtered speed can bring cruise below the approach pace while vEgo is held fixed.
+    assert pl.e2e_set_speed.floor == pytest.approx(min(pace, previous), abs=1e-5)
+    assert pl.output_a_target <= pl.a_cruise + 1e-6
+    peak = max(peak, pl.output_a_target)
+  assert pl.e2e_set_speed.frame == 80
+  assert peak == pytest.approx(pace, abs=1e-5)
+  expected = min(pace, previous)
+  assert pl.output_a_target == pytest.approx(min(expected, pl.a_cruise), abs=1e-5)
+
+  pm = Mock()
+  pl.publish_longitudinal_plan_sp(sm, pm)
+  assert pm.send.call_args.args[0] == 'longitudinalPlanSP'
+  with log.Event.from_bytes(pm.send.call_args.args[1].to_bytes()) as event:
+    report = event.longitudinalPlanSP.zoompilot.e2eSetSpeed
+    assert report.inhibit == 'none'
+    assert (report.gain, report.fade, report.planFade, report.launch) == (1., 1., 1., 0.)
+    assert report.boost == pytest.approx(expected, abs=1e-5)
+    assert report.floor == pytest.approx(expected, abs=1e-5)
+
+  sm['carState'].brakePressed = True
+  pl.update(sm)
+  pl.publish_longitudinal_plan_sp(sm, pm)
+  report = pm.send.call_args.args[1].longitudinalPlanSP.zoompilot.e2eSetSpeed
+  assert report.inhibit == 'inactive' and report.boost == 0.

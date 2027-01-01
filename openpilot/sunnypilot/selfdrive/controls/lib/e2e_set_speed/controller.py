@@ -33,40 +33,18 @@ well past that flicker, and only to let go, so it has no such input to chase. De
 docs/zoompilot/e2e-set-speed.md.
 """
 import math
-from enum import IntEnum
 
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
-from openpilot.cereal import log
+from openpilot.cereal import custom, log
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.nrdr.features.radar.radar_camera_witness import RADAR_TO_CAMERA
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 
-
-class Inhibit(IntEnum):
-  """Why the lift is idle. nrdr port: a local enum, since nrdr's cereal has no LongitudinalPlanZP
-  (zoompilot reports this in longitudinalPlanSP.zoompilot.e2eSetSpeed; the port logs nothing)."""
-  disabled = 0
-  none = 1
-  inactive = 2
-  invalid = 3
-  laneChange = 4
-
-
-# The cruise candidate's jerk limit by speed. Mirrors J_CRUISE_VALS / A_CRUISE_MAX_BP in
-# selfdrive/controls/lib/longitudinal_planner.py, which cannot be imported from here (it imports
-# the sunnypilot planner overlay). zoompilot keeps this in smart_cruise_control/limits.py.
-_OP_LONG_J_BP = [0., 10., 25., 40.]
-_OP_LONG_J_VALS = [1.6, 1.2, 0.8, 0.6]
-
-
-def op_long_cruise_jerk(v_ego: float) -> float:
-  """The cruise candidate's jerk limit at this speed."""
-  return float(np.interp(v_ego, _OP_LONG_J_BP, _OP_LONG_J_VALS))
-
+Inhibit = custom.LongitudinalPlanZP.E2ESetSpeed.Inhibit
 LaneChangeState = log.LaneChangeState
 
 PARAM = "ExperimentalModeSetSpeed"
@@ -138,7 +116,7 @@ def lead_confirmed(sm, lead) -> bool:
     return False
   try:
     model_lead = sm['modelV2'].leadsV3[0]
-    if model_lead.prob < CONFIRM_MODEL_PROB or len(model_lead.x) < 1:
+    if not CONFIRM_MODEL_PROB <= model_lead.prob <= 1. or len(model_lead.x) < 1:
       return False
     model_d = float(model_lead.x[0]) - RADAR_TO_CAMERA
     return bool(math.isfinite(model_d) and math.isfinite(lead.dRel) and
@@ -150,7 +128,7 @@ def lead_confirmed(sm, lead) -> bool:
 def lead_launch(lead, v_ego: float, confirmed: bool) -> float:
   """0..1: a confirmed lead (lead_confirmed()) is driving off with room behind it. zoompilot's lead_launch, with its
   `lead.radar` test replaced by the confirmation."""
-  if not (confirmed and lead.present and lead.modelProb >= LAUNCH_PROB and
+  if not (confirmed and lead.present and lead.radar and LAUNCH_PROB <= lead.modelProb <= 1. and
           all(math.isfinite(x) for x in (lead.dRel, lead.vLead, lead.vRel, lead.aLeadK))):
     return 0.
   return float(min(np.interp(lead.vLead, LAUNCH_V_LEAD_BP, [0., 1.]),
@@ -167,6 +145,7 @@ class E2ESetSpeedController:
     self.params_frames = int(PARAMS_UPDATE_PERIOD / dt)
     self.frame = -1
     self.enabled = False
+    self._refreshed = False
     self._reset(Inhibit.disabled)
 
   def _reset(self, reason) -> None:
@@ -179,17 +158,32 @@ class E2ESetSpeedController:
     self.e2e = -math.inf  # nothing to rise from yet: the next frame starts at the model's
     self.inhibit = reason
 
-  def _update_params(self) -> None:
+  def refresh(self) -> None:
+    """Advance one planner frame and re-read the toggle on its period. The planner calls this before
+    selecting the acceleration request. Standalone calls to update() refresh themselves."""
+    self.frame += 1
+    self._refreshed = True
     if self.frame % self.params_frames == 0:
       self.enabled = self.params.get_bool(self.param)
+
+  def fill(self, msg) -> None:
+    """Report into LongitudinalPlanZP.e2eSetSpeed."""
+    msg.gain = float(self.gain)
+    msg.fade = float(self.fade)
+    msg.planFade = float(self.plan_fade)
+    msg.launch = float(self.launch)
+    msg.floor = float(self.floor)
+    msg.boost = float(self.lift)
+    msg.inhibit = self.inhibit
 
   def update(self, sm: messaging.SubMaster, a_model: float, a_chill: float, is_e2e: bool, reset_state: bool,
              steer_lat_accel: float = 0.) -> float:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle."""
-    self.frame += 1
-    self._update_params()
+    if not self._refreshed:
+      self.refresh()
+    self._refreshed = False
 
     # switched off with a lift on: it eases out below, then the controller idles
     if not self.enabled and self.lift == 0.:
@@ -219,7 +213,7 @@ class E2ESetSpeedController:
     self.floor = a_chill
     # the model's decision, now and over its plan: a gentle coast toward a stop still lets go
     self.plan_fade = float(np.interp(-planned_slowdown(v_ego, vel, lead) / HORIZON, GAIN_BP, [0., 1.]))
-    # stop-and-go stays the model's: the gain fades in above walking pace, or behind a confirmed lead driving
+    # stop-and-go stays the model's: the gain fades in above walking pace, or behind a lead driving
     # off, unless the model asks for a stop or the car signals a turn
     at_speed = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
     held = at_speed >= 1. or md.action.shouldStop or cs.leftBlinker or cs.rightBlinker
@@ -236,8 +230,8 @@ class E2ESetSpeedController:
     else:
       self.inhibit = Inhibit.none
     target = self.gain * self.fade * gap if self.inhibit == Inhibit.none else 0.
-    # The candidate, not the lift, is what rises on the jerk: the lift is free to take up the model's wander under a
-    # steady candidate, and gives way as the model's own acceleration rises.
+    # The candidate, not the lift, is what rises on the jerk: the lift is free to take up the
+    # model's wander under a steady candidate, and gives way as the model's own acceleration rises.
     rise_jerk = float(np.interp(self.launch, [0., 1.], [RISE_JERK, LAUNCH_RISE_JERK]))
     rise = max(self.e2e + rise_jerk * self.dt - a_model, 0.)
     # Normally the lift eases off at LIFT_FALL. When the model starts to brake the gain drops, and

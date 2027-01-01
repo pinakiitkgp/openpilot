@@ -69,7 +69,7 @@ The tool compares both radar policies on `modelV2`, `carState`, `radarTracks` an
 
 Staging, Standard, MVL and Bosch-A share [Zoompilot’s approach and lift logic](https://github.com/zoompilot/zoompilot/tree/794133263d3970635501d1dddc547385960d9ff7/openpilot/sunnypilot/selfdrive/controls/lib/e2e_set_speed). Each planner keeps its own cruise, lead and stopping limits. The assist can raise the model’s acceleration request toward those limits. It can also reduce a model-requested slowdown.
 
-For the same speed deficit, the approach is brisker at low speeds and gentler on the highway. Zoompilot’s approach parameter changes from 0.10 m/s³ at 8 m/s or below to 0.035 m/s³ at 14 m/s or above. Near the target, the remaining speed difference divided by one second also limits assistance. Above target this limit is negative. The assist itself never adds braking.
+For the same speed deficit, the approach is brisker at low speeds and gentler on the highway. The approach parameter starts at 0.10 m/s³ up to 8 m/s. It tapers to 0.035 m/s³ at 16 m/s for CR-V Staging and at Zoompilot’s original 14 m/s for Standard, MVL and Bosch-A. Near the target, the remaining speed difference divided by one second also limits assistance. Above target this limit is negative. The assist itself never adds braking.
 
 PBM preserves saved preferences, including a previously saved off setting for Staging. Econ uses the Relaxed ceiling.
 
@@ -84,6 +84,10 @@ Logs expose `longitudinalPlanSP.zoompilot.e2eSetSpeed`. The `boost` field is the
 Choose **Settings → Driving → Honda longitudinal → Controller → Staging** while offroad to check **Set speed assist**. This switch only affects the supported CR-V with openpilot longitudinal control. It leaves Honda factory ACC, radar selection and the other controllers’ preferences unchanged. A saved NRDR **ACC only** preference has no effect on Staging.
 
 Staging takes the cruise target after Smart Cruise Control and Speed Limit Assist, then limits assistance using the lead planner, previous cruise acceleration and personality-dependent approach rate. Staging still selects the lowest requested acceleration from lead, cruise and model. A curve slowdown from Staging, a forward collision warning or invalid inputs inhibit assistance.
+
+The CR-V calibration allows a firmer recovery between 8 and 16 m/s (about 18–36 mph). At 14 m/s with 2 m/s left to gain, the approach limit rises from 0.37 to 0.45 m/s² before other limits apply. This can also affect acceleration behind a lead. The launch criteria, following time settings, rise rate limit and acceleration ceiling for each personality are unchanged.
+
+The calibration uses offline replay of fifth-generation CR-V CVT drives recorded on Honda ATM Angle Testing. Five drives supplied about 47 seconds of clear-road samples in this speed range with a stable set speed and a shortfall of 0.5–5 m/s. Comparing Staging’s requested acceleration with the car’s recorded speed change over the following second, mean absolute error fell from 0.140 to 0.117 m/s². Replay holds the recorded motion fixed. A closer match does not establish road performance or safety, and simulations showed slightly more overshoot with a slow actuator response.
 
 Staging updates the Accel Boost filters every frame. While Set Speed Assist is on, the planner ignores the boosted acceleration request. On the first frame that reads the switch as off, the planner uses the boosted request even if the previous Set Speed Assist contribution is still fading. Disengagement resets the filters.
 

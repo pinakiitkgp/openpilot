@@ -25,6 +25,8 @@ J_CRUISE_BP = [0., 10.0, 25., 40.]
 A_CRUISE_MIN = -0.5
 A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+# CR-V Staging reaches Zoompilot's highway approach pace at 16 m/s instead of 14.
+CRV_STAGING_APPROACH_JERK_BP = (8., 16.)  # m/s
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
@@ -133,7 +135,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.output_should_stop = output_should_stop_mpc or cruise_should_stop or output_should_stop_e2e
     if assist is not None:
       # Use Zoompilot's approach limit and the previous cruise request, after Staging's speed and curve limits.
-      approach = approach_accel(v_ego, v_cruise, getattr(personality, "raw", personality))
+      approach = approach_accel(v_ego, v_cruise, getattr(personality, "raw", personality), jerk_bp=CRV_STAGING_APPROACH_JERK_BP)
       floor = min(float(output_a_target_mpc), float(previous_cruise), approach)
       cs, cc = sm['carState'], sm['carControl']
       inhibit = (reset_state or sm['controlsState'].forceDecel or not sm['selfdriveState'].enabled or not cc.longActive or cc.cruiseControl.override or

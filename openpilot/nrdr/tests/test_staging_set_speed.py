@@ -7,14 +7,16 @@ from opendbc.car.honda import pbm_long
 from opendbc.car.honda.tests.test_angleptm import interface
 from opendbc.car.honda.values import CAR
 from openpilot.cereal import log
+from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.nrdr.tests.test_pbm_advanced import messages, planned
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
-from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.selfdrive.controls.lib.longitudinal_planner import CRV_STAGING_APPROACH_JERK_BP, LongitudinalPlanner
 from openpilot.selfdrive.controls.plannerd import make_longitudinal_planner
-from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, Inhibit, LAUNCH_RISE_JERK, PARAM
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, Inhibit, LAUNCH_RISE_JERK, PARAM, RISE_JERK
 
 STAGING = "PbmStagingSetSpeedAssist"
 
@@ -240,9 +242,46 @@ def test_staging_lower_cruise_target_still_binds(tmp_path):
     assert pl.output_a_target <= pl.a_cruise < 0.
 
 
+@pytest.mark.parametrize("personality", [log.LongitudinalPersonality.relaxed, log.LongitudinalPersonality.standard,
+                                         log.LongitudinalPersonality.aggressive])
+def test_crv_staging_keeps_gap_limit_and_personality_ceiling(personality):
+  # At 14 m/s the change is largest. Check both ends of the approach curve there.
+  for gap in (-1., 0., .05, 25.):
+    upstream = approach_accel(14., 14. + gap, personality)
+    assert approach_accel(14., 14. + gap, personality, jerk_bp=CRV_STAGING_APPROACH_JERK_BP) == upstream
+
+
+def test_crv_staging_recovers_from_30_to_35_mph(tmp_path):
+  # Exercise the calibrated range with a neutral model and a simple first-order actuator.
+  params = Params(str(tmp_path))
+  params.put_bool(STAGING, True, block=True)
+  pl = staging(params)
+  sm = open_road()
+  cs, md = sm['carState'], sm['modelV2']
+  target = 35. * CV.MPH_TO_MS
+  cs.vCruise = cs.vCruiseCluster = target * CV.MS_TO_KPH
+  speed, accel, previous = 30. * CV.MPH_TO_MS, 0., 0.
+  for i in range(round(15. / DT_MDL)):
+    sm['controlsState'].longControlState = 'off' if i == 0 else 'pid'
+    cs.vEgo, cs.aEgo = speed, accel
+    md.velocity.x = [speed] * 33
+    md.position.x = [speed * t for t in md.position.t]
+    pl.update(sm)
+    assert pl.output_a_target - previous <= RISE_JERK * DT_MDL + 1e-6
+    previous = float(pl.output_a_target)
+    accel += (previous - accel) * DT_MDL / 0.4
+    speed += accel * DT_MDL
+    assert speed <= target + .05
+    if i >= round(7. / DT_MDL):
+      assert speed >= target - CV.MPH_TO_MS
+  assert speed == pytest.approx(target, abs=.05)
+
+
 @pytest.mark.parametrize("mode", list(pbm_long.Mode))
-@pytest.mark.parametrize("speed,jerk", [(8., .1), (11., .0675), (20., .035)])
-def test_zoompilot_approach_and_log_across_planners(tmp_path, mode, speed, jerk):
+@pytest.mark.parametrize("speed,upstream_jerk,staging_jerk", [
+  (8., .1, .1), (11., .0675, .075625), (14., .035, .05125), (15., .035, .043125), (16., .035, .035), (20., .035, .035),
+])
+def test_zoompilot_approach_and_log_across_planners(tmp_path, mode, speed, upstream_jerk, staging_jerk):
   params = Params(str(tmp_path))
   params.put_bool(STAGING if mode == pbm_long.Mode.STAGING else PARAM, True, block=True)
   pl = staging(params) if mode == pbm_long.Mode.STAGING else planned(mode)
@@ -256,6 +295,7 @@ def test_zoompilot_approach_and_log_across_planners(tmp_path, mode, speed, jerk)
   pl.update(sm)
   assert pl.e2e_set_speed.enabled and pl.e2e_set_speed.frame == 0
   sm['controlsState'].longControlState = 'pid'
+  jerk = staging_jerk if mode == pbm_long.Mode.STAGING else upstream_jerk
   pace = (2. * jerk) ** .5  # 1 m/s short of the target, clear road, model requesting zero
   peak = 0.
   for _ in range(80):
